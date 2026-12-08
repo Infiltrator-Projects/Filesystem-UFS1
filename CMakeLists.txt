@@ -1,10 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" UFS1_RELEASE_VERSION LIMIT_COUNT 1)
-project(FilesystemUFS1 VERSION ${UFS1_RELEASE_VERSION} LANGUAGES C)
+project(FilesystemUFS1 VERSION ${UFS1_RELEASE_VERSION} LANGUAGES C CXX)
 include(CTest)
 include(FetchContent)
 find_package(OpenSSL REQUIRED)
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -88,16 +87,16 @@ install(TARGETS ufs1-driver LIBRARY DESTINATION /System/Filesystems)
 
 # Build the same current, source-derived manual used by native installer release.
 set(UFS1_GENERATED_PDF "${CMAKE_CURRENT_BINARY_DIR}/Filesystem-UFS1.pdf")
+add_executable(ufs1-manual-compiler EXCLUDE_FROM_ALL standalone/manual.cpp)
+set_target_properties(ufs1-manual-compiler PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_custom_command(
  OUTPUT "${UFS1_GENERATED_PDF}"
- COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/standalone/generate_manual.py"
-         "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
+ COMMAND $<TARGET_FILE:ufs1-manual-compiler>
          "${CMAKE_CURRENT_SOURCE_DIR}/docs/UFS1.pdfstreams"
-         "${UFS1_GENERATED_PDF}"
+         "${UFS1_GENERATED_PDF}" "${PROJECT_VERSION}"
  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
          "${CMAKE_CURRENT_SOURCE_DIR}/docs/UFS1.pdfstreams"
-         "${CMAKE_CURRENT_SOURCE_DIR}/standalone/manual.py"
-         "${CMAKE_CURRENT_SOURCE_DIR}/standalone/generate_manual.py"
+         ufs1-manual-compiler
  VERBATIM)
 add_custom_target(ufs1-manual ALL DEPENDS "${UFS1_GENERATED_PDF}")
 install(FILES "${UFS1_GENERATED_PDF}"
