@@ -6,6 +6,7 @@ typedef struct Ufs1Mutation Ufs1Mutation;
 typedef struct Ufs1RelocationPlan Ufs1RelocationPlan;
 /* Writable access is qualified only for the clean native one-group profile.
  * The host grants the exclusive durable lease and retains it until close. */
+int ufs1_check_native(const IfsFsHostRuntimeV2 *,const LdUfsSummary *);
 int ufs1_mutation_open(const IfsFsHostRuntimeV2 *, const LdUfsSummary *, Ufs1Mutation **);
 int ufs1_mutation_create(Ufs1Mutation *, const char *, uint32_t);
 int ufs1_mutation_write(Ufs1Mutation *, const char *, uint64_t, const void *, uint32_t);

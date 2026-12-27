@@ -237,11 +237,10 @@ done:
     if(ind)w->host->release(w->host->context,ind);
     return rc;
 }
-int ufs1_mutation_open(const IfsFsHostRuntimeV2 *host,const LdUfsSummary *s,Ufs1Mutation **out)
+static int load_and_validate(const IfsFsHostRuntimeV2 *host,const LdUfsSummary *s,Ufs1Mutation **out)
 {
     if(!out || !s || !ifs_fs_host_v2_valid(host))return IFS_FS_INVALID;
     *out=NULL;
-    if(host->capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
     const int large=s->block_size==65536u && s->fragment_size==8192u;
     const int small=s->block_size==16384u && s->fragment_size==4096u;
     if((!small&&!large)||s->variant!=LD_UFS_VARIANT_UFS1_LE ||
@@ -280,7 +279,8 @@ int ufs1_mutation_open(const IfsFsHostRuntimeV2 *host,const LdUfsSummary *s,Ufs1
     if(rc==IFS_FS_OK)rc=rd(w,disk(w,w->root),w->dir,DIR_BYTES);
     if(rc!=IFS_FS_OK)goto fail;
     if(get64(backup+992)!=disk(w,sblk)||get64(w->sb+992)!=SB_PRIMARY) {
-        rc=IFS_FS_ACCESS;goto fail;
+        rc=(host->capabilities&IFS_FS_HOST_READ_ONLY)?IFS_FS_CORRUPT:IFS_FS_ACCESS;
+        goto fail;
     }
     put64(backup+992,SB_PRIMARY);
     if(memcmp(backup,w->sb,1376u)||w->sb[209]!=1u||
@@ -291,7 +291,8 @@ int ufs1_mutation_open(const IfsFsHostRuntimeV2 *host,const LdUfsSummary *s,Ufs1
        get32(w->cg+100)!=w->freeoff+(total+7u)/8u||
        get16(w->cg+16)!=1u||get16(w->cg+18)!=w->ipg||
        get32(w->cg+84)!=168u||get32(w->cg+88)!=172u) {
-        rc=IFS_FS_ACCESS;goto fail;
+        rc=(host->capabilities&IFS_FS_HOST_READ_ONLY)?IFS_FS_CORRUPT:IFS_FS_ACCESS;
+        goto fail;
     }
     count_free(w,w->cg,&w->counts);
     rc=check_counts(w,summary);
@@ -300,6 +301,25 @@ int ufs1_mutation_open(const IfsFsHostRuntimeV2 *host,const LdUfsSummary *s,Ufs1
     *out=w;return IFS_FS_OK;
 fail:
     host->release(host->context,w);return rc;
+}
+int ufs1_mutation_open(const IfsFsHostRuntimeV2 *host,const LdUfsSummary *s,Ufs1Mutation **out)
+{
+    if(!out || !s || !ifs_fs_host_v2_valid(host))return IFS_FS_INVALID;
+    *out=NULL;
+    if(host->capabilities&IFS_FS_HOST_READ_ONLY)return IFS_FS_ACCESS;
+    return load_and_validate(host,s,out);
+}
+
+/* Use the same allocation, directory, inode ownership, summary and
+ * redundant superblock checks on a fresh snapshot. No writer escapes. */
+int ufs1_check_native(const IfsFsHostRuntimeV2 *host,const LdUfsSummary *s)
+{
+    if(!host || !(host->capabilities&IFS_FS_HOST_READ_ONLY) ||
+       host->write_at || host->flush)return IFS_FS_INVALID;
+    Ufs1Mutation *snapshot=NULL;
+    int rc=load_and_validate(host,s,&snapshot);
+    if(snapshot)ufs1_mutation_close(snapshot);
+    return rc==IFS_FS_ACCESS?IFS_FS_UNSUPPORTED:rc;
 }
 int ufs1_mutation_faulted(const Ufs1Mutation *w){return w&&w->faulted;}
 void ufs1_mutation_counts(const Ufs1Mutation *w,uint64_t *blocks,uint64_t *frags)
