@@ -114,7 +114,10 @@ static int check_counts(const Ufs1Mutation *w,const uint8_t summary[16])
     const Counts *c=&w->counts;
     if(get32(w->cg+24)!=1u || get32(w->cg+28)!=c->blocks ||
        get32(w->cg+32)!=c->inodes || get32(w->cg+36)!=c->frags ||
-       get32(w->cg+168)!=c->blocks || get16(w->cg+172)!=c->blocks ||
+       /* FreeBSD maintains cg_cs rather than the compatibility
+        * rotational table. Bound both old fields without using them
+        * as authoritative free-space counts. */
+       get32(w->cg+168)>w->total/w->frag || get16(w->cg+172)>w->total/w->frag ||
        get32(summary)!=1u || get32(summary+4)!=c->blocks ||
        get32(summary+8)!=c->inodes || get32(summary+12)!=c->frags ||
        get64(w->sb+1008)!=1u || get64(w->sb+1016)!=c->blocks ||
