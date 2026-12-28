@@ -253,6 +253,13 @@ int main(int argc,char **argv)
     CHECK(vol->format(&h,variant,"Invalid/Name",0u)==IFS_FS_INVALID);
     CHECK(!m.writes);
     CHECK(vol->format(&h,variant,"NativeUFS",0u)==IFS_FS_OK);
+    /* Check fs_old_npsect, fs_old_nsect and fs_old_spc in both copies. */
+    for(unsigned copy=0;copy<2;++copy) {
+        uint32_t sectors[11];
+        off_t at=copy?(large?65536:16384):8192;
+        CHECK(pread(m.fd,sectors,sizeof(sectors),at+132)==(ssize_t)sizeof(sectors));
+        CHECK(sectors[0]==m.bytes/512 && sectors[9]==sectors[0] && sectors[10]==sectors[0]);
+    }
     uint32_t detected=0;void *mount=NULL;
     IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
     char name[128];

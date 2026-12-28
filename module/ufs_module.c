@@ -682,7 +682,11 @@ static int format_impl(const IfsFsHostRuntimeV2 *h,uint32_t variant,
     fmt32(sb+100,large?4u:3u);fmt32(sb+104,FMT_FSIZE);
     const uint32_t nindir=FMT_BSIZE/4u;
     fmt32(sb+116,nindir);fmt32(sb+120,FMT_BSIZE/FMT_INODE);
-    fmt32(sb+124,FMT_FSIZE/512u);fmt32(sb+136,1u);
+    fmt32(sb+124,FMT_FSIZE/512u);
+    /* FreeBSD newfs sets the physical and logical sectors per track
+     * equal to fs_old_spc on the single-track geometry. The UFS1
+     * superblock validator checks all three even on modern disks. */
+    fmt32(sb+132,total*(FMT_FSIZE/512u));fmt32(sb+136,1u);
     fmt32(sb+144,now);fmt32(sb+148,id2);
     fmt32(sb+152,FMT_DBLK);fmt32(sb+156,FMT_FSIZE);fmt32(sb+160,cgsize);
     fmt32(sb+168,total*(FMT_FSIZE/512u));fmt32(sb+172,total*(FMT_FSIZE/512u));
