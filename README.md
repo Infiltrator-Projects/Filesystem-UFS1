@@ -27,6 +27,8 @@ The native hosted descriptor exposes CORE probe, mount/unmount, stat, list, read
 
 ## 4. Integrity, mutation, allocation and recovery
 
+Relocation preserves the boot area. The driver copies data to unallocated fragments, verifies the copies, marks the filesystem dirty, allocates both sets of fragments and switches the inode pointers. Only after the switch is durable does it release the old fragments. An interrupted operation uses the native clean flag, inode ownership, allocation bitmaps and summary counts. Recovery refuses ambiguous ownership and requires an exclusive writer.
+
 Lazy inventory fault injection must occur before caching so the error path is actually exercised. Native allocation, mutation and recovery require specific qualification; UFS2 fixtures are not UFS1 evidence. For destructive operations, require the applicable exclusive writable host, durability contract and format-specific validation. Never silently substitute a kernel or FUSE driver or treat a rejected or unavailable operation as success. Preserve original disk-format semantics; relocation and recovery are separate from ordinary file I/O.
 
 ## 5. Build, installation and release
