@@ -8,6 +8,7 @@ typedef struct Ufs1RelocationPlan Ufs1RelocationPlan;
  * The host grants the exclusive durable lease and retains it until close. */
 int ufs1_check_native(const IfsFsHostRuntimeV2 *,const LdUfsSummary *);
 int ufs1_mutation_open(const IfsFsHostRuntimeV2 *, const LdUfsSummary *, Ufs1Mutation **);
+int ufs1_mutation_edit(Ufs1Mutation *,const char *,const char *,uint64_t,unsigned);
 int ufs1_mutation_create(Ufs1Mutation *, const char *, uint32_t);
 int ufs1_mutation_write(Ufs1Mutation *, const char *, uint64_t, const void *, uint32_t);
 int ufs1_mutation_faulted(const Ufs1Mutation *);
