@@ -16,7 +16,7 @@ struct Volume : Session {
     static int probe(const Host&h,u32&v){
         if(h.volume_bytes<super+1376)return missing;
         u8 sig[4];TRY(ifs_fs_host_read_bytes_v2(&h,super+1372,sig,4));
-        if(r32(sig)==magic)v=1;
+        if(fs::r32(sig)==magic)v=1;
         else if(get(sig,4,true)==magic)v=2;
         else return missing;
         return ok;
@@ -24,17 +24,25 @@ struct Volume : Session {
     bool be=false;
     u32 B=0,F=0,R=0,total=0,ipg=0,fpg=0,groups=0,cgbytes=0,sblk=0,cblk=0,iblk=0,dblk=0;
     Buffer sb,cgs;
-    u32 word(const u8*p)const{return be?__builtin_bswap32(r32(p)):r32(p);}
-    u32 field(u32 off)const{return word(sb.p+off);}
+    // All numeric fields in UFS metadata use the volume's byte order.
+    // The GPT, host ABI and in-memory counters are independent of it.
+    u16 r16(const u8*p)const{const u16 n=fs::r16(p);return be?__builtin_bswap16(n):n;}
+    u32 r32(const u8*p)const{const u32 n=fs::r32(p);return be?__builtin_bswap32(n):n;}
+    u64 r64(const u8*p)const{const u64 n=fs::r64(p);return be?__builtin_bswap64(n):n;}
+    void w16(u8*p,u16 n)const{fs::w16(p,be?__builtin_bswap16(n):n);}
+    void w32(u8*p,u32 n)const{fs::w32(p,be?__builtin_bswap32(n):n);}
+    void w64(u8*p,u64 n)const{fs::w64(p,be?__builtin_bswap64(n):n);}
+    static constexpr u64 max_directory=64*MiB;
+    u32 field(u32 off)const{return r32(sb.p+off);}
     u64 base(u32 g)const{return u64(g)*fpg+u64(field(24))*(g&~field(28));}
     u8* cg(u32 g=0)const{return cgs.p+u64(g)*cgbytes;}
-    u8* used(u32 g=0)const{return cg(g)+word(cg(g)+92);}
-    u8* avail(u32 g=0)const{return cg(g)+word(cg(g)+96);}
+    u8* used(u32 g=0)const{return cg(g)+r32(cg(g)+92);}
+    u8* avail(u32 g=0)const{return cg(g)+r32(cg(g)+96);}
     bool isfree(u32 f)const{return bit(avail(f/fpg),f%fpg);}
     u64 ipos(u32 number)const{return (base(number/ipg)+iblk)*F+u64(number%ipg)*128;}
     int open(){
         TRY(sb.alloc(h,super,false));TRY(read(super,sb.p,super));
-        if(r32(sb.p+1372)!=magic){if(get(sb.p+1372,4,true)!=magic)return missing;be=true;}
+        if(fs::r32(sb.p+1372)!=magic){if(get(sb.p+1372,4,true)!=magic)return missing;be=true;}
         B=field(48);F=field(52);R=field(56);total=field(36);groups=field(44);
         ipg=field(184);fpg=field(188);cgbytes=field(160);
         sblk=field(8);cblk=field(12);iblk=field(16);dblk=field(20);
@@ -51,8 +59,8 @@ struct Volume : Session {
         for(u32 g=0;g<groups;g++){
             if(base(g)+dblk>=total||base(g)+cblk>=total)return corrupt;
             u8*p=cg(g);TRY(read((base(g)+cblk)*F,p,cgbytes));
-            const u32 n=word(p+20),i=word(p+92),b=word(p+96);
-            if(word(p+4)!=cg_magic||word(p+12)!=g||n!=min(fpg,total-u64(g)*fpg)||
+            const u32 n=r32(p+20),i=r32(p+92),b=r32(p+96);
+            if(r32(p+4)!=cg_magic||r32(p+12)!=g||n!=min(fpg,total-u64(g)*fpg)||
                i<100||b>cgbytes||i+ceildiv(ipg,8)>b||b+ceildiv(n,8)>cgbytes)return corrupt;
             free+=set_bits(p+b,n);
         }
@@ -78,7 +86,7 @@ struct Volume : Session {
         return get(p,2,be)?ok:corrupt;
     }
     int node(u32 i,const char*name,Node&n)const{
-        u8 p[128];TRY(inode(i,p));n.id=i;n.mode=get(p,2,be);n.uid=word(p+112);n.gid=word(p+116);
+        u8 p[128];TRY(inode(i,p));n.id=i;n.mode=get(p,2,be);n.uid=r32(p+112);n.gid=r32(p+116);
         n.size=get(p+8,8,be);
         switch(n.mode&0170000){
         case 0100000:n.type=file;break;
@@ -101,16 +109,16 @@ struct Volume : Session {
     // adds one level of fanout. Zero at any level means a sparse range.
     int pointer(const u8*p,u64 block,u32&f,u64*remaining=nullptr)const{
         if(remaining)*remaining=1;
-        if(block<12){f=word(p+40+4*block);return ok;}
+        if(block<12){f=r32(p+40+4*block);return ok;}
         block-=12;const u32 fan=B/4;
         u64 span=fan;
         for(unsigned level=1;level<=3;level++,span*=fan){
             if(block>=span){block-=span;continue;}
-            f=word(p+84+4*level);
+            f=r32(p+84+4*level);
             while(level--&&f){
                 TRY(valid(f,R));span/=fan;
                 u8 addr[4];TRY(read(u64(f)*F+(block/span)*4,addr,4));
-                block%=span;f=word(addr);
+                block%=span;f=r32(addr);
             }
             if(!f&&remaining)*remaining=span-block;
             return ok;
@@ -147,13 +155,13 @@ struct Volume : Session {
     int map(const Node&n,Page&page)const{return transfer(n,0,nullptr,n.size,&page);}
     template<class Visitor>int entries(const Node&n,Visitor visit,const u8*table=nullptr,u32 parent=0)const{
         if(n.type!=dir)return invalid;
-        if(!n.size||n.size%512||n.size>64*MiB)return corrupt;
+        if(!n.size||n.size%512||n.size>max_directory)return corrupt;
         // Read complete directory blocks once, even on 4Kn hosts.
         Buffer chunk;TRY(chunk.alloc(h,min(B,n.size),false));
         for(u64 off=0;off<n.size;off+=B){
             const u32 size=min(B,n.size-off);TRY(data(n,off,chunk.p,size));
             for(u32 k=0;k<size;){
-                u8*p=chunk.p+k;u32 ino=word(p),rec=get(p+4,2,be);
+                u8*p=chunk.p+k;u32 ino=r32(p),rec=get(p+4,2,be);
                 u32 bytes=field(1324)==2?p[7]:get(p+6,2,be);
                 if(rec<8||rec%4||rec>512-k%512)return corrupt;
                 if(!ino&&table&&off+k<24)return corrupt;

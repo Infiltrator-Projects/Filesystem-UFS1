@@ -22,7 +22,7 @@ jobs:
           set -euo pipefail
           sudo install -d -m 1777 /Temporary
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils
+          sudo apt-get install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils sleuthkit
       - name: Verify portable and native drivers and upgrade paths
         run: |
           set -euo pipefail
@@ -79,6 +79,22 @@ jobs:
           release: "14"
           copyback: false
           run: sh tests/freebsd-recheck.sh
+      - name: Read big-endian directories and data with an independent UFS1 reader
+        run: |
+          set -euo pipefail
+          for profile in portable aggressive;do
+            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            for sector in 512 4096;do
+              image="$RUNNER_TEMP/$profile-big-$sector.img"
+              build/newfs-edit "$so" "$sector" --big-endian "$image"
+              ino=$(ifind -f ufs1 -n /second/check "$image")
+              test "$(icat -f ufs1 "$image" "$ino")" = multi-group
+              ino=$(ifind -f ufs1 -n /large "$image")
+              icat -f ufs1 "$image" "$ino" > "$RUNNER_TEMP/large"
+              python3 -c 'import sys; assert open(sys.argv[1], "rb").read() == bytes((i*19+i//31)%256 for i in range(65537))' "$RUNNER_TEMP/large"
+              echo "Independent big-endian UFS1 read passed for $profile at $sector"
+            done
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ufs1-common-v2-release

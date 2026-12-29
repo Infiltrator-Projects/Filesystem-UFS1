@@ -20,6 +20,9 @@ for profile in portable aggressive;do
     mounted=1
     test "$(cat "$mnt/native/text")" = FreeBSD-test
     test "$(cat "$mnt/second/check")" = multi-group
+    test "$(stat -f '%l' "$mnt/second/check")" = 391
+    last=$(printf '%0255d' 389)
+    test "$(cat "$mnt/second/links/$last")" = multi-group
     test "$(stat -f '%z' "$mnt/large")" = 65537
     test "$(tail -c 3 "$mnt/tiers")" = xyz
     echo "FreeBSD checked $profile multi-group writes and triple-indirect data"

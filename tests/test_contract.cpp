@@ -82,7 +82,7 @@ static void mapping(Driver& mod,Disk& d,void* v,const u8*p,u32 n){
     IfsFsAllocationRangeV2 range{};
     REQUIRE(mod.space->map(v,at+1,&range,1,&count)!=0&&!count);
 }
-static void run(Driver& mod,u32 s){
+static void run(Driver& mod,u32 s,u32 order){
     bool nt=!std::strcmp(mod.api->format_id,"ntfs");
     Disk d(s);partition(mod,d);
     d.limit=4096;auto h=d.host();auto ro=d.host(true);
@@ -99,7 +99,20 @@ static void run(Driver& mod,u32 s){
     REQUIRE(v->format(&h,1,"",1)!=0&&!d.io.writes);
     d.fail_flush=1;REQUIRE(v->format(&h,1,"",0)!=0);d.fail_flush=0;
     REQUIRE(c->probe(&ro,&variant)!=0);
-    OK(v->format(&h,1,"Lab",0));OK(c->probe(&ro,&variant));REQUIRE(variant==1);
+    REQUIRE(v->format(&h,3,"Lab",0)==IFS_FS_UNSUPPORTED);
+    OK(v->format(&h,order,"Lab",0));OK(c->probe(&ro,&variant));REQUIRE(variant==order);
+    if(!nt){
+        auto number=[&](u64 off,int bytes){
+            u64 value=0;
+            for(int i=0;i<bytes;i++)value=value*256+d.image.at(off+(order==1?bytes-1-i:i));
+            return value;
+        };
+        const u64 sb=8192,ino=number(sb+16,4)*4096+256,root=number(ino+40,4)*4096;
+        REQUIRE(number(sb+1372,4)==0x11954&&number(sb+48,4)==16384);
+        REQUIRE(number(ino,2)==0040755&&number(ino+8,8)==512);
+        REQUIRE(number(root,4)==2&&number(root+4,2)==12&&number(root+6,2)==(order==1?0x104:0x401));
+        REQUIRE(number(root+16,2)==500);
+    }
     d.fail_read=d.io.reads+1;REQUIRE(c->mount(&h,&vol,&info)!=0&&!vol&&!d.allocated);d.fail_read=0;
     OK(c->mount(&h,&vol,&info));REQUIRE(vol);
     void* other=nullptr;REQUIRE(c->mount(&ro,&other,&info)!=0&&!other&&v->format(&h,1,"",0)!=0);
@@ -182,6 +195,22 @@ static void run(Driver& mod,u32 s){
         REQUIRE(meta.mode==0100640&&meta.owner==98765&&meta.group==76543&&meta.modified_ns==1723000000123456789LL);
         OK(c->remove(vol,"/a/alias"));OK(c->remove(vol,"/a/long"));OK(c->remove(vol,"/a/short"));
         OK(c->remove(vol,"/a"));OK(v->set_label(vol,"Lab"));
+        // One 255-byte name per record. Grow through several blocks
+        // and test the shrink back to an empty directory after remount.
+        OK(c->create(vol,"/wide",IFS_FS_ENTRY_DIRECTORY));
+        char path[270];
+        auto alias=[&](unsigned i){
+            REQUIRE(std::snprintf(path,sizeof path,"/wide/%0255u",i)==261);
+            return path;
+        };
+        for(unsigned i=0;i<80;i++)OK(m->hardlink(vol,file,alias(i)));
+        OK(c->unmount(vol));OK(c->mount(&h,&vol,&info));
+        Entry wide{};wide.structure_bytes=sizeof wide;
+        OK(c->stat(vol,"/wide",&wide));REQUIRE(wide.size_bytes>2*info.block_bytes);
+        OK(c->read(vol,alias(79),0,out.data(),512));REQUIRE(!std::memcmp(out.data(),src.data(),512));
+        OK(c->rename(vol,alias(79),"/moved"));
+        for(unsigned i=0;i<79;i++)OK(c->remove(vol,alias(i)));
+        OK(c->remove(vol,"/moved"));OK(c->remove(vol,"/wide"));
         // Exercise each addressing boundary without a giant host image.
         const u64 block=info.block_bytes,fan=block/4;
         const u64 single=12*block,doubled=single+fan*block,triple=doubled+fan*fan*block;
@@ -293,7 +322,7 @@ static void run(Driver& mod,u32 s){
     d.image=clean;OK(c->mount(&h,&vol,&info));
     d.fail_write=d.io.writes+1;
     REQUIRE(c->write(vol,file,0,src.data(),4096)!=0);REQUIRE(c->unmount(vol)!=0&&!d.allocated);
-    std::printf("%s %u Contract, partitions, mapping, edits, defrag, recovery, damaged media PASS\n",mod.api->format_id,s);
+    std::printf("%s %u variant %u Contract, partitions, mapping, edits, defrag, recovery, damaged media PASS\n",mod.api->format_id,s,order);
 }
 int main(int argc,char**argv){
     REQUIRE(argc==3);
@@ -308,7 +337,10 @@ int main(int argc,char**argv){
     auto f=(const IfsFsFormatProfileOpsV2*)ifs_fs_group_v2(api,9);
     IfsFsFormatProfileV2 p{};p.structure_bytes=sizeof p;
     REQUIRE(f);OK(f->get_default(&p));REQUIRE(ifs_fs_format_profile_v2_valid(&p));
-    for(u32 s:{512u,4096u})run(driver,s);
+    for(u32 s:{512u,4096u}){
+        run(driver,s,1);
+        if(!std::strcmp(argv[2],"ufs1"))run(driver,s,2);
+    }
     for(u32 s:{512u,1024u,2048u,4096u}){
         bool ufs=!std::strcmp(argv[2],"ufs1");
         Disk d(s,p.minimum_bytes+(ufs?16384:0));auto h=d.host();

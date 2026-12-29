@@ -7,7 +7,7 @@
     bool editable()const{
         for(u32 i=1104;i<1196;i+=4)if(field(i))return false;
         const u32 contig=field(1316);
-        if(be||field(1308)||field(1312)||field(24)||contig>64||
+        if(field(1308)||field(1312)||field(24)||contig>64||
            field(1324)!=2||field(1320)!=60||slots()>1048576||ipg%8||
            total>INT32_MAX||F<h.logical_sector_bytes||fpg%R||total%R||
            u64(total)*F!=h.volume_bytes||u64(sblk)*F<2*super||
@@ -31,10 +31,10 @@
         }
         return true;
     }
-    static int format(const Host&host,const char*name){
+    static int format(const Host&host,const char*name,bool big_endian){
         const auto n=len(name);if(n>31)return invalid;
         for(unsigned i=0;i<n;i++)if(name[i]<32||name[i]>126||name[i]=='/')return invalid;
-        Volume v(host);
+        Volume v(host);v.be=big_endian;
         const bool large=host.volume_bytes>128*MiB;
         v.B=large?65536:16384;v.F=large?8192:4096;v.R=v.B/v.F;
         v.ipg=large?512:256;v.total=host.volume_bytes/v.F;
@@ -75,7 +75,7 @@
         wide(1328,u64(B)*(12+u64(fan)*(1+u64(fan)*(1+fan)))-1);
         wide(1336,B-1);wide(1344,F-1);set(1352,0x7c269d38u-stamp);
         set(1356,1);set(1360,1);set(1372,magic);
-        TRY(folder_counts.alloc(h,groups*4));w32(folder_counts.p,1);
+        TRY(folder_counts.alloc(h,groups*4));((u32*)folder_counts.p)[0]=1;
         for(u32 group=0;group<groups;group++){
             if(cancelled(h))return busy;
             u8*g=cg(group);w32(g+4,cg_magic);w32(g+8,stamp);w32(g+12,group);
@@ -113,7 +113,7 @@
         TRY(counts());TRY(flush());TRY(publish(true,false));TRY(publish(true,true));
         Volume fresh(h);return fresh.open();
     }
-    static void directory_record(u8*p,u32 ino,const char*name,u32 bytes,u8 type){
+    void directory_record(u8*p,u32 ino,const char*name,u32 bytes,u8 type){
         auto n=len(name);memset(p,0,bytes);w32(p,ino);w16(p+4,bytes);
         p[6]=type;p[7]=n;memcpy(p+8,name,n);
     }
@@ -258,7 +258,7 @@
     int audit(bool rebuild){
         if(!editable())return unsupported;
         if((*used()&7)!=7)return corrupt;
-        Buffer inodes,claims,links,queue,parents,names;
+        Buffer inodes,claims,links,queue,parents,names,buckets;
         TRY(table(inodes));TRY(links.alloc(h,slots()*4));TRY(queue.alloc(h,slots()*4));TRY(parents.alloc(h,slots()*4));
         auto refs=(u32*)links.p,order=(u32*)queue.p,up=(u32*)parents.p;
         TRY(claims.alloc(h,ceildiv(total,8),false));
@@ -281,19 +281,24 @@
         for(u32 head=0;head<tail;head++){
             u32 d=order[head];
             Node folder;TRY(node(d,"/",folder));
-            if(folder.type!=dir||!folder.size||folder.size>B)return corrupt;
-            // Store only one directory's names at a time, including aliases.
-            u32 count=0;
-            TRY(names.alloc(h,folder.size,false));
+            if(folder.type!=dir||!folder.size||folder.size>max_directory)return corrupt;
+            // Each live name costs at least twelve directory bytes. Keep
+            // the name table below half full and compare on collisions.
+            u32 count=0,capacity=1;
+            while(capacity<folder.size/6)capacity*=2;
+            TRY(names.alloc(h,folder.size,false));TRY(buckets.alloc(h,capacity*4));
+            auto indices=(u32*)buckets.p;
             TRY(entries(folder,[&](u32 i,const char*name){
-                u32 pos=0;
-                while(pos<count){
-                    auto prev=(const char*)names.p+pos;
-                    if(equal(prev,name))return corrupt;
-                    pos+=len(prev)+1;
+                u32 hash=2166136261u;
+                for(auto p=name;*p;++p)hash=(hash^u8(*p))*16777619u;
+                u32 k=hash&(capacity-1);
+                while(indices[k]){
+                    if(equal((const char*)names.p+indices[k]-1,name))return corrupt;
+                    k=(k+1)&(capacity-1);
                 }
                 const u32 size=len(name)+1;
                 if(count+size>names.size)return corrupt;
+                indices[k]=count+1;
                 memcpy(names.p+count,name,size);count+=size;
                 if((r16(inodes.p+i*128)&0170000)==0040000){
                     if(refs[i]||tail==slots())return corrupt;
@@ -317,14 +322,14 @@
                     continue;
                 }
             }else if(type!=0100000&&type!=0040000)return unsupported;
-            const u64 bytes=r64(p+8);u64 units=0;
+            const u64 bytes=r64(p+8);u64 units=0,leaves=0;
             TRY(allocated_tree(inodes.p+i*128,bytes,[&](u8*ptr,u64 j){
-                const u32 cnt=fragments(bytes,j);TRY(claim(r32(ptr),cnt));units+=cnt;return ok;
+                const u32 cnt=fragments(bytes,j);TRY(claim(r32(ptr),cnt));units+=cnt;++leaves;return ok;
             },[&](u8*ptr,u8*){
                 TRY(claim(r32(ptr),R));units+=R;return ok;
             }));
             if(units*F/512!=r32(p+104))return corrupt;
-            if(type!=0100000&&units!=ceildiv(bytes,F))return corrupt;
+            if(type!=0100000&&leaves!=ceildiv(bytes,B))return corrupt;
         }
         Buffer backup;TRY(backup.alloc(h,super,false));
         for(u32 g=0;g<groups;g++){
@@ -353,9 +358,9 @@
             const auto t=count(g);
             for(u32 i=0;i<4;i++){
                 const auto v=t.numbers[i];all[i]+=v;
-                if(v!=r32(summary.p+16*g+4*i)||v!=word(cg(g)+24+4*i))return corrupt;
+                if(v!=r32(summary.p+16*g+4*i)||v!=r32(cg(g)+24+4*i))return corrupt;
             }
-            for(u32 i=1;i<R;i++)if(t.runs[i]!=word(cg(g)+52+4*i))return corrupt;
+            for(u32 i=1;i<R;i++)if(t.runs[i]!=r32(cg(g)+52+4*i))return corrupt;
             TRY(clusters(g,false));
         }
         for(u32 i=0;i<4;i++)
@@ -431,19 +436,6 @@
     int names(Stage&s,u32 folder,const char*omit,u32 add,const char*new_name,
               u32 changed_parent=0,bool fresh=false){
         u8*root=s.table.p+128*folder;
-        Buffer packed;TRY(packed.alloc(h,B));
-        u32 at=0,last=0,links=2;
-        auto append=[&](u32 i,const char*name){
-            const u32 rec=align(9+len(name),4);
-            if(at%512+rec>512){
-                w16(packed.p+last+4,align(at,512)-last);at=align(at,512);
-            }
-            if(at+rec>B)return full;
-            const u32 type=r16(s.table.p+128*i)>>12;
-            if(at>=24&&type==4)++links;
-            directory_record(packed.p+at,i,name,rec,type);
-            last=at;at+=rec;return ok;
-        };
         u32 parent=changed_parent;
         Node n;
         if(!fresh){
@@ -452,24 +444,35 @@
                 u8 hdr[16];TRY(data(n,0,hdr,sizeof hdr));parent=r32(hdr+12);
             }
         }
-        if(parent<2||parent>=slots())return corrupt;
+        if(parent<2||parent>=slots()||n.size>max_directory)return corrupt;
+        // Repacking preserves order. A new name needs at most one extra
+        // 512-byte record, even when it has the maximum component length.
+        const u64 capacity=min(max_directory,n.size+512);
+        Buffer packed;TRY(packed.alloc(h,capacity));
+        u32 at=0,last=0,links=2;
+        auto append=[&](u32 i,const char*name){
+            const u32 rec=align(9+len(name),4);
+            if(at%512+rec>512){
+                w16(packed.p+last+4,align(at,512)-last);at=align(at,512);
+            }
+            if(at+rec>capacity)return full;
+            const u32 type=r16(s.table.p+128*i)>>12;
+            if(at>=24&&type==4&&++links>65500)return full;
+            directory_record(packed.p+at,i,name,rec,type);
+            last=at;at+=rec;return ok;
+        };
         TRY(append(folder,"."));TRY(append(parent,".."));
         if(!fresh)TRY(entries(n,[&](u32 i,const char*name){
             return omit&&equal(name,omit)?ok:append(i,name);
         }));
         if(add)TRY(append(add,new_name));
-        const u32 bytes=align(at,512),cnt=ceildiv(bytes,F);
-        w16(packed.p+last+4,bytes-last);
-        u32 dst=r32(root+40);
-        if(folder==2&&dst==first_data()&&n.size==512&&bytes==512){
+        const u32 bytes=align(at,512);
+        w16(packed.p+last+4,bytes-last);w16(root+2,links);
+        if(folder==2&&r32(root+40)==first_data()&&n.size==512&&bytes==512){
             TRY(s.small_root.alloc(h,512,false));memcpy(s.small_root.p,packed.p,512);
-        }else{
-            dst=take(bitmap(s),cnt);if(!dst)return full;
-            TRY(write(u64(dst)*F,packed.p,cnt*F));
-            if(!fresh)retire(s,r32(root+40),ceildiv(n.size,F));
+            w32(root+24,now(h)/1000000000);w32(root+32,r32(root+24));return ok;
         }
-        w16(root+2,links);w64(root+8,bytes);w32(root+40,dst);w32(root+104,cnt*F/512);
-        w32(root+24,now(h)/1000000000);w32(root+32,r32(root+24));return ok;
+        return resize(s,root,bytes,{Edit::write,nullptr,nullptr,0,packed.p,bytes});
     }
     int resize(Stage&s,u8*p,u64 bytes,const Change&ch){
         const u64 old=r64(p+8),n=ceildiv(bytes,B),old_n=ceildiv(old,B),fan=B/4;
@@ -507,7 +510,8 @@
             if(!need){w32(ptr,0);return ok;}
             u32 dst=take(bitmap(s),need);if(!dst)return full;
             memset(data.p,0,need*F);
-            if(f&&was)TRY(read(u64(f)*F,data.p,min(min(bytes,old)-start,B)));
+            const u64 preserve=f?min(min(bytes,old)-start,B):0;
+            if(f&&was&&(lo>start||hi<start+preserve))TRY(read(u64(f)*F,data.p,preserve));
             if(hi>lo)memcpy(data.p+(lo-start),(const u8*)ch.data+(lo-ch.offset),hi-lo);
             TRY(write(u64(dst)*F,data.p,need*F));w32(ptr,dst);units+=need;
             return ok;
@@ -674,8 +678,8 @@
         int64_t*values[]={&m.accessed_ns,&m.modified_ns,&m.changed_ns};
         for(u32 i=0;i<3;i++){
             auto a=p+16+8*i;
-            if(word(a+4)>=1000000000)return corrupt;
-            *values[i]=int64_t(word(a))*1000000000+word(a+4);
+            if(r32(a+4)>=1000000000)return corrupt;
+            *values[i]=int64_t(r32(a))*1000000000+r32(a+4);
         }
         return ok;
     }
