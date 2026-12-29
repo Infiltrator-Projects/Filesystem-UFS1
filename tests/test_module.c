@@ -189,11 +189,11 @@ int main(void)
     CHECK(defrag->map && defrag->plan && defrag->execute &&
           defrag->verify && defrag->recover && defrag->release_plan);
     CHECK(core->header.capabilities==(IFS_FS_CORE_ALL));
-    CHECK(ops->header.capabilities==(IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_LABEL_GET));
+    CHECK(ops->header.capabilities==(IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC));
     CHECK(core->probe && core->mount && core->unmount && ops->query);
     CHECK(core->stat && core->directory_entry && core->read &&
           core->write && core->create && core->remove && core->rename && core->truncate);
-    CHECK(ops->format && !ops->repair && !ops->sync);
+    CHECK(ops->format && !ops->repair && ops->sync && ops->set_label);
     char path[]="/tmp/ufs1-v2-geometry-XXXXXX";
     int fd=mkstemp(path);
     CHECK(fd>=0);
@@ -291,13 +291,15 @@ int main(void)
                             .name_capacity=sizeof(name)};
         const IfsFsMetadataOpsV2 *meta=(const void *)ifs_fs_group_v2(api,IFS_FS_GROUP_METADATA);
         IfsFsMetadataV2 metadata={.structure_bytes=sizeof(metadata)};
-        CHECK(meta && meta->get && !meta->set && meta->header.capabilities==IFS_FS_META_GET_MODE);
+        CHECK(meta && meta->get && meta->set && meta->header.capabilities==(IFS_FS_META_GET_MODE|
+              IFS_FS_META_SET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|IFS_FS_META_HARDLINK|
+              IFS_FS_META_SYMLINK|IFS_FS_META_READLINK));
         CHECK(meta->get(session,"/example.txt",&metadata)==IFS_FS_OK &&
               metadata.mode==0100644u && metadata.owner==123456u && metadata.group==654321u);
         CHECK(meta->get(session,"/missing",&metadata)==IFS_FS_NOT_FOUND);
         char label[33],tiny[2]={'X','X'};
         uint32_t bytes=UINT32_MAX;
-        CHECK(ops->label && !ops->set_label &&
+        CHECK(ops->label && ops->set_label &&
               ops->label(session,label,sizeof(label),&bytes)==IFS_FS_OK &&
               bytes==9u && !strcmp(label,"NativeUFS"));
         CHECK(ops->label(session,tiny,sizeof(tiny),&bytes)==IFS_FS_NO_SPACE &&

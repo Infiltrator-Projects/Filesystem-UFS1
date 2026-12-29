@@ -101,6 +101,18 @@ static int label(void*handle,char*out,u32 cap,u32*size){
     if(size)*size=0;
     ACTIVE;return text(out,cap,size,v.label);
 }
+static int set_label(void*handle,const char*name){
+    if(!name)return invalid;
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    return v.set_label(name);
+}
+static int sync(void*handle){
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    return v.flush();
+}
 static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(!ifs_fs_host_v2_valid(h))return invalid;
     if(readonly(*h))return denied;
@@ -182,18 +194,38 @@ static int profile(Profile*p){
 }
 constexpr IfsFsCoreOpsV2 core{{2,sizeof(core),7,0,IFS_FS_CORE_ALL},probe,mount,unmount,stat,list,read,write,make,remove,rename,truncate};
 constexpr IfsFsVolumeOpsV2 volume{
-    {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT},
-    query,label,nullptr,nullptr,nullptr,check,nullptr,nullptr,nullptr,format};
+    {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT},
+    query,label,set_label,sync,nullptr,check,nullptr,nullptr,nullptr,format};
 constexpr IfsFsDefragOpsV2 defrag{{2,sizeof(defrag),4,0,IFS_FS_DEFRAG_ALL},map,plan,execute,verify,recover,release};
 constexpr IfsFsAllocationOpsV2 space{{2,sizeof(space),8,0,IFS_FS_ALLOCATION_MAP},allocation};
 constexpr IfsFsFormatProfileOpsV2 geometry{{2,sizeof(geometry),9,0,IFS_FS_FORMAT_PROFILE_DEFAULT},profile};
 #ifdef NATIVE_MODE
 static int mode(void*handle,const char*path,Meta*m){
     if(!m||m->structure_bytes<sizeof(Meta))return invalid;
-    ACTIVE;Node n;TRY(v.find(path,n));*m={sizeof(Meta),IFS_FS_METADATA_MODE|IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP};
-    m->mode=n.mode;m->owner=n.uid;m->group=n.gid;return ok;
+    ACTIVE;Node n;TRY(v.find(path,n));return v.get_meta(n,*m);
 }
-constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,IFS_FS_META_GET_MODE},mode};
+static int set_mode(void*handle,const char*path,const Meta*m){
+    if(!m||m->structure_bytes<sizeof(Meta))return invalid;
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
+}
+static int symlink(void*h,const char*p,const char*t){return edit(h,{Edit::symlink,p,t});}
+static int hardlink(void*h,const char*p,const char*t){return edit(h,{Edit::hardlink,p,t});}
+static int readlink(void*handle,const char*path,char*out,u32 cap,u32*size){
+    if(!size)return invalid;
+    *size=0;
+    ACTIVE;Node n;TRY(v.find(path,n));
+    if(!out||n.type!=IFS_FS_ENTRY_LINK||!n.size)return invalid;
+    if(cap<=n.size)return full;
+    TRY(v.data(n,0,out,n.size));
+    for(u32 i=0;i<n.size;i++)if(!out[i])return corrupt;
+    out[n.size]=0;*size=n.size;return ok;
+}
+constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
+    IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|
+    IFS_FS_META_HARDLINK|IFS_FS_META_SYMLINK|IFS_FS_META_READLINK},mode,set_mode,symlink,readlink,hardlink};
 #endif
 constexpr const Group*groups[]={&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
 #ifdef NATIVE_MODE

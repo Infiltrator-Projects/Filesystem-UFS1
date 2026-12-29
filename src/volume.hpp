@@ -117,7 +117,13 @@ struct Volume : Session {
     }
     int transfer(const Node&n,u64 off,u8*out,u64 bytes,Page*page)const{
         u8 p[128];TRY(inode(n.id,p));
-        if(n.type!=file&&n.type!=dir)return unsupported;
+        if(n.type==IFS_FS_ENTRY_LINK){
+            if(n.size<field(1320)&&n.size<60){
+                if(page)page->add(off,ipos(n.id)+40+off,bytes,false);
+                else memcpy(out,p+40+off,bytes);
+                return ok;
+            }
+        }else if(n.type!=file&&n.type!=dir)return unsupported;
         while(bytes){
             const u32 skip=off%B,take=min(bytes,B-skip);
             u32 f;TRY(pointer(p,off/B,f));
@@ -136,7 +142,7 @@ struct Volume : Session {
     }
     int data(const Node&n,u64 at,void*p,u32 count)const{return transfer(n,at,(u8*)p,count,nullptr);}
     int map(const Node&n,Page&page)const{return transfer(n,0,nullptr,n.size,&page);}
-    template<class Visitor>int entries(const Node&n,Visitor visit)const{
+    template<class Visitor>int entries(const Node&n,Visitor visit,const u8*table=nullptr,u32 parent=0)const{
         if(n.type!=dir)return invalid;
         if(!n.size||n.size%512||n.size>64*MiB)return corrupt;
         // Read complete directory blocks once, even on 4Kn hosts.
@@ -147,7 +153,7 @@ struct Volume : Session {
                 u8*p=chunk.p+k;u32 ino=word(p),rec=get(p+4,2,be);
                 u32 bytes=field(1324)==2?p[7]:get(p+6,2,be);
                 if(rec<8||rec%4||rec>512-k%512)return corrupt;
-                if(!ino&&!readonly(h))return corrupt;
+                if(!ino&&table&&off+k<24)return corrupt;
                 if(ino){
                     if(!bytes||bytes>255||8+bytes>rec||ino/ipg>=groups||!bit(used(ino/ipg),ino%ipg))return corrupt;
                     char name[256];
@@ -156,13 +162,14 @@ struct Volume : Session {
                         name[j]=char(p[j+8]);
                     }
                     name[bytes]=0;
-                    if(!readonly(h)&&n.id==2){
-                        if(bytes+8>=rec||p[8+bytes])return corrupt;
+                    if(table){
+                        if(bytes+8>=rec||p[8+bytes]||ino>=ipg)return corrupt;
                         if(!off&&!k){
-                            if(ino!=2||p[6]!=4||!equal(name,".")||rec!=12)return corrupt;
+                            if(ino!=n.id||p[6]!=4||!equal(name,".")||rec!=12)return corrupt;
                         }else if(!off&&k==12){
-                            if(ino!=2||p[6]!=4||!equal(name,".."))return corrupt;
-                        }else if(ino<3||p[6]!=8||equal(name,".")||equal(name,".."))return corrupt;
+                            if(ino!=parent||p[6]!=4||!equal(name,".."))return corrupt;
+                        }else if(ino<3||p[6]!=r16(table+128*ino)>>12||
+                                 equal(name,".")||equal(name,".."))return corrupt;
                     }
                     if(!equal(name,".")&&!equal(name,".."))TRY(visit(ino,name));
                 }
@@ -179,7 +186,8 @@ struct Volume : Session {
         char name[256];
     };
     mutable Lookup recent{};
-    int find(const char*path,Node&n)const{
+    int find(const char*path,Node&n,u32*parent=nullptr)const{
+        if(parent)*parent=2;
         if(!path||*path!='/')return invalid;
         const char*root_path=path;
         if(recent.ino&&equal(path+1,recent.name)){
@@ -193,7 +201,8 @@ struct Volume : Session {
             TRY(entries(n,[&](u32 i,const char*s){
                 if(equal(s,name)){if(target)return corrupt;target=i;}return ok;
             }));
-            if(!target)return missing;
+            if(parent)*parent=n.id;
+            if(!target)return *path&&parent?invalid:missing;
             TRY(node(target,name,n));
             if(!readonly(h)&&!*path&&n.type==file&&equal(root_path+1,name)){
                 recent.ino=target;recent.mode=n.mode;recent.size=n.size;

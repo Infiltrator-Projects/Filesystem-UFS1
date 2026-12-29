@@ -310,7 +310,15 @@ int main(int argc,char **argv)
     CHECK(core->create(mount,"/alpha",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
     CHECK(core->create(mount,"/beta",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
     CHECK(core->create(mount,"/alpha",IFS_FS_ENTRY_FILE)==IFS_FS_EXISTS);
-    CHECK(core->create(mount,"/directory",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_UNSUPPORTED);
+    CHECK(core->create(mount,"/directory",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_OK);
+    CHECK(core->create(mount,"/sub",IFS_FS_ENTRY_DIRECTORY)==IFS_FS_OK);
+    CHECK(core->create(mount,"/sub/text",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->write(mount,"/sub/text",0,"UFS1-test",9)==IFS_FS_OK);
+    CHECK(core->rename(mount,"/sub","/directory/sub")==IFS_FS_OK);
+    CHECK(meta && meta->hardlink && meta->symlink);
+    CHECK(meta->hardlink(mount,"/directory/sub/text","/hard")==IFS_FS_OK);
+    CHECK(meta->symlink(mount,"/soft","directory/sub/text")==IFS_FS_OK);
+    CHECK(meta->symlink(mount,"/long","././././././././././././././././././././././././directory/sub/text")==IFS_FS_OK);
     CHECK(core->write(mount,"/alpha",0u,data,block)==IFS_FS_OK);
     CHECK(core->write(mount,"/beta",0u,data,block)==IFS_FS_OK);
     for(uint32_t i=1;i<14u;++i)
@@ -321,7 +329,11 @@ int main(int argc,char **argv)
     CHECK(core->write(mount,"/edge",0u,data,1u)==IFS_FS_OK);
     CHECK(core->write(mount,"/tiny",1u,data+1,block/2u)==IFS_FS_OK);
     CHECK(core->write(mount,"/alpha",1u,data+1,511u)==IFS_FS_OK);
-    CHECK(core->write(mount,"/alpha",(uint64_t)15u*block,data,1u)==IFS_FS_UNSUPPORTED);
+    CHECK(core->create(mount,"/sparse",IFS_FS_ENTRY_FILE)==IFS_FS_OK);
+    CHECK(core->write(mount,"/sparse",(uint64_t)15u*block,data,1u)==IFS_FS_OK);
+    CHECK(core->write(mount,"/sparse",block-1u,data,2u)==IFS_FS_OK);
+    CHECK(core->read(mount,"/sparse",block-1u,actual,2u)==IFS_FS_OK && !memcmp(actual,data,2u));
+    CHECK(core->write(mount,"/alpha",UINT64_MAX,data,1u)==IFS_FS_INVALID);
     CHECK(core->stat(mount,"/alpha",&entry)==IFS_FS_OK && entry.size_bytes==(uint64_t)14u*block);
     const IfsFsDefragOpsV2 *planner=(const void*)ifs_fs_group_v2(api,IFS_FS_GROUP_DEFRAG);
     CHECK(planner && planner->plan && planner->release_plan);
@@ -434,6 +446,15 @@ int main(int argc,char **argv)
         for(unsigned j=0u;j<i;++j)
             CHECK(ends[i]<=starts[j] || ends[j]<=starts[i]);
     }
+    CHECK(core->unmount(mount)==IFS_FS_OK);
+    CHECK(core->mount(&ro,&mount,&info)==IFS_FS_OK);
+    CHECK(core->read(mount,"/directory/sub/text",0,actual,9)==IFS_FS_OK && !memcmp(actual,"UFS1-test",9));
+    CHECK(core->read(mount,"/hard",0,actual,9)==IFS_FS_OK && !memcmp(actual,"UFS1-test",9));
+    CHECK(core->read(mount,"/sparse",block*15u-1u,actual,2u)==IFS_FS_OK && !actual[0] && actual[1]==data[0]);
+    CHECK(core->read(mount,"/sparse",block*9u,actual,block)==IFS_FS_OK);
+    for(uint32_t j=0;j<block;j++)CHECK(!actual[j]);
+    CHECK(meta->symlink(mount,"/forbidden","target")==IFS_FS_ACCESS);
+    CHECK(vol->set_label(mount,"NO")==IFS_FS_ACCESS);
     CHECK(core->unmount(mount)==IFS_FS_OK);
     puts("UFS1 native format, create, write, fragmentation and independent reopen PASS");
     result=0;

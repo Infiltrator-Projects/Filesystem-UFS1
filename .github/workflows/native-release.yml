@@ -57,18 +57,18 @@ jobs:
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
         with:
           release: "14"
-          copyback: false
-          run: |
-            set -eu
-            for image in format-oracle/*.img; do
-              device=$(mdconfig -a -t vnode -f "$PWD/$image" -o readonly)
-              rc=0
-              fsck_ffs -f -n "/dev/$device" > /tmp/ufs-check.log 2>&1 || rc=$?
-              cat /tmp/ufs-check.log
-              mdconfig -d -u "${device#md}"
-              test "$rc" -eq 0
-              if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/ufs-check.log; then exit 1; fi
-            done
+          copyback: true
+          run: sh tests/freebsd-vm.sh
+      - name: Read media created or changed by FreeBSD
+        run: |
+          set -euo pipefail
+          gzip -d returned/*.img.gz
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/freebsd-return.cpp -ldl -o build/freebsd-return
+          for profile in portable aggressive;do
+            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            build/freebsd-return "$so" returned/native.img /native/text
+            build/freebsd-return "$so" returned/modified.img /directory/sub/text
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ufs1-common-v2-release
