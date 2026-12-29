@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+mnt=$(mktemp -d)
+device=
+mounted=0
+detach(){
+    if [ "$mounted" = 1 ];then umount "$mnt";mounted=0;fi
+    if [ -n "$device" ];then mdconfig -d -u "${device#md}";device=;fi
+}
+trap 'detach; rmdir "$mnt"' EXIT
+uname -a
+for profile in portable aggressive;do
+    image="$PWD/returned/$profile.img"
+    device=$(mdconfig -a -t vnode -f "$image" -o readonly)
+    fsck_ffs -f -n "/dev/$device" > /tmp/check.log 2>&1 || { cat /tmp/check.log; exit 1; }
+    cat /tmp/check.log
+    if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/check.log; then exit 1; fi
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    mounted=1
+    test "$(cat "$mnt/native/text")" = FreeBSD-test
+    test "$(cat "$mnt/second/check")" = multi-group
+    test "$(stat -f '%z' "$mnt/large")" = 65537
+    test "$(tail -c 3 "$mnt/tiers")" = xyz
+    echo "FreeBSD checked $profile multi-group writes and triple-indirect data"
+    detach
+done

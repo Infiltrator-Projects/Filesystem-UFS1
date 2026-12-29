@@ -99,7 +99,8 @@ struct Volume : Session {
     }
     // The first twelve addresses are direct. Each subsequent inode slot
     // adds one level of fanout. Zero at any level means a sparse range.
-    int pointer(const u8*p,u64 block,u32&f)const{
+    int pointer(const u8*p,u64 block,u32&f,u64*remaining=nullptr)const{
+        if(remaining)*remaining=1;
         if(block<12){f=word(p+40+4*block);return ok;}
         block-=12;const u32 fan=B/4;
         u64 span=fan;
@@ -111,6 +112,7 @@ struct Volume : Session {
                 u8 addr[4];TRY(read(u64(f)*F+(block/span)*4,addr,4));
                 block%=span;f=word(addr);
             }
+            if(!f&&remaining)*remaining=span-block;
             return ok;
         }
         return corrupt;
@@ -125,8 +127,9 @@ struct Volume : Session {
             }
         }else if(n.type!=file&&n.type!=dir)return unsupported;
         while(bytes){
-            const u32 skip=off%B,take=min(bytes,B-skip);
-            u32 f;TRY(pointer(p,off/B,f));
+            const u32 skip=off%B;
+            u32 f;u64 range;TRY(pointer(p,off/B,f,&range));
+            const u64 take=min(bytes,range*B-skip);
             if(f)TRY(valid(f,ceildiv(skip+take,F)));
             else if(n.type==dir)return corrupt;
             if(page){
@@ -163,7 +166,7 @@ struct Volume : Session {
                     }
                     name[bytes]=0;
                     if(table){
-                        if(bytes+8>=rec||p[8+bytes]||ino>=ipg)return corrupt;
+                        if(bytes+8>=rec||p[8+bytes]||ino>=slots())return corrupt;
                         if(!off&&!k){
                             if(ino!=n.id||p[6]!=4||!equal(name,".")||rec!=12)return corrupt;
                         }else if(!off&&k==12){

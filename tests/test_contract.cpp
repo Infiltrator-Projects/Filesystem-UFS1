@@ -182,6 +182,23 @@ static void run(Driver& mod,u32 s){
         REQUIRE(meta.mode==0100640&&meta.owner==98765&&meta.group==76543&&meta.modified_ns==1723000000123456789LL);
         OK(c->remove(vol,"/a/alias"));OK(c->remove(vol,"/a/long"));OK(c->remove(vol,"/a/short"));
         OK(c->remove(vol,"/a"));OK(v->set_label(vol,"Lab"));
+        // Exercise each addressing boundary without a giant host image.
+        const u64 block=info.block_bytes,fan=block/4;
+        const u64 single=12*block,doubled=single+fan*block,triple=doubled+fan*fan*block;
+        OK(c->create(vol,"/levels",IFS_FS_ENTRY_FILE));
+        for(auto at:{single,doubled,triple})OK(c->write(vol,"/levels",at-1,"ab",2));
+        OK(c->unmount(vol));OK(c->mount(&h,&vol,&info));
+        void* token=nullptr;u64 moved=0;
+        OK(df->plan(vol,"/levels",10,&token));OK(df->execute(vol,token,&moved));
+        OK(df->verify(vol,token));df->release_plan(vol,token);
+        for(auto at:{single,doubled,triple}){
+            OK(c->read(vol,"/levels",at-2,out.data(),3));REQUIRE(!out[0]&&out[1]=='a'&&out[2]=='b');
+        }
+        IfsFsExtentV2 spans[16]{};u32 parts=0;OK(df->map(vol,"/levels",0,spans,16,&parts));
+        REQUIRE(parts>=6&&parts<16&&spans[0].flags&&spans[0].length==11*block);
+        OK(c->truncate(vol,"/levels",doubled+1));
+        OK(c->read(vol,"/levels",doubled-1,out.data(),2));REQUIRE(out[0]=='a'&&out[1]=='b');
+        OK(c->truncate(vol,"/levels",single+1));OK(c->remove(vol,"/levels"));
     }
     for(u32 policy:{0u,10u}){
         void* plan=nullptr;u64 moved=0;

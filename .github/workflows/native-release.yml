@@ -63,12 +63,21 @@ jobs:
         run: |
           set -euo pipefail
           gzip -d returned/*.img.gz
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/newfs-edit.cpp -ldl -o build/newfs-edit
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/freebsd-return.cpp -ldl -o build/freebsd-return
           for profile in portable aggressive;do
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
             build/freebsd-return "$so" returned/native.img /native/text
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
+            build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"
           done
+          rm -- format-oracle/*.img
+      - name: Check modified newfs volumes and sparse files under FreeBSD
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
+        with:
+          release: "14"
+          copyback: false
+          run: sh tests/freebsd-recheck.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ufs1-common-v2-release

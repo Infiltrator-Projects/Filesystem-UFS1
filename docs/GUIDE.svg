@@ -3,7 +3,7 @@
 <rect x="0" y="0" width="595" height="159" rx="0" fill="#152943"/>
 <rect x="0" y="0" width="595" height="5" rx="0" fill="#096c61"/>
 <text x="38" y="34" font-size="9.5" font-weight="700" fill="#ffffff">INFILTRATOROS     /     FILESYSTEM ENGINEERING</text>
-<text x="418" y="34" font-size="9" font-weight="700" fill="#ffffff">COMMON V2   1.0.41</text>
+<text x="418" y="34" font-size="9" font-weight="700" fill="#ffffff">COMMON V2   1.0.42</text>
 <text x="35" y="92" font-size="47" font-weight="700" fill="#ffffff">UFS1</text>
 <text x="38" y="128" font-size="15" font-weight="400" fill="#ffffff">Berkeley Fast File System</text>
 <rect x="417" y="67" width="14" height="16" rx="2" fill="#354c67"/>
@@ -51,8 +51,8 @@
 <text x="38" y="451" font-size="13" font-weight="700" fill="#152943">What the writer supports</text>
 <text x="38" y="473" font-size="10.4" font-weight="400" fill="#405771">Format 16 MiB to 2 GiB with one little-endian cylinder group. The writer supports</text>
 <text x="38" y="488" font-size="10.4" font-weight="400" fill="#405771">nested folders, hard and symbolic links, permissions and timestamps. Sparse files</text>
-<text x="38" y="503" font-size="10.4" font-weight="400" fill="#405771">use direct and single-indirect blocks. Directories can grow to one block each.</text>
-<text x="38" y="518" font-size="10.4" font-weight="400" fill="#405771">Big-endian and multi-group UFS1 remain read-only. UFS2 is a different format.</text>
+<text x="38" y="503" font-size="10.4" font-weight="400" fill="#405771">use all three indirect levels. Compatible multi-group newfs images are writable.</text>
+<text x="38" y="518" font-size="10.4" font-weight="400" fill="#405771">Each directory can grow to one block. Big-endian media remain read-only.</text>
 <text x="38" y="551" font-size="13" font-weight="700" fill="#152943">Partitioning and defragmentation</text>
 <text x="38" y="573" font-size="10.4" font-weight="400" fill="#405771">Plan the partition before writing a GPT. Confirm the device independently. The</text>
 <text x="38" y="588" font-size="10.4" font-weight="400" fill="#405771">driver verifies the backup table before writing the primary. Formatting is separate.</text>
