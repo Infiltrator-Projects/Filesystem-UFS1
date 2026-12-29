@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.46
+## C++20 Common V2 provider 1.0.47
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -23,7 +23,7 @@ The [Common V2 specification](docs/FILESYSTEM_COMMON_ABI_V2.md) and unmodified p
 | Group | Operations |
 | --- | --- |
 | CORE | Probe, mount, unmount, stat, enumerate, read, create, write, remove, rename, truncate |
-| VOLUME | Query, get or set label, sync, check the supported layout and format |
+| VOLUME | Query, get or set label, sync, check, limited repair, scrub, trim and format |
 | ALLOCATION | Partition-relative ranges, including partial pages |
 | DEFRAG | Map, plan, execute, verify, release and recover |
 | FORMAT_PROFILE | Default geometry, layout and format variant |
@@ -53,6 +53,14 @@ The provider edits clean, unmounted soft-update filesystems offline. It verifies
 The metadata setter accepts the FreeBSD user flags for no dump, immutable, append-only, opaque directories and no unlink. Clear a user lock with a separate attributes-only request. The driver preserves system flags and protects the journal.
 
 CORE can create FIFOs, socket entries and character or block device inodes. These are directory entries only. They never open a device or provide live socket or pipe I/O. Device inodes start with mode 0000. The METADATA property `system.device` uses `IfsFsDeviceNumberV2` with flags 0 and the FreeBSD UFS1 representation. The major number occupies bits 8 through 15, the minor number occupies the other bits of a nonnegative 32-bit device number. The setter rejects numbers that would lose bits. Arbitrary extended attributes are unavailable.
+
+## Volume maintenance
+
+Scrub checks native metadata, then reads the full partition in bounded transfers. It stops on the first read or structure error. Ordinary file data has no general content checksum, so a successful scan cannot establish that its bytes have never changed.
+
+Repair verifies a clean volume without writing. On a supported interrupted relocation it uses the same ownership reconstruction as defrag recovery, then rechecks the result. Unsupported dirty states still require native recovery. Both operations take flags 0. Resize is unavailable.
+
+Trim requires the host discard callback, an exclusive durable session and a newly audited allocation map that agrees with the mounted map. It rounds the requested range inward to whole physical sectors, skips live and reserved storage and respects the host transfer limit. A discard failure or cancellation can leave a partially trimmed range. The tests use only disposable memory and do not issue hardware discards.
 
 ## Interruption and growth
 
@@ -84,7 +92,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.46-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.47-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.

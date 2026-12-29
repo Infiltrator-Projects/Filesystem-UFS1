@@ -189,11 +189,12 @@ int main(void)
     CHECK(defrag->map && defrag->plan && defrag->execute &&
           defrag->verify && defrag->recover && defrag->release_plan);
     CHECK(core->header.capabilities==(IFS_FS_CORE_ALL));
-    CHECK(ops->header.capabilities==(IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC));
+    CHECK(ops->header.capabilities==(IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|
+          IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM));
     CHECK(core->probe && core->mount && core->unmount && ops->query);
     CHECK(core->stat && core->directory_entry && core->read &&
           core->write && core->create && core->remove && core->rename && core->truncate);
-    CHECK(ops->format && !ops->repair && ops->sync && ops->set_label);
+    CHECK(ops->format && ops->repair && ops->scrub && ops->trim && ops->sync && ops->set_label);
     char path[]="/tmp/ufs1-v2-geometry-XXXXXX";
     int fd=mkstemp(path);
     CHECK(fd>=0);
