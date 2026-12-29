@@ -1,42 +1,22 @@
-name: UFS1 independent shared object
+name: Common V2 build and tests
 on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   ufs1:
     runs-on: [self-hosted, Linux, X64, linux-native]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - name: Install native dependencies
-        run: |
-          for p in cmake build-essential libssl-dev; do
-            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
-            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
-          done
-      - name: Build and test UFS1.so
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          cmake --build build --parallel 2
-          ctest --test-dir build --output-on-failure
-          test -f build/UFS1.so
-          nm -D build/UFS1.so | grep -F 'infiltrator_filesystem_api_v2'
-          ! nm -D build/UFS1.so | grep -E 'infiltrator_filesystem_.*_v1'
-          readelf -p .ifsmeta build/UFS1.so | grep -F 'IFS-MODULE:ufs1:common2'
-      - name: Verify direct install has exactly UFS1.so and its current manual
-        shell: bash
-        run: |
-          set -euo pipefail
-          stage="$(mktemp -d)"
-          trap 'rm -rf "$stage"' EXIT
-          DESTDIR="$stage" cmake --install build
-          test "$(find "$stage" -type f | wc -l)" -eq 2
-          test -s "$stage/System/Filesystems/UFS1.so"
-          test -s "$stage/System/Resources/Documentation/Filesystem-UFS1.pdf"
-          test "$(head -c 5 "$stage/System/Resources/Documentation/Filesystem-UFS1.pdf")" = '%PDF-'
-          cmp build/Filesystem-UFS1.pdf "$stage/System/Resources/Documentation/Filesystem-UFS1.pdf"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          name: UFS1-so
-          path: build/UFS1.so
-    if: ${{ ((github.event_name != 'pull_request' && github.event_name != 'pull_request_target') || github.event.pull_request.head.repo.full_name == github.repository) }}
+          persist-credentials: false
+      - run: make -j2 check
+      - run: make -j2 PROFILE=aggressive check
+      - run: make sanitise
+      - run: make packages run

@@ -12,44 +12,73 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
+## C++20 Common V2 provider 1.0.40
 
-## 1. Purpose and format scope
+One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
-Unix File System UFS1, distinct from UFS2. This repository owns the format-specific implementation of `UFS1.so` for InfiltratorOS.
+The [Common V2 specification](docs/FILESYSTEM_COMMON_ABI_V2.md) and unmodified public header are pinned to [Libraries 40229eeab443](https://github.com/Infiltrator-Projects/Libraries/tree/40229eeab44333eb49039826aca43e6e70e5259b). The partition extension remains in this driver. The build checks inputs against [the recorded digests](tools/contracts.sha256).
 
-## 2. On-disk architecture and invariants
+## Operation contract
 
-Cylinder groups, inode tables, allocation bitmaps, direct and indirect references and native byte order govern ownership. Preserve UFS1 little- and big-endian interpretations; reject UFS2 media. Inventory construction must preserve host I/O failures rather than publish partial allocation state.
+| Group | Operations |
+| --- | --- |
+| CORE | Probe, mount, unmount, stat, enumerate, read, create, write, remove, rename, truncate |
+| VOLUME | Query, read label, check the supported layout and format |
+| ALLOCATION | Partition-relative ranges, including partial pages |
+| DEFRAG | Map, plan, execute, verify, release and recover |
+| FORMAT_PROFILE | Default geometry, layout and format variant |
+| METADATA | Mode, owner and group on get-mode |
+| Partition descriptor suffix | Plan a slot and write the GPT, both tables and protective MBR |
 
-## 3. Common V2 implementation and capabilities
+The host selects and confirms the device and must independently establish exclusive unmounted ownership before any write. Each slot planner checks its own filesystem geometry. The GPT writer accepts a mixed layout, writes the backup first and verifies it before changing the primary. Formatting is separate.
 
-The native hosted descriptor exposes CORE probe, mount/unmount, stat, list, read, create and write; VOLUME query, label retrieval and format; METADATA mode retrieval; ALLOCATION map; DEFRAG map, plan, execute, verify and recover; and a default format profile. The firmware reader remains read-only. Hosted mutation and relocation are restricted to supported native media and operation preconditions; these callbacks do not establish unrestricted writable UFS, complete journal recovery or physical-media qualification. The canonical entry point is `infiltrator_filesystem_api_v2`. Consumers must negotiate the actual profile and operation masks and use bounded, partition-relative host I/O. A source-level callback does not by itself establish that every format variant or host profile is qualified.
+The registry issues opaque session and plan tokens. A non-blocking gate prevents reentrant changes, including a callback attempting to unmount its own session. Up to 32 read-only sessions may coexist. A writer excludes other sessions in the module. Consumers must negotiate groups and respect error returns. Optional features without capability bits are unavailable.
 
-## 4. Integrity, mutation, allocation and recovery
+### UFS1
 
-Relocation preserves the boot area. The driver copies data to unallocated fragments, verifies the copies, marks the filesystem dirty, allocates both sets of fragments and switches the inode pointers. Only after the switch is durable does it release the old fragments. An interrupted operation uses the native clean flag, inode ownership, allocation bitmaps and summary counts. Recovery refuses ambiguous ownership and requires an exclusive writer.
+The reader distinguishes little- and big-endian UFS1 and rejects UFS2. It interprets cylinder groups, directory entries, direct addresses, three levels of indirect addressing and unallocated holes. Mode retrieval returns the mode, owner and group field masks.
 
-Lazy inventory fault injection must occur before caching so the error path is actually exercised. Native allocation, mutation and recovery require specific qualification; UFS2 fixtures are not UFS1 evidence. For destructive operations, require the applicable exclusive writable host, durability contract and format-specific validation. Never silently substitute a kernel or FUSE driver or treat a rejected or unavailable operation as success. Preserve original disk-format semantics; relocation and recovery are separate from ordinary file I/O.
+The formatter builds one little-endian cylinder group from 16 MiB to 2 GiB. Up to 128 MiB, volumes align to 16 KiB blocks with 4 KiB fragments and 256 inode slots. Larger volumes use 64 KiB blocks, 8 KiB fragments and 512 inode slots. The first 8 KiB stay untouched. Labels use up to 31 printable ASCII bytes without a slash.
 
-## 5. Build, installation and release
+The writer requires this geometry and an unambiguous ownership audit. An exclusive writer remembers the last regular file lookup in the root. Replacing the inode table or starting recovery invalidates this entry. Read-only sessions always consult the disk. It supports single-link regular files in the root, direct plus single-indirect growth, rename, truncate and removal. It refuses unsupported flags, pending frees, snapshots, journalled media and sparse writes past EOF. The first 512-byte directory stays in the location used by the earlier writer. If it fills, the directory can grow to a full block. The previous writer refuses to edit a directory beyond its 512-byte limit. Big-endian and other supported read geometries remain read-only.
 
-The target installation is `/System/Filesystems/UFS1.so` and `/System/Resources/Documentation/Filesystem-UFS1.pdf`. The project release policy is a portable amd64 DEB and a CPU-native source-first RUN, with GitHub's automatic source archive; do not treat this policy statement as verification of the current installer payload. The release workflow is the authoritative executable build and package specification. Historical adapters and test artifacts are not additional production filesystem authorities.
+Relocation stages replacement data and indirect blocks, verifies them and marks both superblocks dirty. It reserves both locations before swapping the inode pointers. It retires the old fragments after the pointer flush, updates group counts and publishes the clean copies. Recovery rebuilds free space from unique inode claims. It requires exclusive access and rejects inconsistent names, references, unsupported features and duplicate ownership. It cannot restore file contents after a partial ordinary write.
 
-## 6. Qualification and limitations
+## Interruption and growth
 
-[Recorded qualification workflow](https://github.com/Infiltrator-Projects/Filesystem-UFS1/actions/runs/45526886448) · [Current workflows](https://github.com/Infiltrator-Projects/Filesystem-UFS1/actions?query=branch%3Amain). A successful workflow establishes the tested scope only, not complete original-format parity, physical-media crash safety, or production BOOT/kernel integration. Use disposable images for destructive qualification.
+Defrag policy 0 requests contiguous data. Policy 10 requests adjacent free growth space rounded up to at least one public allocation unit per nonempty file. The extra gap stays out of other planned destinations and remains free after commit. Later filesystem activity can consume it. Verification checks the new layout, free space and native ownership.
 
-## 7. Technical references and provenance
+A failed host write can leave partial data. Stop using a faulted session, unmount, preserve the image and inspect a fresh copy. Recovery is an explicit maintenance operation for supported interruption states. There is no private on-disk marker, journal or recovery file.
 
-- [Provider implementation](module/ufs_module.c)
-- [Native design or source provenance](native/filesystems/ufs/DESIGN.md)
-- [Migration and source history](MIGRATION_STATUS.md)
-- [Original-format reference source](docs/UFS1.pdfstreams) and [PDF](docs/UFS1.pdf)
-- [Project philosophy](docs/PHILOSOPHY.md)
-- [Common ABI](https://github.com/Infiltrator-Projects/Libraries)
+## Offline build and qualification
 
-The original-format reference and historical migration notes describe different evidence from the current production provider. When descriptions disagree, the current exported descriptor, implementation, executable tests and exact-revision release evidence take precedence.
+Use GCC with C++20 support, GNU Make, binutils and Bash on amd64 Linux. Debian packaging also uses dpkg and xz. Sanitizers and PDF authoring tools are development-only. Builds use the reviewed [PDF](docs/UFS1.pdf). Its editable opening page is [GUIDE.svg](docs/GUIDE.svg). The previous technical reference follows with the original pagination. The [format notes](docs/UFS1-TECHNICAL-REFERENCE.md) and [historical material](docs/history/README.md) are separate from this build's implementation limits.
 
-The [engineering reference](docs/UFS1-TECHNICAL-REFERENCE.md) adds field-level original-format guidance. The PDF and editable reference contain one integrated manual.
+```
+make
+make check
+make PROFILE=aggressive check
+make sanitise
+make packages
+make run
+make -s benchmark BASELINE=/absolute/path/to/released/UFS1.so > comparison.csv
+make -s exchange BASELINE=/absolute/path/to/released/UFS1.so
+```
 
-The offline writer supports regular-file rename, truncate and removal within the supported update profile. Release qualification exercises these operations on both installed builds with 512-byte and 4096-byte logical sectors.
+Tests use disposable images. Each driver edits the other version's image during the exchange test. The benchmark alternates execution order and checks bytes after a fresh mount. Its memory host counts barriers and excludes physical storage latency. The combined rows include mount plus first create, read-only mount plus the first 64 KiB read, and a defrag session from mount through the initial map, relocation and unmount. As an optional fourth argument after the two module paths and format ID, the benchmark executable accepts an earlier build path to run all six orderings of three drivers.
+
+The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resources/Documentation/Filesystem-UFS1.pdf`. The offline RUN from make run produces a CPU-native DEB offline with native tuning and link-time optimisation. It uses a writable /Temporary when available and otherwise a disposable temporary directory. It performs no installation, profiling, functional tests or media creation. The package tests run separately under an isolated dpkg root.
+
+### GitHub releases
+
+A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
+
+~~~sh
+bash filesystem-ufs1-1.0.40-native-installer.run --profile aggressive --build-only --output packages
+~~~
+
+The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.
+
+## Qualification still required
+
+Use disposable images only. The hosted ELF test uses Boot's Common V2 loader. An actual UEFI boot, kernel loading, root mounting, bidirectional exchange with FreeBSD, native checks and repair, genuine power interruption and the full range of variants remain unverified.

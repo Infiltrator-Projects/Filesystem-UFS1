@@ -1,76 +1,57 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Hosted V2 real file namespace qualified independently. Do not release a
-# BOOT provider before integration exists. Never bundle Linux .ko as fallback.
-name: Qualify and release UFS1 independent Common V2 DEB and native RUN
+name: Qualify and release UFS1 Common V2 DEB and native RUN
 on:
   push:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: native-release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   qualify:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - name: Prepare hosted build prerequisites
-        shell: bash
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Set up qualification
         run: |
           set -euo pipefail
           sudo install -d -m 1777 /Temporary
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev
-      - name: Verify native temporary directory
-        shell: bash
-        run: test -d /Temporary && test ! -L /Temporary && test -w /Temporary
-      - uses: actions/checkout@v4
-      - name: Install build tools
+          sudo apt-get install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils
+      - name: Verify portable and native drivers and upgrade paths
         run: |
-          for p in build-essential binutils cmake git pkg-config libssl-dev libsqlite3-dev dpkg-dev; do
-            status=$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null || true)
-            [[ "$status" == 'install ok installed' ]] || { echo "::error::Missing native prerequisite $p"; exit 1; }
+          set -euo pipefail
+          make -j2 check
+          make -j2 PROFILE=aggressive check
+          make sanitise
+          make packages
+          bash packaging/release.sh
+          installer=(release/*.run)
+          bash "${installer[0]}" --profile aggressive --build-only --output "$RUNNER_TEMP/native"
+          cmp "$RUNNER_TEMP/native/"*.deb dist/*+native1_amd64.deb
+          dpkg-deb -x release/*.deb "$RUNNER_TEMP/portable"
+          dpkg-deb -x "$RUNNER_TEMP/native/"*.deb "$RUNNER_TEMP/aggressive"
+          for profile in portable aggressive; do
+            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            bash tests/check-single-driver.sh "$so"
+            build/test_contract "$so" ufs1
+            for sector in 512 4096;do build/test_lifecycle "$so" ufs1 "$sector";done
           done
-      - name: Build portable package with real V2-only file I/O
+      - name: Prepare native filesystem images
         run: |
           set -euo pipefail
-          bash standalone/release.sh release
-          bootstrap="$(find dist -maxdepth 1 -type f -name '*.run' -print -quit)"
-          test -s "$bootstrap"
-          test "$(wc -c < "$bootstrap")" -lt 8192
-          if grep -aF '__IFS_SOURCE_PAYLOAD_BELOW__' "$bootstrap"; then exit 1; fi
-          grep -F "$GITHUB_SHA" "$bootstrap"
-          bash standalone/check-package.sh dist/*.deb --profile portable
-          test "$(find dist -maxdepth 1 -name '*.deb' | wc -l)" = 1
-          test "$(find dist -maxdepth 1 -name '*.run' | wc -l)" = 1
-          test "$(find dist -maxdepth 1 -name '*.ko' | wc -l)" = 0
-          mkdir -p "$RUNNER_TEMP/portable"
-          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/portable"
-          test "$(find "$RUNNER_TEMP/portable" -type f | wc -l)" = 2
-          bash tests/check_v2_exports.sh "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so"
-      - name: Qualify native source-first RUN and exact ABI
-        run: |
-          set -euo pipefail
-          script="$(find dist -maxdepth 1 -name '*.run' -print -quit)"
-          bash "$script" --profile aggressive --system-package-mode --build-only --output "$RUNNER_TEMP/native"
-          deb="$(find "$RUNNER_TEMP/native" -maxdepth 1 -name '*.deb' -print -quit)"
-          test -s "$deb"
-          bash standalone/check-package.sh "$deb" --profile aggressive
-          mkdir -p "$RUNNER_TEMP/native-root"
-          dpkg-deb -x "$deb" "$RUNNER_TEMP/native-root"
-          test "$(find "$RUNNER_TEMP/native-root" -type f | wc -l)" = 2
-          bash tests/check_v2_exports.sh "$RUNNER_TEMP/native-root/System/Filesystems/UFS1.so"
-          test "$(find "$RUNNER_TEMP/native-root" -name '*.ko' | wc -l)" = 0
-      - name: Generate native UFS images from both packaged providers
-        run: |
-          set -euo pipefail
-          mkdir -p format-oracle
-          cmake -S . -B "$RUNNER_TEMP/format-check" -DBUILD_TESTING=ON
-          cmake --build "$RUNNER_TEMP/format-check" --target ufs-native-format-test --parallel 2
-          for profile in portable native-root; do
-            for sector in 512 4096; do
-              "$RUNNER_TEMP/format-check/ufs-native-format-test" "$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so" "format-oracle/$profile-$sector.img" 1 "$sector"
+          mkdir format-oracle
+          for profile in portable aggressive;do
+            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            for sector in 512 4096;do
+              build/test_format "$so" "format-oracle/$profile-$sector.img" 1 "$sector"
             done
-            "$RUNNER_TEMP/format-check/ufs-native-format-test" "$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so" "format-oracle/$profile-large.img" 1 4096 2048
+            build/test_format "$so" "format-oracle/$profile-large.img" 1 4096 2048
           done
       - name: Independently qualify generated UFS images with FreeBSD fsck
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
@@ -88,26 +69,10 @@ jobs:
               test "$rc" -eq 0
               if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/ufs-check.log; then exit 1; fi
             done
-      - uses: actions/checkout@v4
-        with:
-          repository: Infiltrator-Projects/Libraries
-          ref: 2ae380271b60df3b68f12fec36ec495ef4c0abb9
-          path: lifecycle-headers
-          persist-credentials: false
-      - name: Exercise persistent regular-file operations on both packaged modules
-        shell: bash
-        run: |
-          set -euo pipefail
-          cc -O2 -std=c11 -Wall -Wextra -Werror -Ilifecycle-headers/include tests/test_lifecycle.c -ldl -o "$RUNNER_TEMP/file-lifecycle"
-          for profile in portable native-root; do
-            for sector in 512 4096; do
-              "$RUNNER_TEMP/file-lifecycle" "$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so" ufs1 "$sector"
-            done
-          done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ufs1-common-v2-release
-          path: dist/*
+          path: release/*
           if-no-files-found: error
 
   publish:
@@ -132,8 +97,8 @@ jobs:
             "$root/usr/bin/gh" --version
             echo "$root/usr/bin" >> "$GITHUB_PATH"
           fi
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ufs1-common-v2-release
           path: dist
@@ -142,6 +107,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           version=$(tr -d '\r\n' < VERSION)
           tag="v$version"
           test "$(find dist -maxdepth 1 -name '*.deb' | wc -l)" -eq 1
@@ -161,7 +127,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "UFS1.so contains source-owned hosted and freestanding Common V2 readers. Independent native filesystem, package and ABI tests qualify portable DEB and native RUN. BOOT and OVMF integration is not tested. No V1 or Linux kernel module fallback."
+              --notes "One freestanding C++20 Common V2 driver and its manual. The offline writer supports regular root files on the documented single-group layout. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

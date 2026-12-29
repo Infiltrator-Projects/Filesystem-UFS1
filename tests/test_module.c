@@ -5,7 +5,7 @@
  */
 #define _GNU_SOURCE
 #include <infiltratr/filesystem_module_v2.h>
-#include "ufs_native.h"
+enum {LD_UFS_VARIANT_UFS1_LE=1,LD_UFS_VARIANT_UFS1_BE=2};
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>

@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "base.hpp"
+#define NATIVE_MODE
+namespace fs {
+struct Volume : Session {
+    using Session::Session;
+    static constexpr char id[]="ufs1";
+    static constexpr Profile defaults{sizeof(Profile),IFS_FS_FORMAT_ACCEPTS_LABEL,1,1,0,
+        IFS_FS_LAYOUT_MULTI_EXTENT,16*MiB,2048*MiB,2048*MiB,0};
+    static bool fits(u64 bytes,u32 s){
+        return s>=512 && power(s) && bytes>=defaults.minimum_bytes && bytes<=defaults.maximum_bytes &&
+            s<=(bytes>128*MiB?8192u:4096u)&& bytes%(bytes>128*MiB?65536:16384)==0;
+    }
+    static constexpr u32 magic=0x11954, cg_magic=0x90255, super=8192;
+    static int probe(const Host&h,u32&v){
+        if(h.volume_bytes<super+1376)return missing;
+        u8 sig[4];TRY(ifs_fs_host_read_bytes_v2(&h,super+1372,sig,4));
+        if(r32(sig)==magic)v=1;
+        else if(get(sig,4,true)==magic)v=2;
+        else return missing;
+        return ok;
+    }
+    bool be=false;
+    u32 B=0,F=0,R=0,total=0,ipg=0,fpg=0,groups=0,cgbytes=0,sblk=0,cblk=0,iblk=0,dblk=0;
+    Buffer sb,cgs;
+    u32 word(const u8*p)const{return be?__builtin_bswap32(r32(p)):r32(p);}
+    u32 field(u32 off)const{return word(sb.p+off);}
+    u64 base(u32 g)const{return u64(g)*fpg+u64(field(24))*(g&~field(28));}
+    u8* cg(u32 g=0)const{return cgs.p+u64(g)*cgbytes;}
+    u8* used(u32 g=0)const{return cg(g)+word(cg(g)+92);}
+    u8* avail(u32 g=0)const{return cg(g)+word(cg(g)+96);}
+    bool isfree(u32 f)const{return bit(avail(f/fpg),f%fpg);}
+    u64 ipos(u32 number)const{return (base(number/ipg)+iblk)*F+u64(number%ipg)*128;}
+    int open(){
+        TRY(sb.alloc(h,super,false));TRY(read(super,sb.p,super));
+        if(r32(sb.p+1372)!=magic){if(get(sb.p+1372,4,true)!=magic)return missing;be=true;}
+        B=field(48);F=field(52);R=field(56);total=field(36);groups=field(44);
+        ipg=field(184);fpg=field(188);cgbytes=field(160);
+        sblk=field(8);cblk=field(12);iblk=field(16);dblk=field(20);
+        if(!power(B)||B<4096||B>65536||!power(F)||F<512||F>B||R!=B/F||R>8||
+           field(116)!=B/4||field(120)!=B/128||!total||!groups||!ipg||!fpg||
+           u64(total)*F>h.volume_bytes||ceildiv(total,fpg)!=groups||u64(ipg)*groups>UINT32_MAX||
+           cgbytes<104||cgbytes>B||u64(cgbytes)*groups>128*MiB||dblk>=fpg||iblk>=dblk||
+           cblk>=fpg||sblk>=fpg||ipg>u64(dblk-iblk)*F/128)return unsupported;
+        dirty=sb.p[209]==0;
+        if(dirty&&readonly(h))return busy;
+        if(sb.p[209]>1)return unsupported;
+        TRY(cgs.alloc(h,u64(groups)*cgbytes,false));
+        u64 free=0;
+        for(u32 g=0;g<groups;g++){
+            if(base(g)+dblk>=total||base(g)+cblk>=total)return corrupt;
+            u8*p=cg(g);TRY(read((base(g)+cblk)*F,p,cgbytes));
+            const u32 n=word(p+20),i=word(p+92),b=word(p+96);
+            if(word(p+4)!=cg_magic||word(p+12)!=g||n!=min(fpg,total-u64(g)*fpg)||
+               i<100||b>cgbytes||i+ceildiv(ipg,8)>b||b+ceildiv(n,8)>cgbytes)return corrupt;
+            free+=set_bits(p+b,n);
+        }
+        if(!dirty&&free!=u64(field(196))*R+field(204))return corrupt;
+        info={sizeof(Info),be?2u:1u,255,B,u64(total)*F,free*F};
+        memcpy(label,sb.p+680,32);label[32]=0;
+        if(!readonly(h)){
+            if(!editable())return denied;
+            TRY(audit(dirty));
+        }
+        return ok;
+    }
+    u32 region(u64 at,u64&stop)const{
+        if(at>=info.total_bytes){stop=h.volume_bytes;return IFS_FS_SPACE_RESERVED;}
+        u32 f=at/F;const bool free=isfree(f);
+        while(++f<total&&isfree(f)==free){}
+        stop=u64(f)*F;
+        return free?IFS_FS_SPACE_FREE:IFS_FS_SPACE_ALLOCATED;
+    }
+    int inode(u32 i,u8*p)const{
+        if(i<2||i/ipg>=groups||!bit(used(i/ipg),i%ipg))return missing;
+        TRY(read(ipos(i),p,128));
+        return get(p,2,be)?ok:corrupt;
+    }
+    int node(u32 i,const char*name,Node&n)const{
+        u8 p[128];TRY(inode(i,p));n.id=i;n.mode=get(p,2,be);n.uid=word(p+112);n.gid=word(p+116);
+        n.size=get(p+8,8,be);
+        switch(n.mode&0170000){
+        case 0100000:n.type=file;break;
+        case 0040000:n.type=dir;break;
+        case 0120000:n.type=IFS_FS_ENTRY_LINK;break;
+        case 0020000:n.type=IFS_FS_ENTRY_CHAR_DEVICE;break;
+        case 0060000:n.type=IFS_FS_ENTRY_BLOCK_DEVICE;break;
+        case 0010000:n.type=IFS_FS_ENTRY_FIFO;break;
+        case 0140000:n.type=IFS_FS_ENTRY_SOCKET;break;
+        default:return unsupported;
+        }
+        memcpy(n.name,name,len(name)+1);return ok;
+    }
+    int valid(u32 f,u32 count)const{
+        if(!f||f>=total||count>total-f||count>R-f%R)return corrupt;
+        for(u32 k=0;k<count;k++)if(isfree(f+k))return corrupt;
+        return ok;
+    }
+    // The first twelve addresses are direct. Each subsequent inode slot
+    // adds one level of fanout. Zero at any level means a sparse range.
+    int pointer(const u8*p,u64 block,u32&f)const{
+        if(block<12){f=word(p+40+4*block);return ok;}
+        block-=12;const u32 fan=B/4;
+        u64 span=fan;
+        for(unsigned level=1;level<=3;level++,span*=fan){
+            if(block>=span){block-=span;continue;}
+            f=word(p+84+4*level);
+            while(level--&&f){
+                TRY(valid(f,R));span/=fan;
+                u8 addr[4];TRY(read(u64(f)*F+(block/span)*4,addr,4));
+                block%=span;f=word(addr);
+            }
+            return ok;
+        }
+        return corrupt;
+    }
+    int transfer(const Node&n,u64 off,u8*out,u64 bytes,Page*page)const{
+        u8 p[128];TRY(inode(n.id,p));
+        if(n.type!=file&&n.type!=dir)return unsupported;
+        while(bytes){
+            const u32 skip=off%B,take=min(bytes,B-skip);
+            u32 f;TRY(pointer(p,off/B,f));
+            if(f)TRY(valid(f,ceildiv(skip+take,F)));
+            else if(n.type==dir)return corrupt;
+            if(page){
+                page->add(off,f?u64(f)*F+skip:0,take,!f);
+                if(page->more)return ok;
+            }else{
+                if(f)TRY(read(u64(f)*F+skip,out,take));else memset(out,0,take);
+                out+=take;
+            }
+            off+=take;bytes-=take;
+        }
+        return ok;
+    }
+    int data(const Node&n,u64 at,void*p,u32 count)const{return transfer(n,at,(u8*)p,count,nullptr);}
+    int map(const Node&n,Page&page)const{return transfer(n,0,nullptr,n.size,&page);}
+    template<class Visitor>int entries(const Node&n,Visitor visit)const{
+        if(n.type!=dir)return invalid;
+        if(!n.size||n.size%512||n.size>64*MiB)return corrupt;
+        // Read complete directory blocks once, even on 4Kn hosts.
+        Buffer chunk;TRY(chunk.alloc(h,min(B,n.size),false));
+        for(u64 off=0;off<n.size;off+=B){
+            const u32 size=min(B,n.size-off);TRY(data(n,off,chunk.p,size));
+            for(u32 k=0;k<size;){
+                u8*p=chunk.p+k;u32 ino=word(p),rec=get(p+4,2,be);
+                u32 bytes=field(1324)==2?p[7]:get(p+6,2,be);
+                if(rec<8||rec%4||rec>512-k%512)return corrupt;
+                if(!ino&&!readonly(h))return corrupt;
+                if(ino){
+                    if(!bytes||bytes>255||8+bytes>rec||ino/ipg>=groups||!bit(used(ino/ipg),ino%ipg))return corrupt;
+                    char name[256];
+                    for(u32 j=0;j<bytes;j++){
+                        if(!p[j+8]||p[j+8]=='/')return corrupt;
+                        name[j]=char(p[j+8]);
+                    }
+                    name[bytes]=0;
+                    if(!readonly(h)&&n.id==2){
+                        if(bytes+8>=rec||p[8+bytes])return corrupt;
+                        if(!off&&!k){
+                            if(ino!=2||p[6]!=4||!equal(name,".")||rec!=12)return corrupt;
+                        }else if(!off&&k==12){
+                            if(ino!=2||p[6]!=4||!equal(name,".."))return corrupt;
+                        }else if(ino<3||p[6]!=8||equal(name,".")||equal(name,".."))return corrupt;
+                    }
+                    if(!equal(name,".")&&!equal(name,".."))TRY(visit(ino,name));
+                }
+                k+=rec;
+            }
+        }
+        return ok;
+    }
+    // Only an exclusive writable lease guarantees that all metadata
+    // changes pass through this instance. Never trust a shared-host cache.
+    struct Lookup {
+        u32 ino=0,mode=0,uid=0,gid=0;
+        u64 size=0;
+        char name[256];
+    };
+    mutable Lookup recent{};
+    int find(const char*path,Node&n)const{
+        if(!path||*path!='/')return invalid;
+        const char*root_path=path;
+        if(recent.ino&&equal(path+1,recent.name)){
+            n.id=recent.ino;n.type=file;n.mode=recent.mode;n.uid=recent.uid;
+            n.gid=recent.gid;n.size=recent.size;
+            memcpy(n.name,recent.name,len(recent.name)+1);return ok;
+        }
+        TRY(node(2,"/",n));if(!path[1])return ok;
+        while(*path){
+            char name[256];TRY(component(path,name));u32 target=0;
+            TRY(entries(n,[&](u32 i,const char*s){
+                if(equal(s,name)){if(target)return corrupt;target=i;}return ok;
+            }));
+            if(!target)return missing;
+            TRY(node(target,name,n));
+            if(!readonly(h)&&!*path&&n.type==file&&equal(root_path+1,name)){
+                recent.ino=target;recent.mode=n.mode;recent.size=n.size;
+                recent.uid=n.uid;recent.gid=n.gid;
+                memcpy(recent.name,name,len(name)+1);
+            }
+        }
+        return ok;
+    }
+    int list(const Node&parent,u32 index,Node&n)const{
+        u32 pos=0;int status=entries(parent,[&](u32 i,const char*s){
+            if(pos++!=index)return ok;
+            TRY(node(i,s,n));return end;
+        });
+        return status==end?ok:status?status:end;
+    }
+#include "writer.hpp"
+};
+}
