@@ -219,7 +219,8 @@ static int check_growth_gap(const IfsFsDefragOpsV2 *map,
 int main(int argc,char **argv)
 {
     if(argc!=5 && argc!=6)return 2;
-    if(argc==6 && strcmp(argv[5],"2048"))return 2;
+    if(argc==6 && strcmp(argv[5],"2048") && strcmp(argv[5],"3072"))return 2;
+    const int multi=argc==6 && !strcmp(argv[5],"3072");
     void *lib=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);
     if(!lib){fprintf(stderr,"%s\n",dlerror());return 2;}
     IfsFsModuleApiEntryV2 get=NULL;
@@ -233,7 +234,7 @@ int main(int argc,char **argv)
     if(!core || !vol || !vol->format)return 2;
     const int large=argc==6;
     Media m={.sector=(uint32_t)strtoul(argv[4],NULL,10),
-             .bytes=(large?2048ull:128ull)*1024u*1024u};
+             .bytes=(multi?3072ull:large?2048ull:128ull)*1024u*1024u};
     uint32_t variant=(uint32_t)strtoul(argv[3],NULL,10);
     m.fd=open(argv[2],O_CREAT|O_EXCL|O_NOFOLLOW|O_RDWR,0600);
     if(m.fd<0)return 2;
@@ -253,12 +254,15 @@ int main(int argc,char **argv)
     CHECK(vol->format(&h,variant,"Invalid/Name",0u)==IFS_FS_INVALID);
     CHECK(!m.writes);
     CHECK(vol->format(&h,variant,"NativeUFS",0u)==IFS_FS_OK);
-    /* Check fs_old_npsect, fs_old_nsect and fs_old_spc in both copies. */
-    for(unsigned copy=0;copy<2;++copy) {
+    /* Check per-cylinder geometry and every alternate superblock. */
+    const unsigned ncg=multi?2u:1u;
+    for(unsigned copy=0;copy<=ncg;++copy) {
         uint32_t sectors[11];
-        off_t at=copy?(large?65536:16384):8192;
+        off_t at=copy?(large?65536:16384)+(copy-1)*m.bytes/ncg:8192;
+        uint32_t groups=0;
+        CHECK(pread(m.fd,&groups,4,at+44)==4 && groups==ncg);
         CHECK(pread(m.fd,sectors,sizeof(sectors),at+132)==(ssize_t)sizeof(sectors));
-        CHECK(sectors[0]==m.bytes/512 && sectors[9]==sectors[0] && sectors[10]==sectors[0]);
+        CHECK(sectors[0]==m.bytes/512/ncg && sectors[9]==sectors[0] && sectors[10]==sectors[0]);
     }
     uint32_t detected=0;void *mount=NULL;
     IfsFsVolumeInfoV2 info={.structure_bytes=sizeof(info)};
@@ -284,7 +288,7 @@ int main(int argc,char **argv)
     CHECK(m.writes==prior_writes && m.flushes==prior_flushes);
     CHECK(info.variant==variant && info.total_bytes==m.bytes &&
           info.block_bytes==(large?65536u:16384u) &&
-          info.free_bytes==m.bytes-(large?34ull*8192u:22ull*4096u));
+          info.free_bytes==m.bytes-(multi?58ull*8192u:large?34ull*8192u:22ull*4096u));
     char label[33];
     uint32_t label_bytes=0;
     CHECK(vol->label && vol->label(mount,label,sizeof(label),&label_bytes)==IFS_FS_OK &&

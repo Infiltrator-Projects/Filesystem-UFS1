@@ -53,6 +53,7 @@ jobs:
             done
             build/test_format "$so" "format-oracle/$profile-large.img" 1 4096 2048
           done
+          build/test_format "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" format-oracle/multigroup.img 1 4096 3072
       - name: Independently qualify generated UFS images with FreeBSD fsck
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
         with:
@@ -136,7 +137,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. The offline writer supports regular root files on the documented single-group layout. Full native operating-system and firmware qualification remains outstanding."
+              --notes "One freestanding C++20 Common V2 driver and its manual. Includes nested directories, links, all three indirect levels and multi-group formatting and writes on supported little-endian media. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

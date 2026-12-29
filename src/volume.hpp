@@ -7,7 +7,7 @@ struct Volume : Session {
     using Session::Session;
     static constexpr char id[]="ufs1";
     static constexpr Profile defaults{sizeof(Profile),IFS_FS_FORMAT_ACCEPTS_LABEL,1,1,0,
-        IFS_FS_LAYOUT_MULTI_EXTENT,16*MiB,2048*MiB,2048*MiB,0};
+        IFS_FS_LAYOUT_MULTI_EXTENT,16*MiB,2048*MiB,4*1024*1024*MiB,0};
     static bool fits(u64 bytes,u32 s){
         return s>=512 && power(s) && bytes>=defaults.minimum_bytes && bytes<=defaults.maximum_bytes &&
             s<=(bytes>128*MiB?8192u:4096u)&& bytes%(bytes>128*MiB?65536:16384)==0;

@@ -37,47 +37,61 @@
         Volume v(host);
         const bool large=host.volume_bytes>128*MiB;
         v.B=large?65536:16384;v.F=large?8192:4096;v.R=v.B/v.F;
-        v.ipg=large?512:256;v.groups=1;v.total=v.fpg=host.volume_bytes/v.F;
+        v.ipg=large?512:256;v.total=host.volume_bytes/v.F;
+        // Balance the groups and leave enough room in the final one for
+        // its own alternate superblock, maps, inode table and data.
+        v.groups=ceildiv(host.volume_bytes,2048*MiB);
+        v.fpg=align(ceildiv(v.total,v.groups),v.R);
         v.sblk=align(16384,v.B)/v.F;v.cblk=v.sblk+v.R;v.iblk=v.cblk+v.R;
         v.dblk=v.iblk+v.ipg*128/v.F;
-        v.cgbytes=align(174+v.ipg/8+ceildiv(v.total,8),v.F);
+        v.cgbytes=align(174+v.ipg/8+ceildiv(v.fpg,8),v.F);
         return v.initialise(name);
     }
     int initialise(const char*name){
         u32 salt=0;
         if(h.random_bytes)TRY(ifs_fs_host_random_bytes_v2(&h,&salt,4));
-        const u32 stamp=now(h)/1000000000,root=dblk+1,fan=B/4;
-        TRY(sb.alloc(h,super));TRY(cgs.alloc(h,cgbytes));
+        const u32 summary=align(16*groups,F);
+        const u32 stamp=now(h)/1000000000,root=dblk+summary/F,fan=B/4;
+        const u32 usable=total-root-(groups-1)*(dblk-sblk);
+        const u32 sectors=u64(fpg)*F/512;
+        TRY(sb.alloc(h,super));TRY(cgs.alloc(h,u64(cgbytes)*groups));
         Buffer zero,table,dirent;
         TRY(zero.alloc(h,super));TRY(table.alloc(h,ipg*128));TRY(dirent.alloc(h,F));
         auto set=[&](u32 off,u64 v){w32(sb.p+off,v);};
         auto wide=[&](u32 off,u64 v){w64(sb.p+off,v);};
         set(8,sblk);set(12,cblk);set(16,iblk);set(20,dblk);
-        set(28,UINT32_MAX);set(32,stamp);set(36,total);set(40,total-root);set(44,1);
+        set(28,UINT32_MAX);set(32,stamp);set(36,total);set(40,usable);set(44,groups);
         set(48,B);set(52,F);set(56,R);set(60,8);set(68,60);set(72,1u+~B);set(76,1u+~F);
         set(80,__builtin_ctz(B));set(84,__builtin_ctz(F));set(88,1);set(92,fan);
         set(96,__builtin_ctz(R));set(100,__builtin_ctz(F/512));set(104,F);
         set(116,fan);set(120,B/128);set(124,F/512);set(136,1);
-        set(144,stamp);set(148,salt);set(152,dblk);set(156,F);set(160,cgbytes);
-        set(132,h.volume_bytes/512);set(168,h.volume_bytes/512);set(172,h.volume_bytes/512);
-        set(176,1);set(180,1);set(184,ipg);set(188,total);
+        set(144,stamp);set(148,salt);set(152,dblk);set(156,summary);set(160,cgbytes);
+        set(132,sectors);set(168,sectors);set(172,sectors);
+        set(176,groups);set(180,1);set(184,ipg);set(188,fpg);
         sb.p[211]=0x80;memcpy(sb.p+680,name,len(name));
         set(860,B);wide(872,total);wide(1000,super);
-        wide(1072,stamp);wide(1080,total);wide(1088,total-root);wide(1096,dblk);
+        wide(1072,stamp);wide(1080,total);wide(1088,usable);wide(1096,dblk);
         set(1196,16384);set(1200,64);set(1320,60);set(1324,2);
         wide(1328,u64(B)*(12+u64(fan)*(1+u64(fan)*(1+fan)))-1);
         wide(1336,B-1);wide(1344,F-1);set(1352,0x7c269d38u-stamp);
         set(1356,1);set(1360,1);set(1372,magic);
-        u8*g=cg();w32(g+4,cg_magic);w32(g+8,stamp);w16(g+16,1);w16(g+18,ipg);
-        w32(g+20,total);w32(g+84,168);w32(g+88,172);w32(g+92,174);
-        w32(g+96,174+ipg/8);w32(g+100,174+ipg/8+ceildiv(total,8));
-        *used()=7;
-        // The initial free interval is contiguous. Fill interior bytes,
-        // keeping the metadata prefix and any final padding unavailable.
-        const u32 first=root+1,bulk=align(first,8);
-        for(u32 i=first;i<bulk;i++)mark(avail(),i,true);
-        memset(avail()+bulk/8,255,total/8-bulk/8);
-        for(u32 i=total-total%8;i<total;i++)mark(avail(),i,true);
+        TRY(folder_counts.alloc(h,groups*4));w32(folder_counts.p,1);
+        for(u32 group=0;group<groups;group++){
+            if(cancelled(h))return busy;
+            u8*g=cg(group);w32(g+4,cg_magic);w32(g+8,stamp);w32(g+12,group);
+            w16(g+16,1);w16(g+18,ipg);
+            const u32 end=limit(group);
+            w32(g+20,end);w32(g+84,168);w32(g+88,172);w32(g+92,174);
+            w32(g+96,174+ipg/8);w32(g+100,174+ipg/8+ceildiv(fpg,8));
+            auto map=avail(group);
+            if(!group)*used()=7;
+            else for(u32 i=0;i<sblk;i++)mark(map,i,true);
+            const u32 first=group?dblk:root+1,bulk=align(first,8);
+            if(end<bulk)return full;
+            for(u32 i=first;i<bulk;i++)mark(map,i,true);
+            memset(map+bulk/8,255,end/8-bulk/8);
+            for(u32 i=end-end%8;i<end;i++)mark(map,i,true);
+        }
         u8*i=table.p+256;
         w16(i,0040755);w16(i+2,2);w64(i+8,512);
         w32(i+16,stamp);w32(i+24,stamp);w32(i+32,stamp);w32(i+40,root);
@@ -86,9 +100,16 @@
         directory_record(dirent.p+12,2,"..",500,4);
         if(cancelled(h))return busy;
         // Invalidate superblocks first. Never repurpose the boot area.
-        TRY(write(super,zero.p,super));TRY(write(u64(sblk)*F,zero.p,super));TRY(flush());
-        if(cancelled(h))return busy;
-        TRY(write(ipos(0),table.p,table.size));TRY(write(u64(root)*F,dirent.p,F));
+        TRY(write(super,zero.p,super));
+        for(u32 group=0;group<groups;group++)
+            TRY(write((base(group)+sblk)*F,zero.p,super));
+        TRY(flush());
+        for(u32 group=0;group<groups;group++){
+            if(cancelled(h))return busy;
+            if(group==1)memset(table.p,0,table.size);
+            TRY(write(ipos(group*ipg),table.p,table.size));
+        }
+        TRY(write(u64(root)*F,dirent.p,F));
         TRY(counts());TRY(flush());TRY(publish(true,false));TRY(publish(true,true));
         Volume fresh(h);return fresh.open();
     }
@@ -192,11 +213,17 @@
     }
     // Keep a dense temporary map. Group boundaries may split a byte.
     void gather(u8*out)const{
-        if(groups==1){memcpy(out,avail(),ceildiv(total,8));return;}
+        if(groups==1||fpg%8==0){
+            for(u32 g=0;g<groups;g++)memcpy(out+u64(g)*(fpg/8),avail(g),ceildiv(limit(g),8));
+            return;
+        }
         for(u32 i=0;i<total;++i)mark(out,i,isfree(i));
     }
     void scatter(const u8*map){
-        if(groups==1){memcpy(avail(),map,ceildiv(total,8));return;}
+        if(groups==1||fpg%8==0){
+            for(u32 g=0;g<groups;g++)memcpy(avail(g),map+u64(g)*(fpg/8),ceildiv(limit(g),8));
+            return;
+        }
         for(u32 i=0;i<total;++i)mark(avail(i/fpg),i%fpg,bit(map,i));
     }
     // One leaf callback for allocated ranges, one postorder callback for
@@ -384,7 +411,7 @@
             scatter(s.map.p);
             TRY(counts());TRY(flush()); // Both sets reserved.
         }
-        if(s.small_root.p)TRY(write(u64(dblk+1)*F,s.small_root.p,s.small_root.size));
+        if(s.small_root.p)TRY(write(u64(first_data())*F,s.small_root.p,s.small_root.size));
         for(u32 g=0;g<groups;g++)
             TRY(write(ipos(g*ipg),s.table.p+g*ipg*128,ipg*128));
         TRY(flush());
@@ -434,7 +461,7 @@
         const u32 bytes=align(at,512),cnt=ceildiv(bytes,F);
         w16(packed.p+last+4,bytes-last);
         u32 dst=r32(root+40);
-        if(folder==2&&dst==dblk+1&&n.size==512&&bytes==512){
+        if(folder==2&&dst==first_data()&&n.size==512&&bytes==512){
             TRY(s.small_root.alloc(h,512,false));memcpy(s.small_root.p,packed.p,512);
         }else{
             dst=take(bitmap(s),cnt);if(!dst)return full;
