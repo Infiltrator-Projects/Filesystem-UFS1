@@ -293,7 +293,8 @@ int main(void)
         IfsFsMetadataV2 metadata={.structure_bytes=sizeof(metadata)};
         CHECK(meta && meta->get && meta->set && meta->header.capabilities==(IFS_FS_META_GET_MODE|
               IFS_FS_META_SET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|IFS_FS_META_HARDLINK|
-              IFS_FS_META_SYMLINK|IFS_FS_META_READLINK));
+              IFS_FS_META_SYMLINK|IFS_FS_META_READLINK|IFS_FS_META_GET_XATTR|IFS_FS_META_SET_XATTR));
+        CHECK(meta->get_xattr && meta->set_xattr);
         CHECK(meta->get(session,"/example.txt",&metadata)==IFS_FS_OK &&
               metadata.mode==0100644u && metadata.owner==123456u && metadata.group==654321u);
         CHECK(meta->get(session,"/missing",&metadata)==IFS_FS_NOT_FOUND);

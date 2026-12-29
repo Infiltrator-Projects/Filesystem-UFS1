@@ -223,9 +223,30 @@ static int readlink(void*handle,const char*path,char*out,u32 cap,u32*size){
     for(u32 i=0;i<n.size;i++)if(!out[i])return corrupt;
     out[n.size]=0;*size=n.size;return ok;
 }
+static int get_property(void*handle,const char*path,const char*key,void*out,u32 capacity,u32*size){
+    if(!size)return invalid;
+    *size=0;
+    if(!key||(!out&&capacity))return invalid;
+    if(!equal(key,IFS_FS_DEVICE_PROPERTY))return unsupported;
+    ACTIVE;Node n;TRY(v.find(path,n));
+    IfsFsDeviceNumberV2 number{};TRY(v.device(n,number,false));*size=sizeof number;
+    if(capacity<sizeof number)return full;
+    memcpy(out,&number,sizeof number);return ok;
+}
+static int set_property(void*handle,const char*path,const char*key,const void*data,u32 size,u32 flags){
+    if(!key||!data||size!=sizeof(IfsFsDeviceNumberV2))return invalid;
+    if(flags||!equal(key,IFS_FS_DEVICE_PROPERTY))return unsupported;
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    Node n;TRY(v.find(path,n));
+    IfsFsDeviceNumberV2 number;memcpy(&number,data,sizeof number);
+    return v.device(n,number,true);
+}
 constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
     IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|
-    IFS_FS_META_HARDLINK|IFS_FS_META_SYMLINK|IFS_FS_META_READLINK},mode,set_mode,symlink,readlink,hardlink};
+    IFS_FS_META_HARDLINK|IFS_FS_META_SYMLINK|IFS_FS_META_READLINK|IFS_FS_META_GET_XATTR|IFS_FS_META_SET_XATTR},
+    mode,set_mode,symlink,readlink,hardlink,get_property,set_property};
 #endif
 constexpr const Group*groups[]={&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
 #ifdef NATIVE_MODE

@@ -42,6 +42,13 @@ for image in returned/edited-*.img; do
     test "$(cat "$mnt/frombsd")" = FreeBSD
     test "$(cat "$mnt/locked")" = keep
     test -p "$mnt/pipe"
+    test -p "$mnt/fifo"
+    test "$(stat -f '%l' "$mnt/fifo2")" = 2
+    test -c "$mnt/special"
+    test "$(stat -f '%r' "$mnt/special")" = 10759
+    test "$(stat -f '%f' "$mnt/protected")" = 2
+    chflags nouchg "$mnt/protected"
+    printf unlocked > "$mnt/protected"
     case "$image" in *-10.img) test -f "$mnt/.sujournal";; esac
     printf FreeBSD > "$mnt/again"
     umount "$mnt"

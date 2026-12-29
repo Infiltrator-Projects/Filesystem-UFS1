@@ -82,7 +82,7 @@ jobs:
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
             build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"
             for flags in 2 10;do
-              for origin in driver newfs;do
+              for origin in driver newfs default;do
                 echo "Reopening $origin image with flags $flags"
                 build/softupdates "$so" 512 "$flags" returned "returned/soft-$origin-$flags.img" "returned/edited-$profile-$origin-$flags.img"
               done

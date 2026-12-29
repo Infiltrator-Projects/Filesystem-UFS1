@@ -58,6 +58,17 @@ int main(int argc,char**argv){
         void*plan=nullptr;REQUIRE(drv.df->plan(v,journal,10,&plan)!=0&&!plan);
         REQUIRE(disk.io.writes==before);
     }
+    if(!create){
+        OK(c->create(v,"/fifo",IFS_FS_ENTRY_FIFO));
+        OK(c->create(v,"/special",IFS_FS_ENTRY_CHAR_DEVICE));
+        IfsFsDeviceNumberV2 num{42,7};
+        OK(m->set_xattr(v,"/special",IFS_FS_DEVICE_PROPERTY,&num,sizeof num,0));
+        OK(m->hardlink(v,"/fifo","/fifo2"));
+        OK(c->create(v,"/protected",IFS_FS_ENTRY_FILE));
+        IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
+        meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes=2;
+        OK(m->set(v,"/protected",&meta));
+    }
     auto path=create?"/initial":"/edited";
     OK(c->create(v,path,IFS_FS_ENTRY_FILE));OK(c->write(v,path,0,"checked",7));
     void*plan=nullptr;u64 moved=0;

@@ -56,7 +56,7 @@ done
 # Exercise both clean native profiles in both directions. Only vnode
 # devices attached here are ever passed to newfs, fsck or mount.
 for flags in 2 10; do
-    for origin in driver newfs; do
+    for origin in driver newfs default; do
         image="$PWD/returned/soft-$origin-$flags.img"
         if [ "$origin" = driver ];then
             cp "soft-input/soft-$flags.img" "$image"
@@ -68,6 +68,10 @@ for flags in 2 10; do
             option=-U
             if [ "$flags" = 10 ];then option=-j;fi
             newfs -O 1 "$option" -b 16384 -f 4096 "/dev/$device"
+        elif [ "$origin" = default ]; then
+            option=-U
+            if [ "$flags" = 10 ];then option=-j;fi
+            newfs -O 1 "$option" "/dev/$device"
         fi
         echo "Testing UFS1 $origin with flags $flags"
         check

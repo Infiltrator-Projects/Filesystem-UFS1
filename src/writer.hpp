@@ -637,7 +637,18 @@
         const bool symbolic=ch.op==Edit::symlink;
         const bool create=ch.op==Edit::create||symbolic;
         const bool folder=ch.op==Edit::create&&ch.offset==dir;
-        if(ch.op==Edit::create&&!folder&&ch.offset!=file)return unsupported;
+        u16 mode=symbolic?0120777:0100644;
+        if(ch.op==Edit::create)switch(ch.offset){
+        case file:break;
+        case dir:mode=0040755;break;
+        // These are inert directory entries. A device starts with no
+        // permissions and the caller supplies its native number separately.
+        case IFS_FS_ENTRY_CHAR_DEVICE:mode=0020000;break;
+        case IFS_FS_ENTRY_BLOCK_DEVICE:mode=0060000;break;
+        case IFS_FS_ENTRY_FIFO:mode=0010600;break;
+        case IFS_FS_ENTRY_SOCKET:mode=0140600;break;
+        default:return unsupported;
+        }
         if(symbolic&&(!ch.to||!*ch.to||len(ch.to)>=1024))return invalid;
         if(!ch.path||*ch.path!='/'||!ch.path[1])return invalid;
         u32 parent=0;
@@ -676,7 +687,7 @@
             u32 i=3;while(i<slots()&&bit(imap,i))++i;
             if(i==slots())return full;
             u8*p=s.table.p+i*128;const u32 gen=r32(p+108)+1;
-            memset(p,0,128);w16(p,folder?0040755:symbolic?0120777:0100644);w16(p+2,1);
+            memset(p,0,128);w16(p,mode);w16(p+2,1);
             w32(p+16,stamp);w32(p+24,stamp);w32(p+32,stamp);w32(p+108,gen?gen:1);
             mark(imap,i,true);
             if(folder){
@@ -693,7 +704,7 @@
             if(ch.op==Edit::rename||ch.op==Edit::hardlink){
                 const bool link=ch.op==Edit::hardlink;
                 if(!ch.to||*ch.to!='/'||!ch.to[1])return invalid;
-                if(link&&(n.type!=file||r16(p+2)>=65500))return denied;
+                if(link&&(n.type==dir||r16(p+2)>=65500))return denied;
                 Node other;u32 dest=0;int rc=find(ch.to,other,&dest);
                 if(!rc)return !link&&other.id==n.id?ok:exists;
                 if(rc!=missing)return rc;
@@ -756,14 +767,41 @@
         }
         return ok;
     }
+    int store_inode(const Node&n,const u8*p){
+        recent.ino=0;failed=true;TRY(publish(false,true));
+        TRY(write(ipos(n.id),p,128));TRY(flush());TRY(publish(true,true));failed=false;return ok;
+    }
+    // UFS1 stores a single signed 32-bit di_rdev. FreeBSD major occupies
+    // bits 8..15. Reject values needing any of the newer dev_t high bytes.
+    int device(const Node&n,IfsFsDeviceNumberV2&number,bool set){
+        if(n.type!=IFS_FS_ENTRY_CHAR_DEVICE&&n.type!=IFS_FS_ENTRY_BLOCK_DEVICE)return unsupported;
+        u8 p[128];TRY(inode(n.id,p));
+        if(!set){
+            const u32 raw=r32(p+40);
+            if(raw>INT32_MAX)return unsupported;
+            number={(raw>>8)&255,raw&0xffff00ffu};return ok;
+        }
+        if(n.attrs&(immutable|append_only))return denied;
+        if(number.major_number>255||(number.minor_number&0x8000ff00u))return invalid;
+        w32(p+40,(number.major_number<<8)|number.minor_number);
+        return store_inode(n,p);
+    }
     int set_meta(const Node&n,const Meta&m){
-        if(n.id==journal||n.attrs&(immutable|append_only))return denied;
-        if(!m.mask||(m.mask&~(attributes|times)))return unsupported;
+        if(n.id==journal||n.attrs&0x60000u)return denied;
+        if(!m.mask||(m.mask&~(attributes|times|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
+        // Only a separate flag operation can remove a user lock.
+        if((n.attrs&6)&&m.mask!=IFS_FS_METADATA_ATTRIBUTES)return denied;
+        if(m.mask&IFS_FS_METADATA_ATTRIBUTES){
+            const u32 delta=n.attrs^m.attributes;
+            if((delta&~0x1fu)||((delta&8)&&n.type!=dir))return unsupported;
+            if((n.attrs&6)&&(delta&~6u))return denied;
+        }
         u8 p[128];TRY(inode(n.id,p));
         if(m.mask&IFS_FS_METADATA_MODE){
             if(m.mode>0177777||((m.mode&0170000)&&(m.mode&0170000)!=(n.mode&0170000)))return invalid;
             w16(p,(n.mode&0170000)|(m.mode&07777));
         }
+        if(m.mask&IFS_FS_METADATA_ATTRIBUTES)w32(p+100,m.attributes);
         if(m.mask&IFS_FS_METADATA_OWNER)w32(p+112,m.owner);
         if(m.mask&IFS_FS_METADATA_GROUP)w32(p+116,m.group);
         const int64_t*values[]={&m.accessed_ns,&m.modified_ns,&m.changed_ns};
@@ -772,8 +810,7 @@
             if(ns<0||ns/1000000000>UINT32_MAX)return invalid;
             w32(p+16+8*i,ns/1000000000);w32(p+20+8*i,ns%1000000000);
         }
-        recent.ino=0;failed=true;TRY(publish(false,true));
-        TRY(write(ipos(n.id),p,sizeof p));TRY(flush());TRY(publish(true,true));failed=false;return ok;
+        return store_inode(n,p);
     }
     struct Move {u32 ino,place,units,indirect,addresses,gap;u64 size;};
     Buffer moves;

@@ -155,6 +155,49 @@ static void run(Driver& mod,u32 s,u32 order){
         IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
         OK(m->get(vol,file,&meta));REQUIRE((meta.mask&IFS_FS_METADATA_MODE)&&(meta.mode&0777)==0644);
         OK(c->create(vol,"/dir",IFS_FS_ENTRY_DIRECTORY));
+        REQUIRE(m->get_xattr&&m->set_xattr);
+        for(u32 type:{IFS_FS_ENTRY_CHAR_DEVICE,IFS_FS_ENTRY_BLOCK_DEVICE,IFS_FS_ENTRY_FIFO,IFS_FS_ENTRY_SOCKET}){
+            const char*path="/dir/node";
+            OK(c->create(vol,path,type));
+            OK(m->hardlink(vol,path,"/dir/alias"));
+            auto before=d.io.writes;
+            REQUIRE(c->write(vol,path,0,"x",1)!=0&&c->truncate(vol,path,1)!=0);
+            REQUIRE(c->read(vol,path,0,nullptr,0)!=0&&before==d.io.writes);
+            IfsFsDeviceNumberV2 num{0x82,0x12ab00de};
+            const auto key=IFS_FS_DEVICE_PROPERTY;u32 bytes=0;
+            bool device=type==IFS_FS_ENTRY_CHAR_DEVICE||type==IFS_FS_ENTRY_BLOCK_DEVICE;
+            if(device){
+                REQUIRE(m->get_xattr(vol,path,key,nullptr,0,&bytes)==IFS_FS_NO_SPACE&&bytes==sizeof num);
+                num.minor_number|=256;
+                REQUIRE(m->set_xattr(vol,path,key,&num,sizeof num,0)==IFS_FS_INVALID);
+                num.minor_number^=256;
+                REQUIRE(m->set_xattr(vol,path,key,&num,sizeof num,1)==IFS_FS_UNSUPPORTED);
+                REQUIRE(m->set_xattr(vol,path,"other",&num,sizeof num,0)==IFS_FS_UNSUPPORTED);
+                REQUIRE(before==d.io.writes);
+                OK(m->set_xattr(vol,path,key,&num,sizeof num,0));
+            }else REQUIRE(m->set_xattr(vol,path,key,&num,sizeof num,0)==IFS_FS_UNSUPPORTED);
+            OK(c->remove(vol,path));OK(c->unmount(vol));OK(c->mount(&ro,&vol,&info));
+            Entry e{};e.structure_bytes=sizeof e;OK(c->stat(vol,"/dir/alias",&e));
+            REQUIRE(e.type==type&&!e.size_bytes);
+            if(device){
+                num={};OK(m->get_xattr(vol,"/dir/alias",key,&num,sizeof num,&bytes));
+                REQUIRE(num.major_number==0x82&&num.minor_number==0x12ab00de&&bytes==sizeof num);
+                REQUIRE(m->set_xattr(vol,"/dir/alias",key,&num,sizeof num,0)==IFS_FS_ACCESS);
+            }
+            OK(c->unmount(vol));OK(c->mount(&h,&vol,&info));OK(c->remove(vol,"/dir/alias"));
+        }
+        OK(c->create(vol,"/flags",IFS_FS_ENTRY_FILE));
+        meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes=2;
+        OK(m->set(vol,"/flags",&meta));
+        REQUIRE(c->write(vol,"/flags",0,"x",1)==IFS_FS_ACCESS);
+        meta.attributes=0;OK(m->set(vol,"/flags",&meta));
+        meta.attributes=4;OK(m->set(vol,"/flags",&meta));
+        OK(c->write(vol,"/flags",0,"a",1));OK(c->write(vol,"/flags",1,"b",1));
+        REQUIRE(c->write(vol,"/flags",0,"x",1)==IFS_FS_ACCESS&&c->remove(vol,"/flags")==IFS_FS_ACCESS);
+        meta.attributes=0;OK(m->set(vol,"/flags",&meta));
+        meta.attributes=16;OK(m->set(vol,"/flags",&meta));REQUIRE(c->remove(vol,"/flags")==IFS_FS_ACCESS);
+        meta.attributes=0x10000;REQUIRE(m->set(vol,"/flags",&meta)==IFS_FS_UNSUPPORTED);
+        meta.attributes=0;OK(m->set(vol,"/flags",&meta));OK(c->remove(vol,"/flags"));
         OK(c->create(vol,"/dir/a",IFS_FS_ENTRY_DIRECTORY));
         OK(c->create(vol,"/dir/a/b",IFS_FS_ENTRY_DIRECTORY));
         OK(c->create(vol,"/dir/a/b/f",IFS_FS_ENTRY_FILE));
