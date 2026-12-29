@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Exchanges 64 MiB regular files with FreeBSD in the release workflow.
+// Exchanges aligned and partial-block images with FreeBSD.
 #include "host.hpp"
 #include <sys/stat.h>
 static constexpr const char* journal="/.sujournal";
@@ -15,7 +15,9 @@ static void image_io(const char*path,Disk&disk,bool create){
 }
 int main(int argc,char**argv){
     REQUIRE(argc==7);
-    Driver drv(argv[1],"ufs1");Disk disk(std::atoi(argv[2]));
+    Driver drv(argv[1],"ufs1");
+    const bool tail=!std::strcmp(argv[5],"tail")||std::strstr(argv[5],"tail-");
+    Disk disk(std::atoi(argv[2]),(64ull<<20)+(tail?12800:0));
     u32 flags=std::atoi(argv[3]);const bool suj=flags==10;
     bool create=!std::strcmp(argv[4],"create");REQUIRE(create||!std::strcmp(argv[4],"returned"));
     auto c=drv.c;auto h=disk.host();auto ro=disk.host(true);
@@ -23,8 +25,10 @@ int main(int argc,char**argv){
     REQUIRE(m&&m->hardlink);
     if(create){
         REQUIRE(drv.v->format(&h,1,"NO",8)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
+        if(tail)std::memset(disk.image.data()+disk.image.size()-512,0xad,512);
         OK(drv.v->format(&h,1,"SOFT",flags));
     }else image_io(argv[5],disk,false);
+    std::vector<u8> saved(disk.image.end()-512,disk.image.end());
     auto sb=disk.image.data()+8192;REQUIRE((sb[1312]&10)==flags&&sb[209]==1);
     void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
     auto before=disk.io.writes;
@@ -82,6 +86,11 @@ int main(int argc,char**argv){
     }
     OK(drv.v->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
+    if(tail){
+        REQUIRE(info.total_bytes==disk.image.size()-512);
+        REQUIRE(!std::memcmp(saved.data(),disk.image.data()+disk.image.size()-512,512));
+        if(create)for(auto byte:saved)REQUIRE(byte==0xad);
+    }
     image_io(argv[6],disk,true);
     std::printf("UFS1 %s native flags %u sector %u PASS\n",argv[4],flags,disk.sector);
 }

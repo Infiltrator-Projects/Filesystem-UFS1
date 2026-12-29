@@ -56,15 +56,19 @@ done
 # Exercise both clean native profiles in both directions. Only vnode
 # devices attached here are ever passed to newfs, fsck or mount.
 for flags in 2 10; do
-    for origin in driver newfs default; do
+    for origin in driver newfs default tail newfs-tail; do
         image="$PWD/returned/soft-$origin-$flags.img"
         if [ "$origin" = driver ];then
             cp "soft-input/soft-$flags.img" "$image"
+        elif [ "$origin" = tail ]; then
+            cp "soft-input/tail-$flags.img" "$image"
+        elif [ "$origin" = newfs-tail ]; then
+            truncate -s 67121664 "$image"
         else
             truncate -s 64m "$image"
         fi
         device=$(mdconfig -a -t vnode -f "$image")
-        if [ "$origin" = newfs ]; then
+        if [ "$origin" = newfs ] || [ "$origin" = newfs-tail ]; then
             option=-U
             if [ "$flags" = 10 ];then option=-j;fi
             newfs -O 1 "$option" -b 16384 -f 4096 "/dev/$device"
@@ -77,7 +81,7 @@ for flags in 2 10; do
         check
         mount -t ufs "/dev/$device" "$mnt"
         attached=1
-        if [ "$origin" = driver ];then test "$(cat "$mnt/initial")" = checked;fi
+        if [ "$origin" = driver ] || [ "$origin" = tail ];then test "$(cat "$mnt/initial")" = checked;fi
         if [ "$flags" = 10 ];then
             test "$(stat -f '%z' "$mnt/.sujournal")" -ge 4194304
         fi

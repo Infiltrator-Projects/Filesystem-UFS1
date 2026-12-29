@@ -21,8 +21,8 @@
         const u32 contig=field(1316);
         if(field(1308)||field(24)||contig>64||
            field(1324)!=2||field(1320)!=60||slots()>1048576||ipg%8||
-           total>INT32_MAX||F<h.logical_sector_bytes||fpg%R||total%R||
-           u64(total)*F!=h.volume_bytes||u64(sblk)*F<2*super||
+           total>INT32_MAX||F<h.logical_sector_bytes||fpg%R||
+           total!=h.volume_bytes/F||h.volume_bytes%h.logical_sector_bytes||u64(sblk)*F<2*super||
            cblk<sblk+ceildiv(super,F)||iblk<cblk+ceildiv(cgbytes,F)||
            dblk!=iblk+ceildiv(u64(ipg)*128,F)||dblk%R||sblk%R||
            field(152)!=dblk||field(156)!=align(16u*groups,F)||first_data()>=limit(0)||
@@ -177,9 +177,11 @@
                 t.numbers[1]+=64/R;first+=64-R;continue;
             }
             const u32 mask=(1u<<R)-1;
-            if(((map[first/8]>>(first%8))&mask)==mask){++t.numbers[1];continue;}
+            if(end-first>=R&&((map[first/8]>>(first%8))&mask)==mask){++t.numbers[1];continue;}
             u32 n=0;
-            for(u32 i=0;i<R;i++){
+            // A partial block at the end of a cylinder group has no
+            // corresponding complete-block bit. Count its fragments only.
+            for(u32 i=0;i<R&&i<end-first;i++){
                 if(bit(map,first+i)){++n;++t.numbers[3];}
                 else if(n){++t.runs[n];n=0;}
             }
@@ -265,6 +267,7 @@
             for(u32 g=0;g<groups;g++)memcpy(out+u64(g)*(fpg/8),avail(g),ceildiv(limit(g),8));
             return;
         }
+        if(total%8)out[total/8]=0;
         for(u32 i=0;i<total;++i)mark(out,i,isfree(i));
     }
     void scatter(const u8*map){

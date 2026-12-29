@@ -49,6 +49,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/softupdates.cpp -ldl -o build/softupdates
           for flags in 2 10;do
             build/softupdates "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" 512 "$flags" create - "soft-input/soft-$flags.img"
+            build/softupdates "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" 512 "$flags" create tail "soft-input/tail-$flags.img"
           done
           for profile in portable aggressive;do
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
@@ -82,7 +83,7 @@ jobs:
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
             build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"
             for flags in 2 10;do
-              for origin in driver newfs default;do
+              for origin in driver newfs default tail newfs-tail;do
                 echo "Reopening $origin image with flags $flags"
                 build/softupdates "$so" 512 "$flags" returned "returned/soft-$origin-$flags.img" "returned/edited-$profile-$origin-$flags.img"
               done

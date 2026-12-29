@@ -377,6 +377,23 @@ int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
     maintenance(driver,512,1);maintenance(driver,4096,1);
+    for(u32 order:{1u,2u})for(u32 fragments=0;fragments<4;fragments++){
+        Disk d(512,(16ull<<20)+fragments*4096+512);auto h=d.host();
+        auto c=driver.c;void*vol=nullptr;Info info{};info.structure_bytes=sizeof info;
+        std::memset(d.image.data()+d.image.size()-512,0x6c,512);
+        OK(driver.v->format(&h,order,"Partial",0));
+        OK(c->mount(&h,&vol,&info));
+        REQUIRE(info.total_bytes==d.image.size()-512);
+        auto free=info.free_bytes;
+        IfsFsAllocationRangeV2 r{};u32 used=0;
+        OK(driver.space->map(vol,info.total_bytes,&r,1,&used));
+        REQUIRE(used==1&&r.state==IFS_FS_SPACE_RESERVED&&r.length==512);
+        OK(c->create(vol,"/last",IFS_FS_ENTRY_FILE));OK(c->write(vol,"/last",0,"end",3));
+        OK(c->remove(vol,"/last"));
+        OK(c->unmount(vol));OK(c->mount(&h,&vol,&info));REQUIRE(info.free_bytes==free);
+        OK(c->unmount(vol));REQUIRE(!d.allocated);
+        for(u32 j=1;j<=512;j++)REQUIRE(d.image[d.image.size()-j]==0x6c);
+    }
     if(!std::strcmp(argv[2],"ufs1"))maintenance(driver,512,2);
     auto api=driver.api;
     REQUIRE(!ifs_fs_api_v2_valid(api,"other"));

@@ -10,7 +10,7 @@ struct Volume : Session {
         IFS_FS_LAYOUT_MULTI_EXTENT,16*MiB,2048*MiB,4*1024*1024*MiB,0};
     static bool fits(u64 bytes,u32 s){
         return s>=512 && power(s) && bytes>=defaults.minimum_bytes && bytes<=defaults.maximum_bytes &&
-            s<=(bytes>128*MiB?8192u:4096u)&& bytes%(bytes>128*MiB?65536:16384)==0;
+            s<=(bytes>128*MiB?8192u:4096u)&&bytes%s==0;
     }
     static constexpr u32 magic=0x11954, cg_magic=0x90255, super=8192;
     static int probe(const Host&h,u32&v){
