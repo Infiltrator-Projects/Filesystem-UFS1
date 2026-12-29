@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.48
+## C++20 Common V2 provider 1.0.49
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -92,11 +92,17 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.48-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.49-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.
 
+## Signed UEFI boot tests
+
+The release workflow extracts this revision's portable DEB and tests its single driver with the [pinned BOOT loader](https://github.com/Infiltrator-Projects/Boot/tree/81c8f77bf41bf36a36dcf314245d27d1740d4639). Each job uses a fresh QEMU guest and disposable OVMF variables. The test creates a filesystem, writes a signed EFI payload, boots it and requires successful exit from Boot Services. A second boot loads a distribution kernel and RAM disk from the filesystem and checks the kernel release and early userspace result. Both tests verify Common V2 selection and compare the data volume byte for byte afterwards.
+
+The matrix covers 512 and 4096-byte logical sectors. Check the two signed boot jobs for the exact commit. These tests do not mount the volume as the kernel's root filesystem. They do not install packages or enrol keys on a user's computer.
+
 ## Qualification still required
 
-Use disposable images only. The release workflow runs FreeBSD fsck, mounts generated media, follows links, modifies an existing file and creates a separate UFS1 image with newfs. The Linux job checks the returned files through both builds, writes a 17 MiB file across group boundaries and creates a sparse file at the triple-indirect boundary. A second FreeBSD VM checks and reads the results, including a directory with 390 aliases across direct and indirect blocks. Both builds edit driver-formatted and newfs images with soft updates and SUJ. The tests include partial final blocks from both formatters with 512 reserved bytes at the end. FreeBSD checks the provider-created device entry, linked FIFO and immutable flag and repeats fsck after writing to each volume. The big-endian tests use independent UFS1 file reads with The Sleuth Kit. Native big-endian OS interoperability is unverified. See the workflow result for the exact revision. These tests do not qualify writes to arbitrary newfs layouts. The hosted ELF test uses Boot's Common V2 loader. An actual UEFI boot, kernel loading, root mounting, native repair, physical power interruption and the full range of variants remain unverified.
+Use disposable images only. The release workflow runs FreeBSD fsck, mounts generated media, follows links, modifies an existing file and creates a separate UFS1 image with newfs. The Linux job checks the returned files through both builds, writes a 17 MiB file across group boundaries and creates a sparse file at the triple-indirect boundary. A second FreeBSD VM checks and reads the results, including a directory with 390 aliases across direct and indirect blocks. Both builds edit driver-formatted and newfs images with soft updates and SUJ. The tests include partial final blocks from both formatters with 512 reserved bytes at the end. FreeBSD checks the provider-created device entry, linked FIFO and immutable flag and repeats fsck after writing to each volume. The big-endian tests use independent UFS1 file reads with The Sleuth Kit. Native big-endian OS interoperability is unverified. See the workflow result for the exact revision. These tests do not qualify writes to arbitrary newfs layouts. The hosted ELF test uses Boot's Common V2 loader. Physical firmware boot, kernel root mounting, full native repair, physical power interruption and the full range of variants remain unverified.
