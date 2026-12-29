@@ -45,7 +45,11 @@ jobs:
       - name: Prepare native filesystem images
         run: |
           set -euo pipefail
-          mkdir format-oracle
+          mkdir format-oracle soft-input
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/softupdates.cpp -ldl -o build/softupdates
+          for flags in 2 10;do
+            build/softupdates "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" 512 "$flags" create - "soft-input/soft-$flags.img"
+          done
           for profile in portable aggressive;do
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
             for sector in 512 4096;do
@@ -60,6 +64,12 @@ jobs:
           release: "14"
           copyback: true
           run: sh tests/freebsd-vm.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ufs1-freebsd-images
+          path: returned/*.img.gz
+          retention-days: 1
+          if-no-files-found: error
       - name: Read media created or changed by FreeBSD
         run: |
           set -euo pipefail
@@ -71,6 +81,12 @@ jobs:
             build/freebsd-return "$so" returned/native.img /native/text
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
             build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"
+            for flags in 2 10;do
+              for origin in driver newfs;do
+                echo "Reopening $origin image with flags $flags"
+                build/softupdates "$so" 512 "$flags" returned "returned/soft-$origin-$flags.img" "returned/edited-$profile-$origin-$flags.img"
+              done
+            done
           done
           rm -- format-oracle/*.img
       - name: Check modified newfs volumes and sparse files under FreeBSD

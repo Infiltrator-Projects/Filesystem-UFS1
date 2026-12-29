@@ -53,3 +53,38 @@ for kind in native modified; do
     detach
     gzip -1 "returned/$kind.img"
 done
+# Exercise both clean native profiles in both directions. Only vnode
+# devices attached here are ever passed to newfs, fsck or mount.
+for flags in 2 10; do
+    for origin in driver newfs; do
+        image="$PWD/returned/soft-$origin-$flags.img"
+        if [ "$origin" = driver ];then
+            cp "soft-input/soft-$flags.img" "$image"
+        else
+            truncate -s 64m "$image"
+        fi
+        device=$(mdconfig -a -t vnode -f "$image")
+        if [ "$origin" = newfs ]; then
+            option=-U
+            if [ "$flags" = 10 ];then option=-j;fi
+            newfs -O 1 "$option" -b 16384 -f 4096 "/dev/$device"
+        fi
+        echo "Testing UFS1 $origin with flags $flags"
+        check
+        mount -t ufs "/dev/$device" "$mnt"
+        attached=1
+        if [ "$origin" = driver ];then test "$(cat "$mnt/initial")" = checked;fi
+        if [ "$flags" = 10 ];then
+            test "$(stat -f '%z' "$mnt/.sujournal")" -ge 4194304
+        fi
+        printf FreeBSD > "$mnt/frombsd"
+        printf keep > "$mnt/locked"
+        chflags uchg "$mnt/locked"
+        mkfifo "$mnt/pipe"
+        umount "$mnt"
+        attached=0
+        check
+        detach
+        gzip -1 "$image"
+    done
+done

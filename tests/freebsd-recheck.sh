@@ -28,3 +28,25 @@ for profile in portable aggressive;do
     echo "FreeBSD checked $profile multi-group writes and triple-indirect data"
     detach
 done
+for image in returned/edited-*.img; do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean(){
+        fsck_ffs -f -n "/dev/$device" > /tmp/check.log 2>&1 || { cat /tmp/check.log; exit 1; }
+        cat /tmp/check.log
+        if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/check.log; then exit 1; fi
+    }
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(cat "$mnt/edited")" = checked
+    test "$(cat "$mnt/frombsd")" = FreeBSD
+    test "$(cat "$mnt/locked")" = keep
+    test -p "$mnt/pipe"
+    case "$image" in *-10.img) test -f "$mnt/.sujournal";; esac
+    printf FreeBSD > "$mnt/again"
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    echo "FreeBSD verified clean remount and writes on $image"
+done

@@ -86,7 +86,7 @@ struct Volume : Session {
         return get(p,2,be)?ok:corrupt;
     }
     int node(u32 i,const char*name,Node&n)const{
-        u8 p[128];TRY(inode(i,p));n.id=i;n.mode=get(p,2,be);n.uid=r32(p+112);n.gid=r32(p+116);
+        u8 p[128];TRY(inode(i,p));n.id=i;n.mode=get(p,2,be);n.uid=r32(p+112);n.gid=r32(p+116);n.attrs=r32(p+100);
         n.size=get(p+8,8,be);
         switch(n.mode&0170000){
         case 0100000:n.type=file;break;
@@ -192,7 +192,7 @@ struct Volume : Session {
     // Only an exclusive writable lease guarantees that all metadata
     // changes pass through this instance. Never trust a shared-host cache.
     struct Lookup {
-        u32 ino=0,mode=0,uid=0,gid=0;
+        u32 ino=0,mode=0,uid=0,gid=0,attrs=0;
         u64 size=0;
         char name[256];
     };
@@ -203,7 +203,7 @@ struct Volume : Session {
         const char*root_path=path;
         if(recent.ino&&equal(path+1,recent.name)){
             n.id=recent.ino;n.type=file;n.mode=recent.mode;n.uid=recent.uid;
-            n.gid=recent.gid;n.size=recent.size;
+            n.gid=recent.gid;n.size=recent.size;n.attrs=recent.attrs;
             memcpy(n.name,recent.name,len(recent.name)+1);return ok;
         }
         TRY(node(2,"/",n));if(!path[1])return ok;
@@ -217,7 +217,7 @@ struct Volume : Session {
             TRY(node(target,name,n));
             if(!readonly(h)&&!*path&&n.type==file&&equal(root_path+1,name)){
                 recent.ino=target;recent.mode=n.mode;recent.size=n.size;
-                recent.uid=n.uid;recent.gid=n.gid;
+                recent.uid=n.uid;recent.gid=n.gid;recent.attrs=n.attrs;
                 memcpy(recent.name,name,len(name)+1);
             }
         }

@@ -4,10 +4,22 @@
     bool allocated(u32 i)const{return bit(used(i/ipg),i%ipg);}
     u32 limit(u32 g)const{return min(fpg,total-u64(g)*fpg);}
     u32 first_data()const{return dblk+field(156)/F;}
+    // Native FreeBSD fs_flags, distinct from the byte order variant.
+    static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400;
+    static constexpr u32 immutable=0x20002,append_only=0x40004,no_unlink=0x100010;
+    static constexpr u32 journal_flags=0x120001;
+    static constexpr u32 journal_bytes=4*MiB;
+    static bool format_flags(u32 f){return f==0||f==softdep||f==(softdep|suj);}
+    u32 journal=0;
+    u64 journal_epoch=0;
+    bool journalled()const{return field(1312)&suj;}
     bool editable()const{
+        const u32 features=field(1312);
+        if(!format_flags(features&~trim_flag)||field(1216)||
+           ((features&softdep)&&dirty))return false;
         for(u32 i=1104;i<1196;i+=4)if(field(i))return false;
         const u32 contig=field(1316);
-        if(field(1308)||field(1312)||field(24)||contig>64||
+        if(field(1308)||field(24)||contig>64||
            field(1324)!=2||field(1320)!=60||slots()>1048576||ipg%8||
            total>INT32_MAX||F<h.logical_sector_bytes||fpg%R||total%R||
            u64(total)*F!=h.volume_bytes||u64(sblk)*F<2*super||
@@ -31,7 +43,7 @@
         }
         return true;
     }
-    static int format(const Host&host,const char*name,bool big_endian){
+    static int format(const Host&host,const char*name,bool big_endian,u32 flags){
         const auto n=len(name);if(n>31)return invalid;
         for(unsigned i=0;i<n;i++)if(name[i]<32||name[i]>126||name[i]=='/')return invalid;
         Volume v(host);v.be=big_endian;
@@ -45,9 +57,9 @@
         v.sblk=align(16384,v.B)/v.F;v.cblk=v.sblk+v.R;v.iblk=v.cblk+v.R;
         v.dblk=v.iblk+v.ipg*128/v.F;
         v.cgbytes=align(174+v.ipg/8+ceildiv(v.fpg,8),v.F);
-        return v.initialise(name);
+        return v.initialise(name,flags);
     }
-    int initialise(const char*name){
+    int initialise(const char*name,u32 flags){
         u32 salt=0;
         if(h.random_bytes)TRY(ifs_fs_host_random_bytes_v2(&h,&salt,4));
         const u32 summary=align(16*groups,F);
@@ -75,6 +87,7 @@
         wide(1328,u64(B)*(12+u64(fan)*(1+u64(fan)*(1+fan)))-1);
         wide(1336,B-1);wide(1344,F-1);set(1352,0x7c269d38u-stamp);
         set(1356,1);set(1360,1);set(1372,magic);
+        set(1312,flags);
         TRY(folder_counts.alloc(h,groups*4));((u32*)folder_counts.p)[0]=1;
         for(u32 group=0;group<groups;group++){
             if(cancelled(h))return busy;
@@ -97,7 +110,26 @@
         w32(i+16,stamp);w32(i+24,stamp);w32(i+32,stamp);w32(i+40,root);
         w32(i+104,F/512);w32(i+108,salt);
         directory_record(dirent.p,2,".",12,4);
-        directory_record(dirent.p+12,2,"..",500,4);
+        // The SUJ consists of an ordinary fully allocated root file
+        // with a protected inode. Its minimum size needs one indirect page.
+        const u32 start=align(root+1,R),blocks=journal_bytes/B;
+        Buffer pointers,blank;
+        if(journalled()){
+            if(blocks<=12||blocks>12+B/4||start+(blocks+1)*R>limit(0))return full;
+            TRY(pointers.alloc(h,B));TRY(blank.alloc(h,B));
+            directory_record(dirent.p+12,2,"..",12,4);
+            directory_record(dirent.p+24,3,".sujournal",488,8);
+            mark(used(),3,true);
+            u8*p=table.p+384;
+            w16(p,0100400);w16(p+2,1);w64(p+8,journal_bytes);
+            w32(p+16,stamp);w32(p+24,stamp);w32(p+32,stamp);
+            w32(p+100,journal_flags);w32(p+104,(blocks+1)*(B/512));w32(p+108,salt|1);
+            for(u32 j=0;j<blocks;j++)
+                w32(j<12?p+40+4*j:pointers.p+4*(j-12),start+j*R);
+            w32(p+88,start+blocks*R);
+            for(u32 f=0;f<(blocks+1)*R;f++)mark(avail(),start+f,false);
+            wide(1208,stamp);w64(p+120,stamp);
+        }else directory_record(dirent.p+12,2,"..",500,4);
         if(cancelled(h))return busy;
         // Invalidate superblocks first. Never repurpose the boot area.
         TRY(write(super,zero.p,super));
@@ -108,6 +140,13 @@
             if(cancelled(h))return busy;
             if(group==1)memset(table.p,0,table.size);
             TRY(write(ipos(group*ipg),table.p,table.size));
+        }
+        if(journalled()){
+            for(u32 j=0;j<blocks;j++){
+                if(cancelled(h))return busy;
+                TRY(write(u64(start+j*R)*F,blank.p,B));
+            }
+            TRY(write(u64(start+blocks*R)*F,pointers.p,B));
         }
         TRY(write(u64(root)*F,dirent.p,F));
         TRY(counts());TRY(flush());TRY(publish(true,false));TRY(publish(true,true));
@@ -193,6 +232,15 @@
         return write(u64(dblk)*F,summary.p,summary.size);
     }
     int publish(bool clean,bool primary){
+        // The clean, offline writer has no kernel dependency queue.
+        // Invalidate the previous mount epoch before changing references.
+        // FreeBSD will activate its journal again on the next clean mount.
+        if(!clean&&primary&&journalled()){
+            u64 epoch=now(h)/1000000000;
+            if(!epoch)epoch=r64(sb.p+1208);
+            if(epoch>=INT64_MAX)return unsupported;
+            w64(sb.p+1208,epoch+(epoch==journal_epoch));
+        }
         sb.p[209]=clean;
         for(u32 g=0;g<(primary?1u:groups);g++){
             const u64 pos=primary?super:(base(g)+sblk)*F;
@@ -277,6 +325,7 @@
         };
         // Traverse every directory exactly once. Count each name of a
         // hard-linked inode, but account for its storage just once.
+        journal=0;
         u32 tail=1;order[0]=2;refs[2]=2;up[2]=2;
         for(u32 head=0;head<tail;head++){
             u32 d=order[head];
@@ -289,6 +338,7 @@
             TRY(names.alloc(h,folder.size,false));TRY(buckets.alloc(h,capacity*4));
             auto indices=(u32*)buckets.p;
             TRY(entries(folder,[&](u32 i,const char*name){
+                if(d==2&&journalled()&&equal(name,".sujournal"))journal=i;
                 u32 hash=2166136261u;
                 for(auto p=name;*p;++p)hash=(hash^u8(*p))*16777619u;
                 u32 k=hash&(capacity-1);
@@ -307,13 +357,27 @@
                 return ok;
             },inodes.p,up[d]));
         }
+        if(journalled()&&!journal)return corrupt;
         TRY(count_directories(inodes.p));
         for(u32 i=2;i<slots();i++){
             if(allocated(i)!=bool(refs[i]))return corrupt;
             const u8*p=inodes.p+i*128;
             if(!allocated(i)){if(r16(p))return unsupported;continue;}
             const u32 type=r16(p)&0170000;
-            if((type!=0040000&&r32(p+4))||r32(p+100))return unsupported;
+            const u32 flags=r32(p+100);
+            if((type!=0040000&&r32(p+4))||(flags&~0x17001fu))return unsupported;
+            if(i==journal)journal_epoch=r64(p+120);
+            if(i==journal&&(type!=0100000||refs[i]!=1||r64(p+8)<journal_bytes||
+               r64(p+8)%B||(flags&0x120000)!=0x120000))return corrupt;
+            // Device nodes store the device number in di_db[0]. It is
+            // not a fragment address. FIFOs and sockets have no data.
+            if(type==0010000||type==0020000||type==0060000||type==0140000){
+                if(r64(p+8)||r32(p+104))return corrupt;
+                for(u32 k=(type==0020000||type==0060000)?44:40;k<100;k+=4)
+                    if(r32(p+k))return corrupt;
+                if(r16(p+2)!=refs[i])return corrupt;
+                continue;
+            }
             if(r16(p+2)!=refs[i])return corrupt;
             if(type==0120000){
                 if(!r64(p+8)||r64(p+8)>=1024)return unsupported;
@@ -329,7 +393,7 @@
                 TRY(claim(r32(ptr),R));units+=R;return ok;
             }));
             if(units*F/512!=r32(p+104))return corrupt;
-            if(type!=0100000&&leaves!=ceildiv(bytes,B))return corrupt;
+            if((type!=0100000||i==journal)&&leaves!=ceildiv(bytes,B))return corrupt;
         }
         Buffer backup;TRY(backup.alloc(h,super,false));
         for(u32 g=0;g<groups;g++){
@@ -342,6 +406,9 @@
                 if(inside(32,36)||inside(192,208)||(rebuild&&(k==209||inside(680,712)))||
                    inside(212,680)||inside(888,896)||inside(992,1000)||inside(1008,1040)||
                    inside(1072,1080)||inside(1208,1216)||inside(1352,1356))continue;
+                // tunefs can enable SUJ on the primary after newfs has
+                // finished its backups. Only the known feature bits vary.
+                if(inside(1312,1316)&&journalled()&&!(r32(backup.p+1312)&~(softdep|trim_flag)))continue;
                 if(backup.p[k]!=sb.p[k])return corrupt;
             }
         }
@@ -436,6 +503,7 @@
     int names(Stage&s,u32 folder,const char*omit,u32 add,const char*new_name,
               u32 changed_parent=0,bool fresh=false){
         u8*root=s.table.p+128*folder;
+        if(!fresh&&((r32(root+100)&immutable)||(omit&&(r32(root+100)&append_only))))return denied;
         u32 parent=changed_parent;
         Node n;
         if(!fresh){
@@ -580,6 +648,11 @@
             if(!status)return exists;
             if(status!=missing)return status;
         }else if(status)return status;
+        if(!create){
+            if(n.id==journal||n.attrs&immutable)return denied;
+            if((n.attrs&append_only)&&(ch.op!=Edit::write||ch.offset!=n.size))return denied;
+            if((n.attrs&no_unlink)&&(ch.op==Edit::rename||ch.op==Edit::unlink))return denied;
+        }
         if(ch.op==Edit::write||ch.op==Edit::shrink){
             if(n.type!=file)return invalid;
             if(ch.op==Edit::write){
@@ -645,7 +718,7 @@
                 if(n.type!=dir&&r16(p+2)>1){
                     w16(p+2,r16(p+2)-1);w32(p+32,stamp);
                 }else{
-                    if(n.type!=IFS_FS_ENTRY_LINK||n.size>=60)TRY(resize(s,p,0,ch));
+                    if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&n.size>=60))TRY(resize(s,p,0,ch));
                     mark(imap,n.id,false);
                     const auto gen=r32(p+108);memset(p,0,128);w32(p+108,gen);
                 }
@@ -673,7 +746,7 @@
     static constexpr u32 time_bits[3]={IFS_FS_METADATA_ACCESSED,IFS_FS_METADATA_MODIFIED,IFS_FS_METADATA_CHANGED};
     int get_meta(const Node&n,Meta&m)const{
         u8 p[128];TRY(inode(n.id,p));
-        m={sizeof(Meta),attributes|times};
+        m={sizeof(Meta),attributes|times|IFS_FS_METADATA_ATTRIBUTES};m.attributes=n.attrs;
         m.mode=n.mode;m.owner=n.uid;m.group=n.gid;
         int64_t*values[]={&m.accessed_ns,&m.modified_ns,&m.changed_ns};
         for(u32 i=0;i<3;i++){
@@ -684,6 +757,7 @@
         return ok;
     }
     int set_meta(const Node&n,const Meta&m){
+        if(n.id==journal||n.attrs&(immutable|append_only))return denied;
         if(!m.mask||(m.mask&~(attributes|times)))return unsupported;
         u8 p[128];TRY(inode(n.id,p));
         if(m.mask&IFS_FS_METADATA_MODE){
@@ -708,12 +782,14 @@
     int plan(const Node&n,u32 policy){
         if(readonly(h))return denied;
         if(n.type!=file&&n.id!=2)return unsupported;
+        if(n.id==journal||n.attrs&(immutable|append_only))return denied;
         TRY(audit(false));
         Buffer work,tab;TRY(work.alloc(h,ceildiv(total,8),false));gather(work.p);
         TRY(table(tab));TRY(moves.alloc(h,slots()*sizeof(Move)));
         for(u32 i=3;i<slots();i++){
             if(!allocated(i)||(n.id!=2&&i!=n.id))continue;
-            if((r16(tab.p+i*128)&0170000)!=0100000)continue;
+            if(i==journal||(r32(tab.p+i*128+100)&(immutable|append_only))||
+               (r16(tab.p+i*128)&0170000)!=0100000)continue;
             const u64 size=r64(tab.p+i*128+8);if(!size)continue;
             if(cancelled(h))return busy;
             u32 units=0,next=0,addresses=0;bool packed=true;
