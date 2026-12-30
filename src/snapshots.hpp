@@ -8,6 +8,7 @@
     int freeze_snapshot(Stage&s){
         u32 ino=field(1116);
         if(!shared_snapshot||!ino)return ok;
+        if(field(1120))return unsupported;
         u8*p=s.table.p+128ull*ino;
         if(!(r32(p+100)&snapshot_flag))return corrupt;
         const u32 fan=B/4;
@@ -55,7 +56,10 @@
     }
     int snapshot_create(const char*label,u64*id){
         if(!label||!*label||!id)return invalid;
-        if(field(1116)||journalled())return unsupported;
+        if(shared_snapshot||journalled())return unsupported;
+        u32 slot=1116;
+        while(slot<1196&&field(slot))slot+=4;
+        if(slot==1196)return full;
         char path[258]="/";u32 n=0;
         if(*label=='/')++label;
         while(label[n]){
@@ -74,9 +78,48 @@
         for(u32 k=16;k<=32;k+=8){w32(p+k,time/1000000000);w32(p+k+4,time%1000000000);}
         w32(p+100,snapshot_flag);w32(p+108,gen?gen:1);mark(s.inodes.p,ino,true);
         const u32 blocks=ceildiv(total,R),fan=B/4;
+        // Other snapshots appear as empty files in a saved filesystem.
+        // Project their claims out of private cylinder-group copies.
+        // Avoid recursively copying snapshots and their indirect trees.
+        Volume image(h);Buffer table_copy,summary;
+        const bool older=slot!=1116;
+        if(older){
+            TRY(image.open());TRY(image.table(table_copy));
+            for(u32 pos=1116;pos<slot;pos+=4){
+                auto prior=table_copy.p+128ull*field(pos);
+                auto forget=[&](u32 f){
+                    if(f<=2)return ok;
+                    if(f%R||f>total-R)return corrupt;
+                    for(u32 j=0;j<R;j++)mark(image.avail((f+j)/fpg),(f+j)%fpg,true);
+                    return ok;
+                };
+                TRY(allocated_tree(prior,r64(prior+8),[&](u8*ptr,u64){
+                    return forget(r32(ptr));
+                },[&](u8*ptr,u8*){return forget(r32(ptr));}));
+                memset(prior+40,0,60);w64(prior+8,0);w32(prior+104,0);
+                w32(prior+100,r32(prior+100)&~snapshot_flag);
+                w32(image.sb.p+pos,0);
+            }
+            TRY(image.count_directories(table_copy.p));TRY(image.counts(&summary));
+        }
+        auto project=[&](u64 start,u8*out,u32 length){
+            if(!older)return;
+            auto overlay=[&](u64 offset,const u8*src,u64 n){
+                u64 lo=max(start,offset),hi=min(start+length,offset+n);
+                if(lo<hi)memcpy(out+(lo-start),src+(lo-offset),hi-lo);
+            };
+            overlay(super,image.sb.p,super);
+            overlay(u64(dblk)*F,summary.p,summary.size);
+            const u32 g=start/F/fpg;
+            const u64 backup=(base(g)+sblk)*F;
+            w64(image.sb.p+992,backup);overlay(backup,image.sb.p,super);
+            w64(image.sb.p+992,super);
+            overlay((base(g)+cblk)*F,image.cg(g),cgbytes);
+            overlay(ipos(g*ipg),table_copy.p+u64(g)*ipg*128,u64(ipg)*128);
+        };
         auto needed=[&](u32 j){
             const u64 start=u64(j)*R;
-            for(u32 k=0;k<R&&start+k<total;k++)if(!isfree(start+k))return true;
+            for(u32 k=0;k<R&&start+k<total;k++)if(!(older?image.isfree(start+k):isfree(start+k)))return true;
             return false;
         };
         u64 stored=0;
@@ -118,10 +161,14 @@
                 return save_block(ptr,page.p);
             }
             if(index>=blocks)return save_block(ptr,hints.p+(index-blocks)*B);
-            if(!needed(index)){w32(ptr,1);return ok;}
+            if(!needed(index)){
+                // A previous snapshot owns BLK_SNAP blocks in the live
+                // volume. BLK_NOCOPY denotes an ordinary free block.
+                w32(ptr,older&&!isfree(index*R)?2:1);return ok;
+            }
             const u32 size=min(B,u64(total)*F-index*B);
             if(size<B)memset(scratch.p+size,0,B-size);
-            TRY(read(index*B,scratch.p,size));
+            TRY(read(index*B,scratch.p,size));project(index*B,scratch.p,size);
             return save_block(ptr,scratch.p);
         };
         for(u32 i=0;i<12;i++)TRY(save(save,p+40+4*i,i,1,0));
@@ -130,15 +177,53 @@
             TRY(save(save,p+84+4*level,at,span,level));
         if(used_blocks*(B/512)>UINT32_MAX)return full;
         w64(p+8,end*B);w32(p+104,used_blocks*(B/512));
-        TRY(names(s,2,nullptr,ino,label));w32(sb.p+1116,ino);
+        TRY(names(s,2,nullptr,ino,label));w32(sb.p+slot,ino);
         rc=commit(s,false);
-        if(rc){if(!failed)w32(sb.p+1116,0);return rc;}
+        if(rc){if(!failed)w32(sb.p+slot,0);return rc;}
         *id=ino;return ok;
     }
+    // When an older snapshot is removed, FreeBSD changes the newer
+    // snapshots' BLK_SNAP references to BLK_NOCOPY. Count the changed
+    // pointer pages first. Stage only those pages, never a data payload.
+    int detach_snapshot(Stage&s,u32 slot,u32 last){
+        if(slot==last)return ok;
+        u64 bytes=0;
+        for(unsigned pass=0;pass<2;pass++){
+            u64 offset=0;
+            for(u32 pos=slot+4;pos<=last;pos+=4){
+                auto p=s.table.p+128ull*field(pos);
+                bool changed=false;
+                TRY(allocated_tree(p,r64(p+8),[&](u8*ptr,u64 j){
+                    if(r32(ptr)!=2||j>=total/R||!bit(s.retire.p,j*R))return ok;
+                    for(u32 k=1;k<R;k++)if(!bit(s.retire.p,j*R+k))return corrupt;
+                    if(pass)w32(ptr,1);
+                    if(j>=12)changed=true;
+                    return ok;
+                },[&](u8*ptr,u8*page){
+                    if(!changed)return ok;
+                    changed=false;
+                    if(pass){
+                        if(offset+B+4>bytes)return corrupt;
+                        memcpy(s.snapshot_pages.p+offset,ptr,4);
+                        memcpy(s.snapshot_pages.p+offset+4,page,B);
+                    }
+                    offset+=B+4;
+                    return ok;
+                }));
+            }
+            if(pass){if(bytes!=offset)return corrupt;}
+            else{bytes=offset;if(bytes)TRY(s.snapshot_pages.alloc(h,bytes,false));}
+        }
+        return ok;
+    }
     int snapshot_remove(u64 id){
-        if(!id||id!=field(1116))return missing;
-        if(field(1120)||journalled())return unsupported;
+        if(!id||id>UINT32_MAX||!has_snapshot(id))return missing;
+        if(journalled())return unsupported;
         TRY(audit(false));
+        u32 last=1116;
+        while(last<1192&&field(last+4))last+=4;
+        if(last!=1116&&shared_snapshot)return unsupported;
+        u32 slot=1116;while(slot<last&&field(slot)!=id)slot+=4;
         Stage s;TRY(prepare(s));u8*p=s.table.p+id*128;
         if(!(r32(p+100)&snapshot_flag)||r16(p+2)!=1)return corrupt;
         // Find the single native directory reference, including a snapshot
@@ -157,19 +242,25 @@
             if(r32(ptr)>2)retire(s,r32(ptr),R);
             return ok;
         },[&](u8*ptr,u8*){retire(s,r32(ptr),R);return ok;}));
+        TRY(detach_snapshot(s,slot,last));
         TRY(names(s,parent,name,0,nullptr));
         auto generation=r32(p+108);memset(p,0,128);w32(p+108,generation);
-        mark(s.inodes.p,id,false);w32(sb.p+1116,0);
+        mark(s.inodes.p,id,false);
+        for(u32 k=slot;k<last;k+=4)w32(sb.p+k,field(k+4));
+        w32(sb.p+last,0);
         int rc=commit(s,false);
-        if(rc&&!failed)w32(sb.p+1116,id);
+        if(rc&&!failed){
+            for(u32 k=last;k>slot;k-=4)w32(sb.p+k,field(k-4));
+            w32(sb.p+slot,id);
+        }
         if(!rc)shared_snapshot=false;
         return rc;
     }
     // Resolve the saved and shared parts of a snapshot. Stage
     // and validate its full set of live blocks before the first write.
     int snapshot_revert(u64 id){
-        if(!id||id!=field(1116))return missing;
-        if(field(1120)||journalled())return unsupported;
+        if(!id||id>UINT32_MAX||!has_snapshot(id))return missing;
+        if(journalled())return unsupported;
         TRY(audit(false));
         const auto blocks=ceildiv(total,R);
         u8 p[128];TRY(inode(id,p));

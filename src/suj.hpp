@@ -1,12 +1,12 @@
     // Soft updates journals describe dependencies. Directory entries and
     // inode pointers decide which side reached the disk. Reconcile only
     // differences covered by a record from this mount instance.
-    struct RefProof {u16 before,kind;u32 adds,drops;};
+    struct RefProof {u16 before,kind;u32 adds,drops;u64 shrink;};
     struct Replay {
         Buffer refs,blocks;
         RefProof&entry(u32 i){return ((RefProof*)refs.p)[i];}
     };
-    Buffer corrections,orphans;
+    Buffer corrections,orphans,shrinks;
     // UFS1 stores the next SUJ orphan in the di_freelink union.
     // Trust no link until the independent name walk, allocated inode
     // map and zero link count all agree. Never reclaim a directory.
@@ -89,10 +89,12 @@
             return ok;
         }
         if(op==6||op==7){
-            if(r32(p+16))return unsupported;
-            // Do not discard an unsynchronised tail. Shrinking an
-            // indirect tree in flight requires a separate undo pass.
-            if(op==6&&allocated(i)&&r64(inode+8)>r64(p+8))return unsupported;
+            const u64 size=r64(p+8);
+            if(size>r64(sb.p+1328)||r32(p+16))return unsupported;
+            // Keep the smallest outstanding size since the last fsync.
+            // Store size plus one to distinguish a truncate to zero.
+            if(op==7)ev.shrink=0;
+            else if(!ev.shrink||size+1<ev.shrink)ev.shrink=size+1;
             return ok;
         }
         return unsupported;

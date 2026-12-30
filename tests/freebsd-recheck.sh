@@ -148,3 +148,52 @@ for image in returned/orphan-*.img;do
     detach
     echo "FreeBSD checked SUJ orphan reclamation, reuse and remount on $image"
 done
+
+for image in returned/truncated-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(stat -f '%z' "$mnt/frombsd")" = 213009
+    test "$(tail -c 17 "$mnt/frombsd")" = nnnnnnnnnnnnnnnnn
+    truncate -s 213073 "$mnt/frombsd"
+    tail -c 64 "$mnt/frombsd" > /tmp/zero-tail
+    dd if=/dev/zero bs=64 count=1 2>/dev/null | cmp - /tmp/zero-tail
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    echo "FreeBSD checked indirect SUJ truncation, re-extension and discarded tail on $image"
+done
+
+for image in returned/many-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    printf C > "$mnt/value"
+    dd if="$mnt/point00" of=/tmp/oldest.img bs=1m count=64
+    rm "$mnt/point00"
+    dd if="$mnt/point01" of=/tmp/newer.img bs=1m count=64
+    rm "$mnt/point01"
+    test "$(cat "$mnt/value")" = C
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    for name in oldest newer;do
+        device=$(mdconfig -a -t vnode -f "/tmp/$name.img" -o readonly)
+        check_clean
+        mount -t ufs -o ro "/dev/$device" "$mnt"
+        mounted=1
+        if [ "$name" = oldest ];then
+            test "$(cat "$mnt/value")" = A
+        else
+            test "$(cat "$mnt/value")" = B
+            test "$(stat -f '%z' "$mnt/point00")" = 0
+        fi
+        detach
+        rm "/tmp/$name.img"
+    done
+    echo "FreeBSD verified two distinct snapshot generations and oldest-first removal on $image"
+done

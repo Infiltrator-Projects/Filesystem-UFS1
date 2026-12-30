@@ -21,9 +21,12 @@
         const u32 features=field(1312);
         if(!format_flags(features)||(field(1216)&&!(dirty&&journalled()))||
            ((features&softdep)&&dirty&&!journalled()))return false;
-        for(u32 i=1104;i<1196;i+=4)
-            if(field(i)&&i!=1116&&!(i<1116&&dirty&&journalled()))return false;
-        if(field(1116)&&(field(1116)<3||field(1116)>=slots()||dirty||journalled()))return false;
+        if((r64(sb.p+1104)||field(1112))&&!(dirty&&journalled()))return false;
+        for(u32 off=1116;off<1196;off+=4){
+            u32 ino=field(off);if(!ino)continue;
+            if(dirty||journalled()||ino<3||ino>=slots())return false;
+            for(u32 j=1116;j<off;j+=4)if(!field(j)||field(j)==ino)return false;
+        }
         const u32 contig=field(1316);
         if(field(1308)||field(24)||contig>64||
            field(1324)!=2||field(1320)!=60||ipg>UINT16_MAX||ipg%8||
@@ -217,8 +220,9 @@
         }
         return ok;
     }
-    int counts(){
-        Buffer summary;TRY(summary.alloc(h,field(156)));
+    int counts(Buffer*destination=nullptr){
+        Buffer storage;Buffer&summary=destination?*destination:storage;
+        TRY(summary.alloc(h,field(156)));
         u32 all[4]{};
         for(u32 g=0;g<groups;g++){
             auto t=count(g);
@@ -231,13 +235,13 @@
             }
             TRY(clusters(g,true));
             memcpy(summary.p+16*g,cg(g)+24,16);
-            TRY(write((base(g)+cblk)*F,cg(g),cgbytes));
+            if(!destination)TRY(write((base(g)+cblk)*F,cg(g),cgbytes));
         }
         for(u32 j=0;j<4;j++){
             w32(sb.p+192+j*4,all[j]);w64(sb.p+1008+j*8,all[j]);
         }
         info.free_bytes=(u64(all[1])*R+all[3])*F;
-        return write(u64(dblk)*F,summary.p,summary.size);
+        return destination?ok:write(u64(dblk)*F,summary.p,summary.size);
     }
     int publish(bool clean,bool primary){
         // The clean, offline writer has no kernel dependency queue.
@@ -368,12 +372,14 @@
             },inodes.p,up[d]));
         }
         if(journalled()&&!journal)return corrupt;
-        if(field(1116)&&(!allocated(field(1116))||refs[field(1116)]!=1))return corrupt;
+        for(u32 off=1116;off<1196&&field(off);off+=4)
+            if(!allocated(field(off))||refs[field(off)]!=1)return corrupt;
         const bool replay=rebuild&&dirty&&journalled();
         Replay proof;bool correcting=false;
         if(replay){
             TRY(scan_journal(proof,inodes.p));
             TRY(find_orphans(proof,inodes.p,refs));
+            shrinks.reset();
         }
         TRY(count_directories(inodes.p));
         for(u32 i=2;i<slots();i++){
@@ -388,7 +394,7 @@
             const u32 flags=r32(p+100);
             if((type!=0040000&&!orphan&&r32(p+4))||(flags&~0x37001fu))return unsupported;
             const bool snapshot=flags&snapshot_flag;
-            if(snapshot!=(i==field(1116)))return corrupt;
+            if(snapshot!=has_snapshot(i))return corrupt;
             if(snapshot&&(type!=0100000||r64(p+8)%B||r64(p+8)<(ceildiv(total,R)+1)*B))return corrupt;
             if(i==journal)journal_epoch=r64(p+120);
             if(i==journal&&(type!=0100000||refs[i]!=1||r64(p+8)<journal_bytes||
@@ -427,9 +433,15 @@
                    bytes||units||r32(p+104)>B/512||r32(p+104)%(F/512))return corrupt;
                 w32(p+104,0);correcting=true;
             }
+            if(replay&&!orphan&&proof.entry(i).shrink&&proof.entry(i).shrink-1<bytes){
+                if(type!=0100000||flags||i==journal||!refs[i])return unsupported;
+                if(!shrinks.p)TRY(shrinks.alloc(h,u64(slots())*sizeof(u64)));
+                ((u64*)shrinks.p)[i]=proof.entry(i).shrink;
+                correcting=true;
+            }
             if((type!=0100000||i==journal)&&leaves!=ceildiv(bytes,B))return corrupt;
             if(snapshot){
-                shared_snapshot=leaves!=ceildiv(bytes,B);
+                shared_snapshot|=leaves!=ceildiv(bytes,B);
                 u32 tail=0;TRY(pointer(p,ceildiv(total,R),tail));
                 if(tail<=2)return corrupt;
                 u8 header[8];TRY(read(u64(tail)*F,header,8));
@@ -501,6 +513,7 @@
     int recover(u64&number){
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
         failed=true;
+        if(shrinks.p)TRY(apply_shrinks());
         if(corrections.p){
             // Each link correction is idempotent. Leave the original
             // epoch active until the full replay has reached the media.
@@ -527,7 +540,7 @@
     }
     // All edits stage a new inode table and reserve the destination
     // fragments in memory before modifying the live allocation map.
-    struct Stage {Buffer table,map,inodes,retire,small_root;};
+    struct Stage {Buffer table,map,inodes,retire,small_root,snapshot_pages;};
     int prepare(Stage&s){
         TRY(table(s.table));TRY(s.map.alloc(h,ceildiv(total,8)));
         TRY(s.inodes.alloc(h,slots()/8,false));gather(s.map.p);
@@ -566,6 +579,11 @@
         if(relocation){
             scatter(s.map.p);
             TRY(counts());TRY(flush()); // Both sets reserved.
+        }
+        for(u64 off=0;off<s.snapshot_pages.size;off+=B+4){
+            auto page=s.snapshot_pages.p+off;
+            const u64 pos=u64(r32(page))*F;
+            TRY(write(pos,page+4,B));TRY(verify(pos,page+4,B));
         }
         if(s.small_root.p)TRY(write(u64(first_data())*F,s.small_root.p,s.small_root.size));
         for(u32 g=0;g<groups;g++)
@@ -675,6 +693,31 @@
         if(units>UINT32_MAX/(F/512))return full;
         w64(p+8,bytes);w32(p+104,units*(F/512));
         w32(p+24,now(h)/1000000000);w32(p+32,r32(p+24));return ok;
+    }
+    // Resolve every old pointer and prove unique ownership in audit()
+    // first. Rebuild changed indirect paths in genuinely free storage.
+    // A future orphan reclamation must never fund a current allocation.
+    int apply_shrinks(){
+        if(!corrections.p||!rebuilt.p||!journalled())return corrupt;
+        Stage s;TRY(prepare(s));
+        for(u32 i=3;i<slots();i++){
+            u64 request=((u64*)shrinks.p)[i];if(!request)continue;
+            auto p=corrections.p+128ull*i;
+            const u64 bytes=request-1;
+            if(!allocated(i)||bytes>=r64(p+8))return corrupt;
+            u8 times[16];memcpy(times,p+24,16);
+            TRY(resize(s,p,bytes,{Edit::shrink,nullptr,nullptr,bytes}));
+            memcpy(p+24,times,16);
+        }
+        if(cancelled(h))return busy;
+        for(u32 j=0;j<total;j++){
+            if(isfree(j)&&!bit(s.map.p,j))mark(rebuilt.p,j,false);
+            if(bit(s.retire.p,j))mark(rebuilt.p,j,true);
+        }
+        // Reserve the replacement blocks before any inode switches.
+        // Publish the retired blocks only after the switches are durable.
+        TRY(flush());scatter(s.map.p);TRY(counts());TRY(flush());
+        shrinks.reset();return ok;
     }
     // No pointer or free-space changes when the write is inside a file.
     // The exclusive mount has already verified all inode block ownership.

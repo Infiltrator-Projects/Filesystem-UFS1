@@ -2,7 +2,7 @@
 #include "host.hpp"
 static u32 get(const u8*p){u32 v;std::memcpy(&v,p,4);return v;}
 int main(int argc,char**argv){
-    REQUIRE(argc==4||argc==5);
+    REQUIRE(argc==4||argc==5||argc==6);
     Driver drv(argv[1],"ufs1");Disk disk(512);
     auto c=drv.c;auto h=disk.host(),ro=disk.host(true);
     FILE*f=std::fopen(argv[2],"rb");REQUIRE(f);
@@ -92,11 +92,71 @@ int main(int argc,char**argv){
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));
         REQUIRE(c->stat(v,"/frombsd",&entry)==IFS_FS_NOT_FOUND);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
-        if(!route&&argc==5){
+        if(!route&&argc>=5){
             FILE*out=std::fopen(argv[4],"wbx");REQUIRE(out);
             REQUIRE(std::fwrite(img,1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
         }
     }
+    // Fill 12 direct and three indirect data blocks and make a single
+    // active segment with a known pair of size records. A later SYNC
+    // must cancel an earlier truncate, even if it would discard data.
+    const u32 blocksize=get(sb+48);
+    REQUIRE(blocksize==16384&&frag==4096);
+    for(int trial=0;trial<4;trial++){
+        std::memcpy(img,image.data(),image.size());
+        auto cg=img+get(sb+12)*frag;
+        auto avail=cg+get(cg+96);
+        auto mark=[&](u32 f,bool free){
+            if(free)avail[f/8]|=1u<<(f%8);
+            else avail[f/8]&=~(1u<<(f%8));
+        };
+        REQUIRE(get(target+8)<=frag);
+        if(get(target+40))mark(get(target+40),true);
+        u32 next=(get(sb+20)+7)&~3u;
+        auto alloc=[&](u8 ch){
+            while(next+4<=get(cg+20)){
+                u32 at=next;next+=4;
+                if((avail[at/8]&(15u<<(at%8)))!=(15u<<(at%8)))continue;
+                for(u32 k=0;k<4;k++)mark(at+k,false);
+                std::memset(img+at*frag,ch,blocksize);return at;
+            }
+            std::abort();
+        };
+        put(target+8,15*blocksize);put(target+104,16*(blocksize/512));
+        for(u32 k=0;k<12;k++)put(target+40+4*k,alloc('a'+k));
+        const u32 indirect=alloc(0);put(target+88,indirect);
+        for(u32 k=0;k<3;k++)put(img+indirect*frag+4*k,alloc('m'+k));
+        // Give the controlled segment a distinct epoch.
+        sb[1208]^=8;
+        for(unsigned j=3;j<128;j++)if(get(inodes+j*128+40)*frag==u64(header-img))
+            std::memcpy(inodes+j*128+120,sb+1208,8);
+        std::memcpy(header+24,sb+1208,8);
+        std::memset(header,0,24);header[16]=3;header[18]=1;
+        std::memset(header+64,0,64);
+        const u32 limit=trial==0?0:trial==1?blocksize+17:13*blocksize+17;
+        put(header+64,6);put(header+68,i);put(header+72,limit);
+        put(header+96,trial==2?7:6);put(header+100,i);put(header+104,14*blocksize);
+        auto start=disk.io.writes;
+        OK(c->mount(&h,&v,&info));REQUIRE(disk.io.writes==start);
+        OK(drv.v->repair(v,0,&count));REQUIRE(count);
+        u32 expected=trial==2?15*blocksize:limit;
+        REQUIRE(get(target+8)==expected);
+        if(expected<=12*blocksize)REQUIRE(!get(target+88));
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+        std::vector<u8> actual(expected);
+        if(expected)OK(c->read(v,"/frombsd",0,actual.data(),expected));
+        for(u32 j=0;j<expected;j++)REQUIRE(actual[j]=='a'+j/blocksize);
+        OK(drv.v->check(v,0,&count));REQUIRE(!count);
+        if(trial==3&&argc==6){
+            FILE*out=std::fopen(argv[5],"wbx");REQUIRE(out);
+            REQUIRE(std::fwrite(img,1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
+        }
+        OK(c->truncate(v,"/frombsd",expected+64));
+        u8 buf[64];OK(c->read(v,"/frombsd",expected,buf,sizeof buf));
+        for(auto b:buf)REQUIRE(!b);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::puts("Native SUJ truncate, indirect tail, zero-fill and fsync cancellation PASS");
     std::puts("Native SUJ orphan chain, last unlink, cycle, duplicate ownership and retry PASS");
     std::puts("Native SUJ, epoch, sequence, malformed record, link replay and idempotent repair PASS");
 }

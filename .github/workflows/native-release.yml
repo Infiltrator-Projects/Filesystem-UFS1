@@ -91,6 +91,7 @@ jobs:
           set -euo pipefail
           gzip -d returned/*.img.gz
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/journal.cpp -ldl -o build/journal
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-many.cpp -ldl -o build/many
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-cycle.cpp -ldl -o build/snapshot-cycle
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot.cpp -ldl -o build/snapshot
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/newfs-edit.cpp -ldl -o build/newfs-edit
@@ -99,8 +100,9 @@ jobs:
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
             build/historical "$so"
             build/snapshot "$so" returned/snap.img
+            build/many "$so" "returned/many-$profile.img"
             build/snapshot-cycle "$so" returned/snap.img "returned/point-$profile.img" "returned/frozen-$profile.img" "returned/restored-$profile.img"
-            build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img" "returned/orphan-$profile.img"
+            build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img" "returned/orphan-$profile.img" "returned/truncated-$profile.img"
             build/freebsd-return "$so" returned/native.img /native/text
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
             build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"
