@@ -138,6 +138,14 @@ for image in returned/orphan-*.img;do
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test ! -e "$mnt/frombsd"
+    case "$image" in
+        *orphan-directory-*)
+            mkdir "$mnt/frombsd"
+            test -d "$mnt/frombsd/.."
+            rmdir "$mnt/frombsd"
+            echo "FreeBSD reused a recovered SUJ directory on $image"
+            ;;
+    esac
     printf reusable > "$mnt/frombsd"
     umount "$mnt"
     mounted=0

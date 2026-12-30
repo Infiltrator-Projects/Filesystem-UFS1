@@ -1,7 +1,13 @@
     // Soft updates journals describe dependencies. Directory entries and
     // inode pointers decide which side reached the disk. Reconcile only
     // differences covered by a record from this mount instance.
-    struct RefProof {u16 before,kind;u32 adds,drops;u64 shrink;};
+    struct RefProof {
+        u16 before,kind;
+        u32 adds,drops;
+        u64 shrink;
+        u32 parent,up;
+        u16 dots,names;
+    };
     struct Replay {
         Buffer refs,blocks;
         RefProof&entry(u32 i){return ((RefProof*)refs.p)[i];}
@@ -9,27 +15,45 @@
     Buffer corrections,orphans,shrinks;
     // UFS1 stores the next SUJ orphan in the di_freelink union.
     // Trust no link until the independent name walk, allocated inode
-    // map and zero link count all agree. Never reclaim a directory.
+    // map and link count all agree. For a detached directory, require
+    // either a zero-link chain member or the matched rmdir records for
+    // its name, dot and dotdot. Never walk or discard an orphan subtree.
     int find_orphans(const Replay&proof,const u8*table,const u32*refs){
         orphans.reset();
-        auto admit=[&](u32 id){
+        const auto events=(const RefProof*)proof.refs.p;
+        auto admit=[&](u32 id,bool chain){
             if(id<3||id>=slots()||id==journal||!allocated(id)||refs[id])return corrupt;
             auto p=table+128ull*id;
-            if((r16(p)&0170000)!=0100000||r16(p+2)||r32(p+100))return unsupported;
+            const auto&ev=events[id];u32 type=r16(p)&0170000;
+            if(r32(p+100)||(r16(p+2)&&(chain||type!=0040000)))return unsupported;
+            if(type==0040000){
+                const bool rmdir=ev.kind==0040000&&ev.before==2&&!ev.adds&&ev.drops==2&&
+                    ev.names==1&&ev.dots==1&&ev.parent>=2&&ev.parent==ev.up;
+                if(!chain&&!rmdir)return unsupported;
+                if(r64(p+8)){
+                    Node folder;TRY(node(id,"/",folder));
+                    u8 names[24];TRY(data(folder,0,names,sizeof names));
+                    const u32 up=r32(names+12);
+                    if(up<2||up>=slots()||!refs[up]||(r16(table+128ull*up)&0170000)!=0040000||
+                       (rmdir&&ev.parent!=up))return corrupt;
+                    TRY(entries(folder,[](u32,const char*){return unsupported;},table,up));
+                }else if(rmdir&&!refs[ev.parent])return unsupported;
+            }else if(type!=0100000&&type!=0120000&&type!=0010000&&type!=0140000&&
+                     type!=0020000&&type!=0060000)return unsupported;
             if(!orphans.p)TRY(orphans.alloc(h,ceildiv(slots(),8)));
             if(bit(orphans.p,id))return corrupt;
             mark(orphans.p,id,true);return ok;
         };
         for(u32 id=field(1216);id;){
-            TRY(admit(id));
+            TRY(admit(id,true));
             id=r32(table+128ull*id+4);
         }
         for(u32 id=3;id<slots();id++){
             if(!allocated(id)||refs[id]||(orphans.p&&bit(orphans.p,id)))continue;
-            const auto&ev=((const RefProof*)proof.refs.p)[id];
-            if(ev.before!=1||ev.adds||ev.drops!=1||ev.kind!=0100000||r32(table+128ull*id+4))
+            const auto&ev=events[id];
+            if(ev.kind!=0040000&&(r32(table+128ull*id+4)||ev.before!=1||ev.adds||ev.drops!=1))
                 return unsupported;
-            TRY(admit(id));
+            TRY(admit(id,false));
         }
         return ok;
     }
@@ -47,9 +71,13 @@
                 }
                 sectors+=u64(n)*(F/512);return ok;
             };
-            TRY(allocated_tree(p,bytes,[&](u8*ptr,u64 block){
-                return release(r32(ptr),fragments(bytes,block));
-            },[&](u8*ptr,u8*){return release(r32(ptr),R);}));
+            // The union holds device numbers and inline symlinks too.
+            // Their bytes must never be treated as fragment addresses.
+            u32 type=r16(p)&0170000;
+            if(type==0100000||type==0040000||(type==0120000&&bytes>=60))
+                TRY(allocated_tree(p,bytes,[&](u8*ptr,u64 block){
+                    return release(r32(ptr),fragments(bytes,block));
+                },[&](u8*ptr,u8*){return release(r32(ptr),R);}));
             const u32 gen=r32(p+108);memset(p,0,128);w32(p+108,gen);++count;
         }
         if((field(1112)&&field(1112)!=count)||
@@ -76,6 +104,17 @@
                (allocated(i)&&r16(inode)&&(r16(inode)&0170000)!=type))return corrupt;
             if(!ev.kind){ev.before=r16(p+12);ev.kind=type;}
             if(ev.kind!=type)return unsupported;
+            if(op==2&&type==0040000){
+                // FreeBSD records the name with nlink 2, the self
+                // reference with nlink 1 and the parent's loss of "..".
+                if(d!=i&&off>=24&&off<r64(parent+8)&&r16(p+12)==2){
+                    ev.parent=d;ev.names=ev.names?2:1;
+                }else if(d==i&&!off&&r16(p+12)==1)ev.dots=ev.dots?2:1;
+                else if(d!=i&&off==12&&r16(p+12)>=3){
+                    auto&child=proof.entry(d);
+                    child.up=child.up?UINT32_MAX:i;
+                }
+            }
             if(op==1)++ev.adds;else ++ev.drops;
             return ok;
         }

@@ -2,7 +2,7 @@
 #include "host.hpp"
 static u32 get(const u8*p){u32 v;std::memcpy(&v,p,4);return v;}
 int main(int argc,char**argv){
-    REQUIRE(argc==4||argc==5||argc==6);
+    REQUIRE(argc>=4&&argc<=7);
     Driver drv(argv[1],"ufs1");Disk disk(512);
     auto c=drv.c;auto h=disk.host(),ro=disk.host(true);
     FILE*f=std::fopen(argv[2],"rb");REQUIRE(f);
@@ -97,6 +97,84 @@ int main(int argc,char**argv){
             REQUIRE(std::fwrite(img,1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
         }
     }
+    // Model rmdir after the parent loses the name, with either an
+    // open unlinked directory or all three FreeBSD REMREF records.
+    // Include device numbers and inline links that resemble live blocks.
+    for(u32 kind:{0040000u,0120000u,0010000u,0140000u,0020000u,0060000u})
+    for(u32 chain=0;chain<2;chain++){
+        std::memcpy(img,image.data(),image.size());
+        auto cg=img+get(sb+12)*frag;
+        auto avail=cg+get(cg+96);auto used=cg+get(cg+92);
+        auto root=inodes+2*128;
+        const u32 off=get(header+48),live=get(root+40);
+        auto name=img+live*frag+off;
+        REQUIRE(get(name)==i&&off>=24);
+        put(name,0);
+        if(get(target+40)){
+            const u32 old=get(target+40);REQUIRE(get(target+8)<=frag);
+            avail[old/8]|=1u<<(old%8);
+        }
+        put(target,kind|0755);put(target+4,0);
+        put(target+8,0);std::memset(target+40,0,60);put(target+104,0);
+        sb[1208]^=4;
+        for(unsigned j=3;j<128;j++)if(get(inodes+j*128+40)*frag==u64(header-img))
+            std::memcpy(inodes+j*128+120,sb+1208,8);
+        std::memcpy(header+24,sb+1208,8);
+        std::memset(header,0,24);header[16]=1;header[18]=1;
+        auto rem=[&](u32 pos,u32 child,u32 parent,u32 old,u32 type,u32 loc){
+            auto rec=header+pos;
+            std::memset(rec,0,32);put(rec,2);put(rec+4,child);put(rec+8,parent);
+            put(rec+12,old|((type|0755)<<16));put(rec+16,loc);
+        };
+        rem(32,i,2,kind==0040000?2:1,kind,off);
+        if(chain)put(sb+1216,i);
+        put(sb+1112,1);
+        auto writes=disk.io.writes;
+        u32 block=0;
+        if(kind==0040000){
+            block=get(sb+20)+1;
+            while(block<get(cg+20)&&!(avail[block/8]&(1u<<(block%8))))++block;
+            REQUIRE(block<get(cg+20));
+            avail[block/8]&=~(1u<<(block%8));
+            put(target+40,block);put(target+104,frag/512);put(target+8,512);
+            put(sb+1104,frag/512);
+            auto folder=img+block*frag;
+            std::memset(folder,0,512);std::memcpy(folder,img+live*frag,24);
+            put(folder,i);folder[16]=244;folder[17]=1;
+            if(!chain){
+                target[2]=2;put(target+4,1); // on-disk directory depth
+                root[2]++;header[16]=3;
+                rem(64,i,i,1,0040000,0);
+                rem(96,2,i,root[2],0040000,12);
+                header[16]=2;
+                REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==writes);
+                header[16]=3;
+            }
+            put(folder+12,i);
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==writes);
+            put(folder+12,2);
+            folder[16]=12;folder[17]=0;
+            std::memcpy(folder+24,img+live*frag+24,16);
+            folder[28]=232;folder[29]=1;
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==writes);
+            folder[16]=244;folder[17]=1;std::memset(folder+24,0,16);
+        }else if(kind==0120000||kind==0020000||kind==0060000){
+            put(target+40,live);
+            if(kind==0120000)put(target+8,4);
+        }
+        OK(c->mount(&h,&v,&info));REQUIRE(disk.io.writes==writes);
+        OK(drv.v->repair(v,0,&count));REQUIRE(count&&!get(target));
+        REQUIRE(!(used[i/8]&(1u<<(i%8)))&&!(avail[live/8]&(1u<<(live%8))));
+        if(block)REQUIRE(avail[block/8]&(1u<<(block%8)));
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        REQUIRE(c->stat(v,"/frombsd",&entry)==IFS_FS_NOT_FOUND);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        if(block&&!chain&&argc>=7){
+            FILE*out=std::fopen(argv[6],"wbx");REQUIRE(out);
+            REQUIRE(std::fwrite(img,1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
+        }
+    }
+    std::puts("SUJ empty directory, three rmdir references, device, FIFO, socket and symlink recovery PASS");
     // Fill 12 direct and three indirect data blocks and make a single
     // active segment with a known pair of size records. A later SYNC
     // must cancel an earlier truncate, even if it would discard data.
@@ -147,7 +225,7 @@ int main(int argc,char**argv){
         if(expected)OK(c->read(v,"/frombsd",0,actual.data(),expected));
         for(u32 j=0;j<expected;j++)REQUIRE(actual[j]=='a'+j/blocksize);
         OK(drv.v->check(v,0,&count));REQUIRE(!count);
-        if(trial==3&&argc==6){
+        if(trial==3&&argc>=6){
             FILE*out=std::fopen(argv[5],"wbx");REQUIRE(out);
             REQUIRE(std::fwrite(img,1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
         }

@@ -475,7 +475,7 @@
         if(rebuild){
             if(replay){
                 TRY(reclaim_orphans(inodes.p,claims.p,proof));
-                if(orphans.p)correcting=true;
+                if(orphans.p){TRY(count_directories(inodes.p));correcting=true;}
                 for(u32 j=0;j<total;j++)if(isfree(j)!=bit(claims.p,j)){
                     if(isfree(j)||!bit(proof.blocks.p,j))return corrupt;
                 }
