@@ -88,6 +88,20 @@ int main(int argc,char**argv){
         IfsFsMetadataV2 meta{};meta.structure_bytes=sizeof meta;
         meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes=2;
         OK(m->set(v,"/protected",&meta));
+        before=disk.io.writes;
+        REQUIRE(c->rename(v,"/source","/protected")==IFS_FS_ACCESS);
+        REQUIRE(c->rename(v,"/source","/target")==IFS_FS_ACCESS);
+        REQUIRE(c->write(v,"/append",0,"x",1)==IFS_FS_ACCESS);
+        REQUIRE(c->truncate(v,"/append",0)==IFS_FS_ACCESS);
+        REQUIRE(c->remove(v,"/append")==IFS_FS_ACCESS&&disk.io.writes==before);
+        OK(c->write(v,"/append",6,"-tail",5));
+        meta.attributes=0;OK(m->set(v,"/target",&meta));
+        OK(c->rename(v,"/source","/target"));
+        meta.attributes=0x9f81;OK(m->set(v,"/target",&meta));
+        OK(c->create(v,"/clock",IFS_FS_ENTRY_FILE));
+        meta.mask=IFS_FS_METADATA_MODIFIED;meta.modified_ns=4294967295999999999LL;
+        OK(m->set(v,"/clock",&meta));
+        std::puts("FreeBSD flags, protected replacement, append and 2106 mtime staged");
     }
     auto path=create?"/initial":"/edited";
     OK(c->create(v,path,IFS_FS_ENTRY_FILE));OK(c->write(v,path,0,"checked",7));

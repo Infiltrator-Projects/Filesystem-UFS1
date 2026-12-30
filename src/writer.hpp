@@ -7,6 +7,10 @@
     // Native FreeBSD fs_flags, distinct from the byte order variant.
     static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400,acl_flag=0x10,nfs4_flag=0x100;
     static constexpr u32 immutable=0x20002,append_only=0x40004,no_unlink=0x100010;
+    // FreeBSD sys/stat.h and ufs_setattr. UF_COMPRESSED and UF_TRACKED
+    // have names in stat.h but are not accepted for UFS inodes. Keep
+    // privileged system flags and snapshot state outside the user mask.
+    static constexpr u32 user_flags=0x9f9fu,known_flags=0x370000u|user_flags;
     static constexpr u32 journal_flags=0x120001;
     static constexpr u32 journal_bytes=4*MiB;
     static bool format_flags(u32 f){
@@ -75,7 +79,8 @@
         u32 salt=0;
         if(h.random_bytes)TRY(ifs_fs_host_random_bytes_v2(&h,&salt,4));
         const u32 summary=align(16*groups,F);
-        const u32 stamp=now(h)/1000000000,root=dblk+summary/F,fan=B/4;
+        const auto ns=now(h);if(!clock_fits(ns))return invalid;
+        const u32 stamp=ns/1000000000,root=dblk+summary/F,fan=B/4;
         const u32 usable=total-root-(groups-1)*(dblk-sblk);
         const u32 sectors=u64(fpg)*F/512;
         TRY(sb.alloc(h,super));TRY(cgs.alloc(h,u64(cgbytes)*groups));
@@ -263,7 +268,7 @@
             // Preserve the original superblock format, including the
             // unused clean byte, rotational tables and mount name.
             if(clean&&primary){
-                if(h.realtime_ns)w32(sb.p+32,now(h)/1000000000);
+                const auto ns=now(h);if(h.realtime_ns&&clock_fits(ns))w32(sb.p+32,ns/1000000000);
                 TRY(write(super,sb.p,super));
             }
             return flush();
@@ -534,7 +539,7 @@
             const u32 flags=r32(p+100);
             if(classic){
                 if(flags||r64(p+8)>INT32_MAX||type==0010000||r16(p+2)>32767)return unsupported;
-            }else if((type!=0040000&&!orphan&&r32(p+4))||(flags&~0x37001fu))return unsupported;
+            }else if((type!=0040000&&!orphan&&r32(p+4))||(flags&~known_flags))return unsupported;
             const bool snapshot=flags&snapshot_flag;
             if(snapshot!=has_snapshot(i))return corrupt;
             if(snapshot&&(type!=0100000||r64(p+8)%B||r64(p+8)<(ceildiv(total,R)+1)*B))return corrupt;
@@ -830,12 +835,22 @@
         TRY(publish(true,false));TRY(publish(true,true));
         shared_snapshot=failed=false;return ok;
     }
+    // Berkeley keeps a reserved word after each signed second. FreeBSD
+    // uses that word for nanoseconds and the seconds field is unsigned.
+    bool clock_fits(u64 ns)const{return ns/1000000000<=(classic?u64(INT32_MAX):u64(UINT32_MAX));}
+    void inode_clock(u8*p,u32 first,u64 ns)const{
+        if(!h.realtime_ns||!clock_fits(ns))return;
+        for(u32 offset=first;offset<=32;offset+=8){
+            w32(p+offset,ns/1000000000);
+            if(!classic)w32(p+offset+4,ns%1000000000);
+        }
+    }
     // Repack a BSD directory in 512-byte records. Its first sector may
     // fill long before the cylinder group runs out of inodes or data.
     int names(Stage&s,u32 folder,const char*omit,u32 add,const char*new_name,
               u32 changed_parent=0,bool fresh=false,const char*replace=nullptr){
         u8*root=s.table.p+128ull*folder;
-        if(!fresh&&((r32(root+100)&immutable)||(omit&&(r32(root+100)&append_only))))return denied;
+        if(!fresh&&((r32(root+100)&immutable)||((omit||replace)&&(r32(root+100)&append_only))))return denied;
         u32 parent=changed_parent;
         Node n;
         if(!fresh){
@@ -870,7 +885,7 @@
         w16(packed.p+last+4,bytes-last);w16(root+2,links);
         if(folder==2&&r32(root+40)==first_data()&&n.size==512&&bytes==512){
             TRY(s.small_root.alloc(h,512,false));memcpy(s.small_root.p,packed.p,512);
-            w32(root+24,now(h)/1000000000);w32(root+32,r32(root+24));return ok;
+            inode_clock(root,24,now(h));return ok;
         }
         return resize(s,root,bytes,{Edit::write,nullptr,nullptr,0,packed.p,bytes});
     }
@@ -922,7 +937,7 @@
             TRY(update(update,p+84+4*level,pos,span,level));
         if(units>UINT32_MAX/(F/512))return full;
         w64(p+8,bytes);w32(p+104,units*(F/512));
-        w32(p+24,now(h)/1000000000);w32(p+32,r32(p+24));return ok;
+        inode_clock(p,24,now(h));return ok;
     }
     // Resolve every old pointer and prove unique ownership in audit()
     // first. Rebuild changed indirect paths in genuinely free storage.
@@ -951,7 +966,7 @@
     }
     // No pointer or free-space changes when the write is inside a file.
     // The exclusive mount has already verified all inode block ownership.
-    int overwrite(const Node&node,const Change&ch,u8*p){
+    int overwrite(const Node&node,const Change&ch,u8*p,u64 stamp){
         if(node.type!=file||!r16(p+2))return unsupported;
         if(cancelled(h))return busy;
         failed=true;TRY(publish(false,true));
@@ -964,8 +979,7 @@
             done+=n;at+=n;
         }
         if(h.realtime_ns){
-            const u64 stamp=now(h);
-            for(unsigned k=24;k<=32;k+=8){w32(p+k,stamp/1000000000);if(!classic)w32(p+k+4,stamp%1000000000);}
+            inode_clock(p,24,stamp);
             TRY(write(ipos(node.id),p,128));
         }
         TRY(flush());TRY(publish(true,true));failed=false;return ok;
@@ -998,11 +1012,11 @@
         if(classic){memset(p,0,108);return;}
         const auto gen=r32(p+108);memset(p,0,128);w32(p+108,gen);
     }
-    int retire_name(Stage&s,const Node&n,u32 stamp){
+    int retire_name(Stage&s,const Node&n,u64 stamp){
         u8*p=s.table.p+n.id*128ull;
         if(n.type==dir)TRY(entries(n,[](u32,const char*){return denied;}));
         if(n.type!=dir&&r16(p+2)>1){
-            w16(p+2,r16(p+2)-1);w32(p+32,stamp);
+            w16(p+2,r16(p+2)-1);inode_clock(p,32,stamp);
         }else{
             if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&(classic||n.size>=60)))
                 TRY(resize(s,p,0,{Edit::unlink,nullptr}));
@@ -1012,6 +1026,7 @@
     }
     int change(const Change&ch,bool internal=false){
         if(!classic&&!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
+        const u64 stamp=now(h);if(!clock_fits(stamp))return invalid;
         const bool symbolic=ch.op==Edit::symlink;
         const bool create=ch.op==Edit::create||symbolic;
         const bool folder=ch.op==Edit::create&&ch.offset==dir;
@@ -1055,19 +1070,18 @@
                         u32 f;TRY(pointer(p,j,f));
                         if(!f){backed=false;break;}
                     }
-                    if(backed&&!shared_snapshot)return overwrite(n,ch,p);
+                    if(backed&&!shared_snapshot)return overwrite(n,ch,p,stamp);
                 }
             }
         }
         Stage s;TRY(prepare(s));
         u8*imap=s.inodes.p;
-        const u32 stamp=now(h)/1000000000;
         if(create){
             u32 i=3;while(i<slots()&&bit(imap,i))++i;
             if(i==slots())return full;
             u8*p=s.table.p+i*128ull;const u32 gen=r32(p+108)+1;
             clear_inode(p);w16(p,mode);w16(p+2,1);
-            w32(p+16,stamp);w32(p+24,stamp);w32(p+32,stamp);if(!classic)w32(p+108,gen?gen:1);
+            inode_clock(p,16,stamp);if(!classic)w32(p+108,gen?gen:1);
             mark(imap,i,true);
             if(folder){
                 if(!classic)w32(p+4,r32(s.table.p+parent*128ull+4)+1);
@@ -1093,7 +1107,7 @@
                 if(replace){
                     if(link)return exists;
                     if(other.id==n.id)return ok;
-                    if(!classic)return exists;
+                    if(other.id==journal||other.attrs&(immutable|append_only|no_unlink|snapshot_flag))return denied;
                     if(other.id==2||quota_inode(other.id)||(other.type==dir)!=(n.type==dir))return denied;
                 }else if(rc!=missing)return rc;
                 if(n.type==dir){
@@ -1112,7 +1126,7 @@
                     TRY(names(s,parent,leaf,0,nullptr));
                 }
                 TRY(names(s,dest,!link&&parent==dest?leaf:nullptr,n.id,target,0,false,replace?target:nullptr));
-                w32(p+32,stamp);
+                inode_clock(p,32,stamp);
             }else if(ch.op==Edit::unlink){
                 TRY(retire_name(s,n,stamp));
                 TRY(names(s,parent,leaf,0,nullptr));
@@ -1187,7 +1201,8 @@
            ((m.mask&IFS_FS_METADATA_GROUP)&&m.group>65535)))return invalid;
         if(m.mask&IFS_FS_METADATA_ATTRIBUTES){
             const u32 delta=n.attrs^m.attributes;
-            if((delta&~0x1fu)||((delta&8)&&n.type!=dir))return unsupported;
+            if(delta&~user_flags)return unsupported;
+            if(n.attrs&0x100000u)return denied;
             if((n.attrs&6)&&(delta&~6u))return denied;
         }
         u8 p[128];TRY(inode(n.id,p));
@@ -1207,6 +1222,10 @@
             }
             if(ns<0||ns/1000000000>UINT32_MAX)return invalid;
             w32(p+16+8*i,ns/1000000000);w32(p+20+8*i,ns%1000000000);
+        }
+        if(!(m.mask&IFS_FS_METADATA_CHANGED)){
+            const u64 ns=now(h);if(!clock_fits(ns))return invalid;
+            inode_clock(p,32,ns);
         }
         if(!classic&&(m.mask&IFS_FS_METADATA_MODE)&&(field(1312)&nfs4_flag)){
             // FreeBSD's default PSARC chmod replaces an extended ACL

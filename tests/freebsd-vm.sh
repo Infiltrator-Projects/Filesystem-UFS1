@@ -96,6 +96,12 @@ for flags in 2 10; do
         printf FreeBSD > "$mnt/frombsd"
         printf keep > "$mnt/locked"
         chflags uchg "$mnt/locked"
+        printf prefix > "$mnt/append"
+        chflags uappnd "$mnt/append"
+        printf old > "$mnt/target"
+        ln "$mnt/target" "$mnt/survivor"
+        printf new > "$mnt/source"
+        chflags 020 "$mnt/target"
         mkfifo "$mnt/pipe"
         # Retain a point-in-time copy of a mounted, synchronised SUJ
         # scratch image for separate offline recovery qualification.

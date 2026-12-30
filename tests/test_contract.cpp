@@ -537,6 +537,7 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
 }
 #include "resize.hpp"
 #include "quotas.hpp"
+#include "flags-time.hpp"
 #include "berkeley-limits.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==3);
@@ -551,6 +552,7 @@ int main(int argc,char**argv){
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_STREAMS,2,2));
     REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
     test_resize(driver);
+    for(u32 variant:{1u,2u,3u,4u})inode_limits(driver,variant);
     for(u32 variant:{1u,2u,3u,4u}){test_quotas(driver,variant,false);if(variant<3)test_quotas(driver,variant,true);}
     for(u32 variant=3;variant<=14;variant++)berkeley_limits(driver,variant);
     for(u32 variant:{3u,4u})berkeley_links(driver,variant);

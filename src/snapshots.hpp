@@ -308,7 +308,7 @@
     }
     bool saved_inode(const u8*p)const{
         return (r16(p)&0170000)==0100000&&r16(p+2)==1&&
-            (r32(p+100)&snapshot_flag)&&!(r32(p+100)&~0x37001fu)&&
+            (r32(p+100)&snapshot_flag)&&!(r32(p+100)&~known_flags)&&
             !r32(p+4)&&r64(p+8)%B==0&&r64(p+8)>=(ceildiv(total,R)+1)*B;
     }
     int open_restore_source(){

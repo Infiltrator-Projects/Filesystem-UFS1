@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.75
+## C++20 Common V2 provider 1.0.76
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -55,7 +55,9 @@ The provider edits clean, unmounted soft-update filesystems offline. It verifies
 
 For unjournalled soft updates, a dirty volume with a valid mount time can enter explicit repair after a full namespace and ownership audit. Link counts may only be reduced. Zero-link pending files and unowned fragments must exactly match the pending inode and sector counters. A link deficit, an unexplained allocation or changed cylinder group prevents repair. The kernel interaction tests use FreeBSD little-endian UFS1. The big-endian tests use a standalone reader.
 
-The metadata setter accepts the FreeBSD user flags for no dump, immutable, append-only, opaque directories and no unlink. Clear a user lock with a separate attributes-only request. The driver preserves system flags and protects the journal.
+The metadata setter accepts the FreeBSD UFS user flags for no dump, immutable, append-only, opaque directories, no unlink, system, sparse, offline, reparse, archive, read-only and hidden. The last eight are stored bits. A flag by itself does not implement Windows services. The accepted mask follows [ufs_setattr](https://github.com/freebsd/freebsd-src/blob/releng/14.3/sys/ufs/ufs/ufs_vnops.c) and [stat.h](https://github.com/freebsd/freebsd-src/blob/releng/14.3/sys/sys/stat.h). Clear a user lock with a separate attributes-only request. The driver preserves privileged flags and protects the journal. A rename can replace an unprotected regular file or empty directory in the same staged write, subject to matching directory type, link counts and parent protections.
+
+The Berkeley writer preserves the reserved words after each signed second. FreeBSD UFS1 stores an unsigned second and a separate nanosecond word as defined by [ufs1_dinode](https://github.com/freebsd/freebsd-src/blob/releng/14.3/sys/ufs/ufs/dinode.h). An explicitly supplied change time takes precedence over the host clock.
 
 CORE can create FIFOs, socket entries and character or block device inodes. These are directory entries only. They never open a device or provide live socket or pipe I/O. Device inodes start with mode 0000. The METADATA property `system.device` uses `IfsFsDeviceNumberV2` with flags 0 and the FreeBSD UFS1 representation. The major number occupies bits 8 through 15, the minor number occupies the other bits of a nonnegative 32-bit device number. The setter rejects numbers that would lose bits. The Common V2 metadata group reads and writes FreeBSD v3 user and system extended attributes. Use user.name or system.name and zero flags. Values use the native per-inode generation and a fixed slot size chosen at first creation. The online kernel needs UFS_EXTATTR support to expose them. The driver protects the backing directory against ordinary namespace edits.
 
@@ -161,7 +163,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.75-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.76-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

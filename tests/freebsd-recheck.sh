@@ -73,7 +73,19 @@ for image in returned/edited-*.img returned/replayed-*.img; do
     test -c "$mnt/special"
     test "$(stat -f '%r' "$mnt/special")" = 10759
     test "$(stat -f '%f' "$mnt/protected")" = 2
+    test "$(cat "$mnt/append")" = prefix-tail
+    test "$(stat -f '%f' "$mnt/append")" = 4
+    printf '%s' '-bsd' >> "$mnt/append"
+    test "$(cat "$mnt/append")" = prefix-tail-bsd
+    test "$(cat "$mnt/survivor")" = old
+    test "$(stat -f '%l' "$mnt/survivor")" = 1
+    test ! -e "$mnt/source"
+    test "$(cat "$mnt/target")" = new
+    test "$(stat -f '%f' "$mnt/target")" = 40833
+    test "$(stat -f '%m' "$mnt/clock")" = 4294967295
+    chflags 0 "$mnt/target"
     chflags nouchg "$mnt/protected"
+    echo "FreeBSD flags, append, replacement and unsigned UFS1 mtime PASS"
     printf unlocked > "$mnt/protected"
     case "$image" in *-10.img) test -f "$mnt/.sujournal";; esac
     printf FreeBSD > "$mnt/again"
