@@ -562,6 +562,18 @@ int main(int argc,char**argv){
         Disk disk(512,15884u*512);auto h=disk.host();
         OK(driver.v->format(&h,variant,"",0));char file[48];
         salvage_combined(driver,disk,h,variant<=4,file);
+        if(variant<=4){
+            // Two prior directories on the same small geometry force
+            // dirpref to wrap into group zero for the child.
+            REQUIRE(std::strstr(file,"/down"));
+            OK(driver.v->format(&h,variant,"",0));
+            Info info{};info.structure_bytes=sizeof info;void*vol=nullptr;
+            OK(driver.c->mount(&h,&vol,&info));
+            for(auto name:{"/seed0","/seed1"})OK(driver.c->create(vol,name,IFS_FS_ENTRY_DIRECTORY));
+            OK(driver.c->unmount(vol));
+            salvage_combined(driver,disk,h,true,file);
+            REQUIRE(!std::strstr(file,"/down"));
+        }
     }
     salvage_destination(driver);
     for(u32 variant:{1u,2u,3u,4u})inode_limits(driver,variant);

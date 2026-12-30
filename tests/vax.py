@@ -155,10 +155,11 @@ def boot(first, data):
                 run("cat " + name, ["from-vax", "round-trip"])
             recovered, tree, cycle, *forest = Path(data + ".names").read_text().splitlines()
             assert len(set(forest)) == len(forest) == 4
-            assert all(re.fullmatch(r"lost\+found/#[0-9]+", name) for name in (recovered, tree, cycle, *forest))
+            assert all(re.fullmatch(r"lost\+found/#[0-9]+", name) for name in (recovered, tree, *forest))
+            assert re.fullmatch(r"lost\+found/#[0-9]+(?:/down)?", cycle)
             run("cat " + recovered, ["reconnected"])
             run("cat " + tree + "/sub/leaf", ["recovered-tree"])
-            run("cat " + cycle + "/down/text", ["cycle-data"])
+            run("cat " + cycle + "/text", ["cycle-data"])
             run("dd if=second bs=10 count=1 2>/dev/null", ["duplicate"])
             run("echo guest-copy >second")
             run("dd if=first bs=10 count=1 2>/dev/null", ["duplicate"])

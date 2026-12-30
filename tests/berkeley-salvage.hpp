@@ -30,7 +30,10 @@ static void salvage_combined(Driver&d,Disk&disk,Host&rw,bool faults,char(&tree)[
     OK(c->unmount(v));
     char tmp[48];
     u32 top=orphan_name(disk,"loop",tree),sub=orphan_name(disk,"down",tmp,top,false);
-    REQUIRE(top<sub);
+    // The lowest inode becomes the cycle root. Directory placement can
+    // select an earlier cylinder group for the child.
+    REQUIRE(top!=sub);
+    if(top>sub)std::strcpy(tree,tmp);
     u32 a=orphan_name(disk,"first",tmp,2,false),b=orphan_name(disk,"second",tmp,2,false);
     std::memcpy(inode(b)+40,inode(a)+40,60);
     std::memcpy(page(top)+12,&sub,4);
@@ -67,10 +70,16 @@ static void salvage_combined(Driver&d,Disk&disk,Host&rw,bool faults,char(&tree)[
     const auto steps=errors;
     OK(d.v->repair(v,0,&errors));REQUIRE(!errors&&disk.io.writes==initial+steps);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
-    char path[100];std::snprintf(path,sizeof path,"%s/down/text",tree);
+    char path[100],child[100],removed[100];
+    std::snprintf(path,sizeof path,"%s%s",tree,top<sub?"/down/text":"/text");
+    std::snprintf(child,sizeof child,"%s%s",tree,top<sub?"/down":"/arc");
+    std::snprintf(removed,sizeof removed,"%s%s",tree,top<sub?"/down/arc":"/arc/down");
     auto verify=[&](){
         char buf[16]{};
         OK(c->mount(&ro,&v,&info));
+        OK(c->stat(v,child,&e));
+        REQUIRE(orphan_name(disk,top<sub?"down":"arc",tmp,top<sub?top:sub,false)==(top<sub?sub:top));
+        REQUIRE(c->stat(v,removed,&e)==IFS_FS_NOT_FOUND);
         OK(c->read(v,path,0,buf,11));REQUIRE(!std::memcmp(buf,"cycle-data\n",11));
         for(auto name:{"/first","/second"}){
             OK(c->read(v,name,0,buf,10));REQUIRE(!std::memcmp(buf,"duplicate\n",10));
@@ -99,6 +108,7 @@ static void salvage_combined(Driver&d,Disk&disk,Host&rw,bool faults,char(&tree)[
         char bytes[6];OK(c->read(v,"/first",far,bytes,6));REQUIRE(!std::memcmp(bytes,"double",6));
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
+    if(top<sub){REQUIRE(std::strlen(tree)+5<sizeof tree);std::strcat(tree,"/down");}
     std::printf("FFS cycle, dots, direct through double-indirect duplicates, maps, counts, %llu cold restarts PASS\n",
         (unsigned long long)(faults?steps*2:0));
 }
