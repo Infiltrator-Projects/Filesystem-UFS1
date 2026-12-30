@@ -347,6 +347,7 @@ struct Volume : Session {
         char name[256];
     };
     mutable Lookup recent{};
+#include "credentials.hpp"
 #include "namei.hpp"
     int find(const char*path,Node&n,u32*parent=nullptr,bool follow_last=false)const{
         if(parent)*parent=2;

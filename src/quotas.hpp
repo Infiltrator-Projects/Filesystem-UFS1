@@ -1,10 +1,17 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
     // Quotas are a mount policy. A regular file with a conventional name
     // is never interpreted as a database without an explicit host option.
-    static u32 mount_options(const Host&host){
+    static u32 mount_options(const Host&host,Credentials*out=nullptr){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return 0;
         if(!ifs_fs_format_id_equal(host.options_format_id,id))return UINT32_MAX;
         if(host.options_bytes==7&&same(host.options_data,"salvage",7))return 8;
+        const auto p=(const char*)host.options_data;
+        const u32 start=host.options_bytes>=10&&same(p,"userquota,",10)?10:0;
+        Credentials parsed{};
+        if(parsed.parse(p+start,host.options_bytes-start)){
+            if(out)*out=parsed;
+            return start?17:16;
+        }
         const char*options[]={"","userquota","groupquota","userquota,groupquota",
             "rename_replace","userquota,rename_replace","groupquota,rename_replace",
             "userquota,groupquota,rename_replace"};
@@ -20,9 +27,11 @@
     bool quota_inode(u64 ino)const{return ino&&(ino==quotas[0].ino||ino==quotas[1].ino);}
     bool replace_allowed=false;
     int configure_quotas(){
-        const auto policy=mount_options(h);if(policy==UINT32_MAX)return unsupported;
+        Credentials parsed{};
+        const auto policy=mount_options(h,&parsed);if(policy==UINT32_MAX)return unsupported;
+        if(parsed.release&&(!classic||!original_geometry()||dirty))return unsupported;
         replace_allowed=classic||(policy&4);
-        const u32 options=policy&3;if(!options)return ok;
+        const u32 options=policy&3;if(!options){identity=parsed;return ok;}
         if(dirty||(classic?(options!=1):field(1116)!=0))return unsupported;
         for(u32 kind=0;kind<2;kind++){
             if(!(options&(1u<<kind)))continue;
@@ -43,7 +52,7 @@
             }
             if(q.bytes<=q.header||(q.bytes-q.header)%q.width)return corrupt;
         }
-        return ok;
+        identity=parsed;return ok;
     }
     struct Usage {u64 blocks,inodes;};
     // Count a hard-linked inode once. di_blocks includes indirect blocks

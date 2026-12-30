@@ -19,6 +19,7 @@
             while(*rest=='/')++rest;
             if(!*rest)return ok;
             if(n.type!=dir)return invalid;
+            TRY(permission(n,1));
             char name[256];u32 count=0;
             while(*rest&&*rest!='/'){
                 if(count==255)return invalid;

@@ -28,6 +28,7 @@ static int open_token(void*handle,const char*path,u32 flags,void**out,bool direc
         if(exclusive)return exists;
         if(n.type==IFS_FS_ENTRY_LINK)return unsupported;
         if(n.type!=(directory?dir:file))return invalid;
+        TRY(v.permission(n,((flags&IFS_FS_OPEN_READ)?4u:0u)|(writing?2u:0u)));
         if(writing&&(n.id==v.journal||v.quota_inode(n.id)||n.attrs&(v.immutable|v.snapshot_flag)))return denied;
     }
     void*raw=v.h.allocate(v.h.context,sizeof(Open));if(!raw)return nomem;
@@ -64,6 +65,7 @@ static int dir_next(void*handle,void*token,Entry*out){
     ACTIVE;auto f=*handle_slot(v,token);
     if(!f||!f->directory)return invalid;
     Node parent,n;TRY(current_inode(v,*f,parent));
+    if(f->unlinked)return end;
     TRY(v.list(parent,f->index,n));TRY(describe(n,out));
     ++f->index;return ok;
 }

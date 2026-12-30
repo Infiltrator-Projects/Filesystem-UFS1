@@ -532,7 +532,13 @@
                 order[detached++]=i;refs[i]=1;
             }
             const bool held_here=held_unlinked&&!refs[i]&&held_without_name(i);
-            if(held_here&&(r16(p+2)||(r16(p)&0170000)!=0100000))return corrupt;
+            if(held_here){
+                const auto kind=r16(p)&0170000;
+                if(r16(p+2)||(kind!=0100000&&kind!=0040000))return corrupt;
+                if(kind==0040000&&(r64(p+8)||r32(p+104)))return corrupt;
+                for(auto f=opened;f;f=f->next)if(f->ino==i&&
+                    (!f->unlinked||f->directory!=(kind==0040000)))return corrupt;
+            }
             if(allocated(i)!=bool(refs[i]||orphan||held_here))return corrupt;
             if(!allocated(i)){if(r16(p))return unsupported;continue;}
             if(observed&&r16(p+2)!=refs[i]){
@@ -860,6 +866,17 @@
     int commit(Stage&s,bool relocation){
         if(cancelled(h))return busy;
         if(accounting_enabled()&&!relocation&&!s.quota_edit)TRY(charge_quotas(s));
+        if(restricted()){
+            // Count the final map. A copy of an unchanged block in free
+            // staging space must not consume the superuser reserve.
+            const u64 reserve=u64(field(40))*field(60)/100;
+            u64 remaining=0;
+            for(u32 j=0;j<s.map.size;j++){
+                const u8 bits=s.map.p[j]|s.retire.p[j];
+                for(u32 mask=1;mask<256;mask<<=1)if(bits&mask)++remaining;
+            }
+            if(remaining<reserve&&remaining<info.free_bytes/F)return full;
+        }
         if(shared_snapshot&&field(1116)){
             if(relocation)return unsupported;
             TRY(freeze_snapshot(s));if(cancelled(h))return busy;
@@ -1041,8 +1058,9 @@
             TRY(write(u64(f)*F+skip,(const u8*)ch.data+done,n));
             done+=n;at+=n;
         }
-        if(h.realtime_ns){
-            inode_clock(p,24,stamp);
+        if(h.realtime_ns||(identity.real&&(node.mode&06000))){
+            clear_privilege(p);
+            if(h.realtime_ns)inode_clock(p,24,stamp);
             TRY(write(ipos(node.id),p,128));
         }
         TRY(flush());TRY(publish(true,true));failed=false;return ok;
@@ -1078,13 +1096,15 @@
     int retire_name(Stage&s,const Node&n,u64 stamp){
         u8*p=s.table.p+n.id*128ull;
         if(n.type==dir){
-            if(held(n.id))return busy;
             TRY(entries(n,[](u32,const char*){return denied;}));
         }
         if(n.type!=dir&&r16(p+2)>1){
             w16(p+2,r16(p+2)-1);inode_clock(p,32,stamp);
-        }else if(n.type==file&&held(n.id)){
-            if(r16(p+2)!=1||s.retain_inode)return corrupt;
+        }else if((n.type==file||n.type==dir)&&held(n.id)){
+            if(r16(p+2)!=(n.type==dir?2:1)||s.retain_inode)return corrupt;
+            // rmdir removes both dot entries immediately. A live
+            // descriptor still owns the inode until its last close.
+            if(n.type==dir)TRY(resize(s,p,0,{Edit::unlink,nullptr}));
             s.retain_inode=n.id;
             w16(p+2,0);inode_clock(p,32,stamp);
         }else{
@@ -1099,7 +1119,9 @@
         if(plan_id||cancelled(h))return busy;
         Stage s;TRY(prepare(s));
         auto p=s.table.p+128ull*f.ino;
-        if((r16(p)&0170000)!=0100000||r16(p+2)||(!classic&&r32(p+108)!=f.generation))return corrupt;
+        if((r16(p)&0170000)!=(f.directory?0040000:0100000)||r16(p+2)||
+           (!classic&&r32(p+108)!=f.generation))return corrupt;
+        if(f.directory&&(r64(p+8)||r32(p+104)))return corrupt;
         TRY(resize(s,p,0,{Edit::unlink,nullptr}));
         mark(s.inodes.p,f.ino,false);clear_inode(p);
         s.release_inode=f.ino;return commit(s,false);
@@ -1111,6 +1133,8 @@
         const bool create=ch.op==Edit::create||symbolic;
         const bool folder=ch.op==Edit::create&&ch.offset==dir;
         u16 mode=symbolic?0120777:0100644;
+        if(ch.op==Edit::create&&restricted()&&
+           (ch.offset==IFS_FS_ENTRY_CHAR_DEVICE||ch.offset==IFS_FS_ENTRY_BLOCK_DEVICE))return denied;
         if(ch.op==Edit::create)switch(ch.offset){
         case file:break;
         case dir:mode=0040755;break;
@@ -1140,8 +1164,11 @@
             if((n.attrs&append_only)&&(ch.op!=Edit::write||ch.offset!=n.size))return denied;
             if((n.attrs&no_unlink)&&(ch.op==Edit::rename||ch.op==Edit::unlink))return denied;
         }
+        if(create)TRY(permission_parent(parent));
+        if(ch.op==Edit::unlink||ch.op==Edit::rename)TRY(permission_parent(parent,&n));
         if(ch.op==Edit::write||ch.op==Edit::shrink){
             if(n.type!=file)return invalid;
+            if(!ino)TRY(permission(n,2));
             if(ch.op==Edit::write){
                 if(!ch.count)return ok;
                 if(ch.offset+ch.count<=n.size){
@@ -1163,6 +1190,10 @@
             if(i==slots())return full;
             u8*p=s.table.p+i*128ull;const u32 gen=r32(p+108)+1;
             clear_inode(p);w16(p,mode);w16(p+2,1);
+            if(classic){
+                w16(p+4,identity.effective);
+                w16(p+6,r16(s.table.p+parent*128ull+6));
+            }
             inode_clock(p,16,stamp);if(!classic)w32(p+108,gen?gen:1);
             mark(imap,i,true);
             if(folder){
@@ -1185,14 +1216,17 @@
                 if(!ch.to||*ch.to!='/'||!ch.to[1])return invalid;
                 if(link&&(n.type==dir||r16(p+2)>=(classic?32767u:65500u)))return denied;
                 Node other;u32 dest=0;int rc=find(ch.to,other,&dest);
+                if(rc!=ok&&rc!=missing)return rc;
                 const bool replace=rc==ok;
+                TRY(permission_parent(dest,replace?&other:nullptr));
+                if(n.type==dir&&parent!=dest)TRY(permission(n,2));
                 if(replace){
                     if(link)return exists;
                     if(other.id==n.id)return ok;
                     if(!replace_allowed)return exists;
                     if(other.id==journal||other.attrs&(immutable|append_only|no_unlink|snapshot_flag))return denied;
                     if(other.id==2||quota_inode(other.id)||(other.type==dir)!=(n.type==dir))return denied;
-                }else if(rc!=missing)return rc;
+                }
                 if(n.type==dir&&classic)TRY(valid_parent(n.id,dest));
                 if(n.type==dir&&!classic){
                     const char*a=ch.path,*b=ch.to;
@@ -1217,6 +1251,7 @@
             }else{
                 const u64 size=ch.op==Edit::write?max(n.size,ch.offset+ch.count):ch.offset;
                 if(size==n.size&&ch.op==Edit::shrink)return ok;
+                if(ch.op==Edit::write)clear_privilege(p);
                 TRY(resize(s,p,size,ch));
             }
         }
@@ -1276,6 +1311,7 @@
         return store_inode(n,p);
     }
     int set_meta(const Node&n,const Meta&m){
+        TRY(permission_metadata(n,m));
         if(quota_inode(n.id)||n.id==journal||n.attrs&(0x60000u|snapshot_flag))return denied;
         if(!m.mask||(m.mask&~(attributes|times|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
         // Only a separate flag operation can remove a user lock.
@@ -1292,11 +1328,12 @@
         u8 p[128];TRY(inode(n.id,p));
         if(m.mask&IFS_FS_METADATA_MODE){
             if(m.mode>0177777||((m.mode&0170000)&&(m.mode&0170000)!=(n.mode&0170000)))return invalid;
-            w16(p,(n.mode&0170000)|(m.mode&07777));
+            w16(p,(n.mode&0170000)|permission_mode(n,m.mode&07777));
         }
         if(m.mask&IFS_FS_METADATA_ATTRIBUTES)w32(p+100,m.attributes);
         if(m.mask&IFS_FS_METADATA_OWNER){if(classic)w16(p+4,m.owner);else w32(p+112,m.owner);}
         if(m.mask&IFS_FS_METADATA_GROUP){if(classic)w16(p+6,m.group);else w32(p+116,m.group);}
+        if(m.mask&(IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP))clear_privilege(p);
         const int64_t*values[]={&m.accessed_ns,&m.modified_ns,&m.changed_ns};
         for(u32 i=0;i<3;i++)if(m.mask&time_bits[i]){
             const auto ns=*values[i];

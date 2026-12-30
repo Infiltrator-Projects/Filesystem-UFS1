@@ -75,6 +75,15 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         OK(c->read(v,"/quotas",4096*20,row,20));
         REQUIRE(row[0]==64&&row[4]==32&&row[18]==3&&row[19]==3);
         verify("/handle","replacement");
+        verify("/modes/host","HG");verify("/modes/guest","N");
+        OK(m->get(v,"/modes/host",&owner));
+        REQUIRE(owner.owner==71&&owner.group==27&&(owner.mode&07777)==0755);
+        OK(m->get(v,"/modes/guest",&owner));
+        REQUIRE(owner.owner==71&&owner.group==(variant%2?27u:21u)&&(owner.mode&07777)==0755);
+        OK(m->get(v,"/modes/sub",&owner));
+        REQUIRE(owner.owner==71&&owner.group==27&&(owner.mode&07777)==(variant%2?0755:01755));
+        REQUIRE(c->stat(v,"/modes/owned",&entry)==(variant%2?IFS_FS_NOT_FOUND:IFS_FS_OK));
+        REQUIRE(c->stat(v,"/empty-dir",&entry)==IFS_FS_NOT_FOUND);
         verify("/renamed","surviving-data\n");verify("/kept","old-name\n");
         device("/devb",true,false);device("/devc",false,false);
         OK(c->stat(v,"/socketlink",&entry));REQUIRE(entry.type==IFS_FS_ENTRY_SOCKET);
@@ -177,16 +186,32 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         OK(c->write(v,"/handle",0,"replacement",11));
         char held[8];OK(f->pread(v,old,0,held,8,&wrote));
         REQUIRE(wrote==8&&!std::memcmp(held,"unlinked",8));OK(f->close(v,old));
+        OK(c->create(v,"/empty-dir",IFS_FS_ENTRY_DIRECTORY));
+        OK(c->create(v,"/modes",IFS_FS_ENTRY_DIRECTORY));
+        IfsFsMetadataV2 mode{};mode.structure_bytes=sizeof mode;
+        mode.mask=IFS_FS_METADATA_GROUP|IFS_FS_METADATA_MODE;mode.group=27;mode.mode=01777;
+        OK(m->set(v,"/modes",&mode));OK(c->create(v,"/modes/owned",IFS_FS_ENTRY_FILE));
+        OK(c->unmount(v));auto who=rw;who.options_format_id="ufs1";
+        who.options_data=variant%2?"bsd42=71:71:21":"bsd43=71:71:21";
+        who.options_bytes=std::strlen((const char*)who.options_data);
+        OK(c->mount(&who,&v,&info));
+        OK(c->create(v,"/modes/host",IFS_FS_ENTRY_FILE));OK(c->write(v,"/modes/host",0,"H",1));
+        mode.mask=IFS_FS_METADATA_MODE;mode.mode=07755;OK(m->set(v,"/modes/host",&mode));
+        OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
         // Compile with the guest's own compiler, headers and libc on a
         // disposable RA81. Binding a local pathname leaves a socket inode.
         constexpr char source[]=R"bsd(#include <sys/param.h>
 #include <sys/quota.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 struct sockaddr_un name;
-main()
+main(argc, argv)
+int argc;
+char **argv;
 {
-        int fd, second;
+        int fd, second, pid, status, later;
+        struct stat st;
         struct dqblk q;
         char b[12];
         fd = open("quotas",0);
@@ -208,6 +233,38 @@ main()
         close(second);
         close(fd);
         puts("quota and last close");
+        fd = open("empty-dir",0);
+        if (fd < 0 || rmdir("empty-dir") || fstat(fd,&st) ||
+            st.st_nlink || st.st_size) exit(7);
+        close(fd);
+        if (argc != 2) exit(8);
+        later = argv[1][1] == '3';
+        pid = fork();
+        if (pid < 0) exit(9);
+        if (!pid) {
+                if (chdir("modes") || setregid(21,21) ||
+                    setreuid(71,71)) _exit(10);
+                if (stat("host",&st) || st.st_uid != 71 ||
+                    st.st_gid != 27 || (st.st_mode & 07777) != 04755) _exit(11);
+                fd = open("host",1);
+                if (fd < 0 || lseek(fd,1L,0) != 1 ||
+                    write(fd,"G",1) != 1) _exit(12);
+                close(fd);
+                if (stat("host",&st) || (st.st_mode & 07777) != 0755) _exit(13);
+                if ((unlink("owned") == 0) == later) _exit(14);
+                if (mkdir("sub",0755) || chmod("sub",03755)) _exit(15);
+                fd = creat("guest",0644);
+                if (fd < 0 || chmod("guest",07755) ||
+                    write(fd,"N",1) != 1) _exit(16);
+                close(fd);
+                if ((chown("guest",-1,21) == 0) != later) _exit(17);
+                _exit(0);
+        }
+        if (wait(&status) != pid || status) {
+                printf("identity test status %d\n",status);
+                exit(18);
+        }
+        puts("permissions and rmdir");
         fd = socket(AF_UNIX, SOCK_DGRAM, 0);
         if (fd < 0) { perror("socket"); exit(1); }
         name.sun_family = AF_UNIX;

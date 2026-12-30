@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.79
+## C++20 Common V2 provider 1.0.80
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -80,7 +80,15 @@ The writer flushes and verifies the body and the restored alternates before reti
 
 An open token belongs to one mounted volume. It follows the inode through renames and surviving hard links. Unlinking or replacing the last name sets the native link count to zero. The inode remains allocated and readable or writable through its original handles. The final close truncates it and returns its storage. Reusing the pathname never redirects an existing handle. FreeBSD retains its dirty state while zero-link files are held. Berkeley keeps its original superblock and inode spare fields. The host must close its tokens before unmount, volume resize or snapshot changes. A cancelled final close can be retried.
 
-Directory cursors retain their place on a short name buffer. Removing a directory in use by a cursor returns busy. Berkeley NOFOLLOW rejects symlinks at any position. The provider offers offline handles only. It does not implement text locks, live pipe endpoints or coherent mapped I/O. Abrupt host termination with live zero-link files may require native recovery.
+Directory cursors retain their place on a short name buffer. Removing an empty open directory truncates its entries and retains its zero-link inode. An old cursor sees the end of the directory even after a replacement reuses its name. The final close releases that inode. Berkeley NOFOLLOW rejects symlinks at any position. The provider offers offline handles only. It does not implement text locks, live pipe endpoints or coherent mapped I/O. Abrupt host termination with live zero-link files may require native recovery.
+
+### Berkeley caller identity
+
+The host can select a 4.2BSD or 4.3BSD identity on original Berkeley volumes. Supply the exact ASCII bytes of `bsd42=71:71:21` or `bsd43=71:71:21` using the existing `ufs1` host options. The fields are the real UID, effective UID and primary GID in decimal. Append supplementary groups as further colon-separated fields. The limits are eight groups for 4.2BSD and sixteen for 4.3BSD. The optional prefix `userquota,` also activates the native Berkeley quota file.
+
+The host is responsible for supplying a trusted identity. Without these options, the provider retains its privileged offline maintenance mode. The selected identity belongs to that mount and does not alter the disk format. The provider checks directory search while resolving names, selects just one permission class, and checks read and write access when granting a file handle. Children take the effective UID and directory group. Writes by a nonzero real UID clear the set-ID bits. 4.2BSD reserves ownership changes to root and strips the sticky bit for ordinary callers. 4.3BSD also permits changing a file to a group of its owner, preserves directory sticky bits and checks both names before a replacement.
+
+The code follows [4.2BSD ownership operations](https://github.com/dspinellis/unix-history-repo/blob/688d422e29b5a00a8b3112d96fde7e442099d1bd/usr/src/sys/sys/ufs_syscalls.c), [4.3BSD pathname checks](https://github.com/dspinellis/unix-history-repo/blob/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src/sys/sys/ufs_namei.c), [4.3BSD mode and directory operations](https://github.com/dspinellis/unix-history-repo/blob/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src/sys/sys/ufs_syscalls.c) and [inode writes](https://github.com/dspinellis/unix-history-repo/blob/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src/sys/sys/sys_inode.c). The guest test compares ordinary user operations on provider and guest volumes and inspects the returned inode metadata.
 
 ### Native quota accounting
 
@@ -193,7 +201,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.79-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.80-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

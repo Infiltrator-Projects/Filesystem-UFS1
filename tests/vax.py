@@ -192,7 +192,7 @@ def boot(first, data):
             run("/bin/cc -o /tmp/ufslocal local.c")
             run("sync")
             run("cmp local /tmp/ufslocal")
-            run("./local", ["quota and last close", "bound"])
+            run("./local " + version, ["quota and last close", "permissions and rmdir", "bound"])
             run("rm -f local /tmp/ufslocal local.c")
             run("/etc/umount /dev/ra0h")
             run("ln guestnode guestlink")
