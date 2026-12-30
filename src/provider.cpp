@@ -83,7 +83,7 @@ static int read(void*handle,const char*path,u64 offset,void*p,u32 size){
 }
 static int edit(void*handle,const Change&ch){
     ACTIVE;
-    if(readonly(v.h))return denied;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     if(!ch.path||!ch.path[0]||(ch.op==Edit::write&&((!ch.data&&ch.count)||ch.offset>UINT64_MAX-ch.count)))return invalid;
     return v.change(ch);
@@ -104,13 +104,13 @@ static int label(void*handle,char*out,u32 cap,u32*size){
 static int set_label(void*handle,const char*name){
     if(!name)return invalid;
     ACTIVE;
-    if(readonly(v.h))return denied;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     return v.set_label(name);
 }
 static int sync(void*handle){
     ACTIVE;
-    if(readonly(v.h))return denied;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
     return v.flush();
 }
 static int format(const Host*h,u32 variant,const char*name,u32 flags){
@@ -163,7 +163,7 @@ static int execute(void*handle,void*token,u64*moved){
     if(!moved)return invalid;
     *moved=0;ACTIVE;
     if(!token||v.plan_id!=uintptr_t(token)||v.executed)return invalid;
-    if(readonly(v.h))return denied;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
     if(cancelled(v.h))return busy;
     u64 count=0;TRY(v.execute(count));v.executed=true;*moved=count;return ok;
 }
@@ -182,7 +182,7 @@ static int recover(void*handle,u32 flags,u64*repaired){
     *repaired=0;
     if(flags)return unsupported;
     LEASE;
-    if(readonly(v.h))return denied;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
     if(v.failed)return io;
     if(v.plan_id||cancelled(v.h))return busy;
     return v.dirty?v.recover(*repaired):ok;
@@ -193,7 +193,7 @@ static int repair(void*handle,u32 flags,u64*repairs){
     if(!repairs)return invalid;
     *repairs=0;if(flags)return unsupported;
     LEASE;
-    if(readonly(v.h))return denied;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
     if(v.failed)return io;
     if(v.plan_id||cancelled(v.h))return busy;
     if(!v.dirty)return v.check();
@@ -222,7 +222,7 @@ static int scrub(void*handle,u32 flags,u64*errors){
 static int trim(void*handle,u64 offset,u64 length){
     ACTIVE;
     const auto&h=v.h;
-    if(readonly(h))return denied;
+    if(readonly(h)||v.shared_snapshot)return denied;
     if(!h.discard||!(h.capabilities&IFS_FS_HOST_DISCARD))return unsupported;
     if(!length||offset>h.volume_bytes||length>h.volume_bytes-offset)return invalid;
     if(v.plan_id||cancelled(h))return busy;
@@ -280,7 +280,7 @@ static int mode(void*handle,const char*path,Meta*m){
 static int set_mode(void*handle,const char*path,const Meta*m){
     if(!m||m->structure_bytes<sizeof(Meta))return invalid;
     ACTIVE;
-    if(readonly(v.h))return denied;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     if(Volume::internal_path(path))return denied;
     Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
@@ -315,7 +315,7 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(flags)return unsupported;
     if(Volume::internal_path(path))return denied;
     ACTIVE;
-    if(readonly(v.h))return denied;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
     if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.put_property(n,key,data,size);
@@ -338,8 +338,28 @@ static int snapshot_list(void*handle,u32 index,IfsFsSnapshotV2*out){
     if(!out)return invalid;
     ACTIVE;return v.snapshot_at(index,*out);
 }
-constexpr IfsFsSnapshotOpsV2 snapshots{{2,sizeof(snapshots),IFS_FS_GROUP_SNAPSHOTS,0,IFS_FS_SNAPSHOT_LIST},
-    snapshot_list,nullptr,nullptr,nullptr};
+static int snapshot_create(void*handle,const char*name,u64*id){
+    if(!id)return invalid;
+    *id=0;ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    return v.snapshot_create(name,id);
+}
+static int snapshot_remove(void*handle,u64 id){
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    return v.snapshot_remove(id);
+}
+static int snapshot_revert(void*handle,u64 id,u32 flags){
+    if(flags)return unsupported;
+    ACTIVE;
+    if(readonly(v.h))return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    return v.snapshot_revert(id);
+}
+constexpr IfsFsSnapshotOpsV2 snapshots{{2,sizeof(snapshots),IFS_FS_GROUP_SNAPSHOTS,0,IFS_FS_SNAPSHOT_ALL},
+    snapshot_list,snapshot_create,snapshot_remove,snapshot_revert};
 constexpr const Group*groups[]={&snapshots.header,&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
 #ifdef NATIVE_MODE
  &metadata.header

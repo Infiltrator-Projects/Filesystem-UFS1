@@ -142,7 +142,7 @@
         memcpy(out,a,*size);return ok;
     }
     int put_property(const Node&n,const char*key,const void*value,u32 bytes){
-        if(n.id==journal||n.attrs&(immutable|append_only))return denied;
+        if(n.id==journal||n.attrs&(immutable|append_only|snapshot_flag))return denied;
         if(bytes>max_extattr)return full;
         const bool access=equal(key,access_key),def=equal(key,default_key);
         if(equal(key,"system.nfs4.acl"))return unsupported;

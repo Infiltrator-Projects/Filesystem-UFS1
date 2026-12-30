@@ -20,7 +20,8 @@
         const u32 features=field(1312);
         if(!format_flags(features)||field(1216)||
            ((features&softdep)&&dirty&&!journalled()))return false;
-        for(u32 i=1104;i<1196;i+=4)if(field(i))return false;
+        for(u32 i=1104;i<1196;i+=4)if(field(i)&&i!=1116)return false;
+        if(field(1116)&&(field(1116)<3||field(1116)>=slots()||dirty||journalled()))return false;
         const u32 contig=field(1316);
         if(field(1308)||field(24)||contig>64||
            field(1324)!=2||field(1320)!=60||ipg>UINT16_MAX||ipg%8||
@@ -332,7 +333,7 @@
         };
         // Traverse every directory exactly once. Count each name of a
         // hard-linked inode, but account for its storage just once.
-        journal=0;
+        journal=0;shared_snapshot=false;
         u32 tail=1;order[0]=2;refs[2]=2;up[2]=2;
         for(u32 head=0;head<tail;head++){
             u32 d=order[head];
@@ -365,6 +366,7 @@
             },inodes.p,up[d]));
         }
         if(journalled()&&!journal)return corrupt;
+        if(field(1116)&&(!allocated(field(1116))||refs[field(1116)]!=1))return corrupt;
         const bool replay=rebuild&&dirty&&journalled();
         Replay proof;bool correcting=false;
         if(replay)TRY(scan_journal(proof,inodes.p));
@@ -378,7 +380,10 @@
             }
             const u32 type=r16(p)&0170000;
             const u32 flags=r32(p+100);
-            if((type!=0040000&&r32(p+4))||(flags&~0x17001fu))return unsupported;
+            if((type!=0040000&&r32(p+4))||(flags&~0x37001fu))return unsupported;
+            const bool snapshot=flags&snapshot_flag;
+            if(snapshot!=(i==field(1116)))return corrupt;
+            if(snapshot&&(type!=0100000||r64(p+8)%B||r64(p+8)<(ceildiv(total,R)+1)*B))return corrupt;
             if(i==journal)journal_epoch=r64(p+120);
             if(i==journal&&(type!=0100000||refs[i]!=1||r64(p+8)<journal_bytes||
                r64(p+8)%B||(flags&0x120000)!=0x120000))return corrupt;
@@ -401,6 +406,10 @@
             }else if(type!=0100000&&type!=0040000)return unsupported;
             const u64 bytes=r64(p+8);u64 units=0,leaves=0;
             TRY(allocated_tree(inodes.p+i*128ull,bytes,[&](u8*ptr,u64 j){
+                if(snapshot&&r32(ptr)<=2){
+                    if(j>=ceildiv(total,R))return corrupt;
+                    ++leaves;return ok;
+                }
                 const u32 cnt=fragments(bytes,j);TRY(claim(r32(ptr),cnt));units+=cnt;++leaves;return ok;
             },[&](u8*ptr,u8*){
                 TRY(claim(r32(ptr),R));units+=R;return ok;
@@ -413,6 +422,13 @@
                 w32(p+104,0);correcting=true;
             }
             if((type!=0100000||i==journal)&&leaves!=ceildiv(bytes,B))return corrupt;
+            if(snapshot){
+                shared_snapshot=leaves!=ceildiv(bytes,B);
+                u32 tail=0;TRY(pointer(p,ceildiv(total,R),tail));
+                if(tail<=2)return corrupt;
+                u8 header[8];TRY(read(u64(tail)*F,header,8));
+                if(!r64(header)||r64(header)>(bytes-align(u64(total)*F,B))/8)return corrupt;
+            }
         }
         Buffer backup;TRY(backup.alloc(h,super,false));
         for(u32 g=0;g<groups;g++){
@@ -429,7 +445,7 @@
                 if(primary_copy&&inside(848,856))continue;
                 if(inside(32,36)||inside(192,208)||(rebuild&&(k==209||inside(680,712)))||
                    inside(212,680)||inside(888,896)||inside(992,1000)||inside(1008,1040)||
-                   inside(1072,1080)||inside(1208,1216)||inside(1352,1356))continue;
+                   inside(1072,1080)||inside(1116,1196)||inside(1208,1216)||inside(1352,1356))continue;
                 // tunefs can enable SUJ on the primary after newfs has
                 // finished its backups. Only the known feature bits vary.
                 if(inside(1312,1316)&&journalled()&&!(r32(backup.p+1312)&~(softdep|trim_flag|acl_flag))&&
@@ -712,7 +728,7 @@
             if(status!=missing)return status;
         }else if(status)return status;
         if(!create){
-            if(n.id==journal||n.attrs&immutable)return denied;
+            if(n.id==journal||n.attrs&(immutable|snapshot_flag))return denied;
             if((n.attrs&append_only)&&(ch.op!=Edit::write||ch.offset!=n.size))return denied;
             if((n.attrs&no_unlink)&&(ch.op==Edit::rename||ch.op==Edit::unlink))return denied;
         }
@@ -840,7 +856,7 @@
         return store_inode(n,p);
     }
     int set_meta(const Node&n,const Meta&m){
-        if(n.id==journal||n.attrs&0x60000u)return denied;
+        if(n.id==journal||n.attrs&(0x60000u|snapshot_flag))return denied;
         if(!m.mask||(m.mask&~(attributes|times|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
         // Only a separate flag operation can remove a user lock.
         if((n.attrs&6)&&m.mask!=IFS_FS_METADATA_ATTRIBUTES)return denied;
@@ -878,7 +894,7 @@
         TRY(table(tab));TRY(moves.alloc(h,slots()*sizeof(Move)));
         for(u32 i=3;i<slots();i++){
             if(!allocated(i)||(n.id!=2&&i!=n.id))continue;
-            if(i==journal||(r32(tab.p+i*128ull+100)&(immutable|append_only))||
+            if(i==journal||(r32(tab.p+i*128ull+100)&(immutable|append_only|snapshot_flag))||
                (r16(tab.p+i*128ull)&0170000)!=0100000)continue;
             const u64 size=r64(tab.p+i*128ull+8);if(!size)continue;
             if(cancelled(h))return busy;

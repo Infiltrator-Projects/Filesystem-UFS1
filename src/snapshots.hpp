@@ -1,0 +1,180 @@
+    // Offline snapshots save all allocated blocks eagerly. A hole at the
+    // time of creation has the native BLK_NOCOPY marker. No private log or
+    // host callback is needed when a subsequent edit changes a live block.
+    bool shared_snapshot=false;
+    int snapshot_create(const char*label,u64*id){
+        if(!label||!*label||!id)return invalid;
+        if(field(1116)||journalled())return unsupported;
+        char path[258]="/";u32 n=0;
+        if(*label=='/')++label;
+        while(label[n]){
+            if(n>=255||label[n]=='/')return invalid;
+            path[n+1]=label[n];++n;
+        }
+        if(!n||equal(label,".")||equal(label,".."))return invalid;
+        Node other;int rc=find(path,other);
+        if(rc!=missing)return rc?rc:exists;
+        TRY(audit(false));Stage s;TRY(prepare(s));
+        u32 ino=3;while(ino<slots()&&bit(s.inodes.p,ino))++ino;
+        if(ino==slots())return full;
+        auto p=s.table.p+128ull*ino;
+        const u32 gen=r32(p+108)+1;const u64 time=now(h);
+        memset(p,0,128);w16(p,0100400);w16(p+2,1);
+        for(u32 k=16;k<=32;k+=8){w32(p+k,time/1000000000);w32(p+k+4,time%1000000000);}
+        w32(p+100,snapshot_flag);w32(p+108,gen?gen:1);mark(s.inodes.p,ino,true);
+        const u32 blocks=ceildiv(total,R),fan=B/4;
+        auto needed=[&](u32 j){
+            const u64 start=u64(j)*R;
+            for(u32 k=0;k<R&&start+k<total;k++)if(!isfree(start+k))return true;
+            return false;
+        };
+        u64 stored=0;
+        for(u32 j=0;j<blocks;j++){
+            if(!(j%4096)&&cancelled(h))return busy;
+            if(needed(j))++stored;
+        }
+        // The final list is a sorted array of 64-bit logical block
+        // numbers, prefixed with its own length (including the count).
+        u64 tail=1;
+        while(ceildiv(8*(1+stored+tail),B)>tail)tail=ceildiv(8*(1+stored+tail),B);
+        const u64 end=blocks+tail;
+        if(end*B>r64(sb.p+1328)||(stored+tail)*(B/512)>UINT32_MAX||
+           end>12+u64(fan)*(1+u64(fan)*(1+fan)))return full;
+        Buffer hints,scratch;
+        TRY(hints.alloc(h,tail*B));TRY(scratch.alloc(h,B));
+        w64(hints.p,stored+tail+1);u64 next=1;
+        for(u32 j=0;j<blocks;j++)if(needed(j))w64(hints.p+8*next++,j);
+        for(u64 j=blocks;j<end;j++)w64(hints.p+8*next++,j);
+        u64 cursor=align(first_data(),R),used_blocks=0;
+        auto save_block=[&](u8*ptr,const u8*data){
+            for(;cursor+R<=total;cursor+=R){
+                u32 j=0;while(j<R&&bit(s.map.p,cursor+j))++j;
+                if(j!=R)continue;
+                for(j=0;j<R;j++)mark(s.map.p,cursor+j,false);
+                TRY(write(cursor*F,data,B));TRY(verify(cursor*F,data,B));
+                w32(ptr,cursor);cursor+=R;++used_blocks;return ok;
+            }
+            return full;
+        };
+        auto save=[&](auto&self,u8*ptr,u64 index,u64 span,u32 level)->int{
+            if(index>=end)return ok;
+            if(cancelled(h))return busy;
+            if(level){
+                Buffer page;TRY(page.alloc(h,B));
+                const u64 step=span/fan;
+                for(u32 i=0;i<fan&&index+i*step<end;i++)
+                    TRY(self(self,page.p+4*i,index+i*step,step,level-1));
+                return save_block(ptr,page.p);
+            }
+            if(index>=blocks)return save_block(ptr,hints.p+(index-blocks)*B);
+            if(!needed(index)){w32(ptr,1);return ok;}
+            const u32 size=min(B,u64(total)*F-index*B);
+            if(size<B)memset(scratch.p+size,0,B-size);
+            TRY(read(index*B,scratch.p,size));
+            return save_block(ptr,scratch.p);
+        };
+        for(u32 i=0;i<12;i++)TRY(save(save,p+40+4*i,i,1,0));
+        u64 at=12,span=fan;
+        for(u32 level=1;level<=3;level++,at+=span,span*=fan)
+            TRY(save(save,p+84+4*level,at,span,level));
+        if(used_blocks*(B/512)>UINT32_MAX)return full;
+        w64(p+8,end*B);w32(p+104,used_blocks*(B/512));
+        TRY(names(s,2,nullptr,ino,label));w32(sb.p+1116,ino);
+        rc=commit(s,false);
+        if(rc){if(!failed)w32(sb.p+1116,0);return rc;}
+        *id=ino;return ok;
+    }
+    int snapshot_remove(u64 id){
+        if(!id||id!=field(1116))return missing;
+        if(field(1120)||journalled())return unsupported;
+        TRY(audit(false));
+        Stage s;TRY(prepare(s));u8*p=s.table.p+id*128;
+        if(!(r32(p+100)&snapshot_flag)||r16(p+2)!=1)return corrupt;
+        // Find the single native directory reference, including a snapshot
+        // created by FreeBSD in a subdirectory.
+        char name[256]{};u32 parent=0;
+        for(u32 i=2;i<slots();i++)if(allocated(i)&&(r16(s.table.p+128ull*i)&0170000)==0040000){
+            Node d;TRY(node(i,"/",d));
+            TRY(entries(d,[&](u32 k,const char*key){
+                if(k!=id)return ok;
+                if(parent)return corrupt;
+                parent=i;memcpy(name,key,len(key)+1);return ok;
+            }));
+        }
+        if(!parent)return corrupt;
+        TRY(allocated_tree(p,r64(p+8),[&](u8*ptr,u64){
+            if(r32(ptr)>2)retire(s,r32(ptr),R);
+            return ok;
+        },[&](u8*ptr,u8*){retire(s,r32(ptr),R);return ok;}));
+        TRY(names(s,parent,name,0,nullptr));
+        auto generation=r32(p+108);memset(p,0,128);w32(p+108,generation);
+        mark(s.inodes.p,id,false);w32(sb.p+1116,0);
+        int rc=commit(s,false);
+        if(rc&&!failed)w32(sb.p+1116,id);
+        if(!rc)shared_snapshot=false;
+        return rc;
+    }
+    // A revert is permitted only for a self-contained snapshot. Stage
+    // and validate its full set of live blocks before the first write.
+    int snapshot_revert(u64 id){
+        if(!id||id!=field(1116))return missing;
+        if(shared_snapshot||field(1120)||journalled())return unsupported;
+        TRY(audit(false));
+        if(shared_snapshot)return unsupported;
+        const auto blocks=ceildiv(total,R);
+        u8 p[128];TRY(inode(id,p));
+        Buffer indices,contents;TRY(indices.alloc(h,blocks*4));
+        auto map=(u32*)indices.p;
+        u64 amount=0;
+        TRY(allocated_tree(p,r64(p+8),[&](u8*ptr,u64 index){
+            if(index<blocks&&r32(ptr)>2){map[index]=r32(ptr);++amount;}
+            return ok;
+        },[](u8*,u8*){return ok;}));
+        if(!amount||!map[super/B])return corrupt;
+        TRY(contents.alloc(h,amount*B,false));
+        u32 position=0;
+        for(u64 k=0;k<blocks;k++)if(map[k]){
+            if(cancelled(h))return busy;
+            TRY(read(u64(map[k])*F,contents.p+u64(position)*B,B));map[k]=++position;
+        }
+        struct View {const Host*host;u8*data;u32*map;u32 block;u64 size;};
+        View view{&h,contents.p,map,B,u64(total)*F};
+        Host ro{};ro.abi_version=2;ro.structure_bytes=sizeof ro;
+        ro.logical_sector_bytes=h.logical_sector_bytes;ro.physical_sector_bytes=h.physical_sector_bytes;
+        ro.volume_bytes=h.volume_bytes;ro.maximum_transfer_bytes=h.maximum_transfer_bytes;
+        ro.capabilities=IFS_FS_HOST_READ_ONLY;ro.context=&view;
+        ro.allocate=[](void*c,size_t n){auto host=((View*)c)->host;return host->allocate(host->context,n);};
+        ro.release=[](void*c,void*x){auto host=((View*)c)->host;host->release(host->context,x);};
+        ro.read_at=[](void*c,u64 off,void*buf,u32 n){
+            auto&s=*(View*)c;auto dst=(u8*)buf;
+            if(off>s.size||n>s.size-off)return io;
+            while(n){
+                auto i=s.map[off/s.block];u32 within=off%s.block,len=min(n,s.block-within);
+                if(i)memcpy(dst,s.data+u64(i-1)*s.block+within,len);
+                else memset(dst,0,len);
+                off+=len;dst+=len;n-=len;
+            }
+            return ok;
+        };
+        Volume restored(ro);TRY(restored.open());
+        if(restored.be!=be||restored.F!=F||restored.B!=B||restored.total!=total||
+           restored.groups!=groups||restored.ipg!=ipg||restored.fpg!=fpg||
+           restored.field(1116)||restored.journalled()||!same(restored.sb.p+144,sb.p+144,8))return corrupt;
+        TRY(restored.audit(false));
+        for(u64 k=0;k<blocks;k++)if(!map[k]){
+            for(u64 j=k*R;j<min(total,(k+1)*R);j++)if(!restored.isfree(j))return corrupt;
+        }
+        if(cancelled(h))return busy;
+        recent.ino=0;failed=true;
+        TRY(publish(false,true));TRY(publish(false,false));
+        for(u64 k=0;k<blocks;k++)if(map[k]){
+            // The boot prefix belongs to the host. Publish the primary
+            // superblock only when all restored data are durable.
+            const u64 start=k*B,lo=max(start,2*super),hi=min(start+B,view.size);
+            if(lo>=hi)continue;
+            auto data=contents.p+u64(map[k]-1)*B+(lo-start);
+            TRY(write(lo,data,hi-lo));TRY(verify(lo,data,hi-lo));
+        }
+        TRY(flush());TRY(write(super,restored.sb.p,super));TRY(flush());
+        TRY(open());failed=false;return ok;
+    }

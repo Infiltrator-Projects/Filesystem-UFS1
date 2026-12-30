@@ -73,3 +73,31 @@ for image in returned/edited-*.img returned/replayed-*.img; do
     detach
     echo "FreeBSD verified clean remount and writes on $image"
 done
+
+for image in returned/point-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(cat "$mnt/before")" = modified
+    test -f "$mnt/later"
+    test -f "$mnt/point"
+    printf kernel > "$mnt/before"
+    # Extract the saved image through the kernel's own snapshot reader.
+    dd if="$mnt/point" of=/tmp/saved-ufs1.img bs=1m count=64
+    rm "$mnt/point"
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    device=$(mdconfig -a -t vnode -f /tmp/saved-ufs1.img -o readonly)
+    check_clean
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    mounted=1
+    test "$(head -c 8 "$mnt/before")" = original
+    test "$(tail -c 8 "$mnt/before")" = indirect
+    test ! -e "$mnt/later"
+    detach
+    rm /tmp/saved-ufs1.img
+    echo "FreeBSD checked provider snapshot, mutation, removal and saved image on $image"
+done

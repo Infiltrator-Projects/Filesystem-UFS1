@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.52
+## C++20 Common V2 provider 1.0.53
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -57,7 +57,7 @@ CORE can create FIFOs, socket entries and character or block device inodes. Thes
 
 For POSIX.1e ACLs, format with FS_ACLS (0x10), optionally combined with the supported journal and trim flags. The ACL operations use the 388-byte FreeBSD oldacl representation in volume byte order. The driver checks named IDs, masks and permissions and synchronises the access ACL with the mode. The system.posix1e.acl_default property supplies directory defaults for new descendants. NFSv4 ACLs are outside this profile.
 
-The snapshots group lists native FreeBSD snapshot inodes. Read the snapshot file with CORE for a view that resolves live blocks, saved copies and holes. Creation, removal and mutation of volumes containing snapshots are unsupported. The reader also decodes fixed cylinder-group maps and legacy 16-bit owners on 4.2BSD-format inodes and reads their block-based symbolic links. The writer still requires modern inodes.
+The snapshots group lists native FreeBSD snapshot inodes. Read the snapshot file with CORE for a view that resolves live blocks, saved copies and holes. On unjournalled volumes, create a named snapshot in the root or remove a single snapshot by its inode ID. Creation eagerly saves each allocated block, writes FreeBSD BLK_NOCOPY markers for free blocks and appends a native block list. This requires free space for the saved blocks and indirect tables. The driver permits live edits only after proving the snapshot has no shared blocks. A shared FreeBSD snapshot can be read or removed. Revert requires a self-contained snapshot, an exclusive host and enough memory to validate the saved image in full before writing it back. Revert replaces the live contents, consumes the snapshot and preserves the host boot prefix. Multiple active snapshots, SUJ with snapshots and interrupted restore recovery remain unsupported. The reader also decodes fixed cylinder-group maps and legacy 16-bit owners on 4.2BSD-format inodes and reads their block-based symbolic links. The writer still requires modern inodes.
 
 ## Volume maintenance
 
@@ -97,7 +97,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.52-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.53-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.

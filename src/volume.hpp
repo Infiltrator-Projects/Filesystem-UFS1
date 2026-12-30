@@ -273,5 +273,6 @@ struct Volume : Session {
         return status==end?ok:status?status:end;
     }
 #include "writer.hpp"
+#include "snapshots.hpp"
 };
 }
