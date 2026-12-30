@@ -176,7 +176,10 @@ jobs:
           curl -fsSL --retry 3 --max-time 180 "https://codeload.github.com/simh/simh/tar.gz/$rev" -o "$archive"
           echo "10620717be9e174e6ddfd2453b06e3d6248e963a77e0d7e4d1e28dd14a63edff  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP"
-          make -C "$RUNNER_TEMP/simh-$rev" -j3 vax780 NONETWORK=1 NEED_PCRE= USEFUL_PACKAGES= TESTS=0 OPTIMIZE=-O1
+          # boot42 is loaded from the verified guest archive. No generated
+          # ROMs are used. Keep simulator warnings separate from provider -Werror.
+          make -C "$RUNNER_TEMP/simh-$rev" -j3 vax780 NONETWORK=1 DONT_USE_ROMS=1 \
+            NEED_PCRE= USEFUL_PACKAGES= TESTS=0 OPTIMIZE=-O1 WARNINGS=ALLOWED
           install -m755 "$RUNNER_TEMP/simh-$rev/BIN/vax780" "$RUNNER_TEMP/vax780"
           make -j2
           g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/vax.cpp -ldl -o build/exchange
