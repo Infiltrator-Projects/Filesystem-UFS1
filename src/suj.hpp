@@ -6,7 +6,56 @@
         Buffer refs,blocks;
         RefProof&entry(u32 i){return ((RefProof*)refs.p)[i];}
     };
-    Buffer corrections;
+    Buffer corrections,orphans;
+    // UFS1 stores the next SUJ orphan in the di_freelink union.
+    // Trust no link until the independent name walk, allocated inode
+    // map and zero link count all agree. Never reclaim a directory.
+    int find_orphans(const Replay&proof,const u8*table,const u32*refs){
+        orphans.reset();
+        auto admit=[&](u32 id){
+            if(id<3||id>=slots()||id==journal||!allocated(id)||refs[id])return corrupt;
+            auto p=table+128ull*id;
+            if((r16(p)&0170000)!=0100000||r16(p+2)||r32(p+100))return unsupported;
+            if(!orphans.p)TRY(orphans.alloc(h,ceildiv(slots(),8)));
+            if(bit(orphans.p,id))return corrupt;
+            mark(orphans.p,id,true);return ok;
+        };
+        for(u32 id=field(1216);id;){
+            TRY(admit(id));
+            id=r32(table+128ull*id+4);
+        }
+        for(u32 id=3;id<slots();id++){
+            if(!allocated(id)||refs[id]||(orphans.p&&bit(orphans.p,id)))continue;
+            const auto&ev=((const RefProof*)proof.refs.p)[id];
+            if(ev.before!=1||ev.adds||ev.drops!=1||ev.kind!=0100000||r32(table+128ull*id+4))
+                return unsupported;
+            TRY(admit(id));
+        }
+        return ok;
+    }
+    // Only enter this pass after all live and orphan trees have been
+    // checked for overlap, including indirect blocks and metadata.
+    int reclaim_orphans(u8*table,u8*claims,Replay&proof){
+        u64 sectors=0;u32 count=0;
+        if(orphans.p)for(u32 id=3;id<slots();id++)if(bit(orphans.p,id)){
+            auto p=table+128ull*id;
+            const u64 bytes=r64(p+8);
+            auto release=[&](u32 f,u32 n){
+                for(u32 k=0;k<n;k++){
+                    if(isfree(f+k)||bit(claims,f+k))return corrupt;
+                    mark(claims,f+k,true);mark(proof.blocks.p,f+k,true);
+                }
+                sectors+=u64(n)*(F/512);return ok;
+            };
+            TRY(allocated_tree(p,bytes,[&](u8*ptr,u64 block){
+                return release(r32(ptr),fragments(bytes,block));
+            },[&](u8*ptr,u8*){return release(r32(ptr),R);}));
+            const u32 gen=r32(p+108);memset(p,0,128);w32(p+108,gen);++count;
+        }
+        if((field(1112)&&field(1112)!=count)||
+           (r64(sb.p+1104)&&r64(sb.p+1104)!=sectors))return unsupported;
+        return ok;
+    }
     int journal_record(Replay&proof,const u8*p,const u8*table){
         const u32 op=r32(p),i=r32(p+4);
         if(i<2||i>=slots()||i==journal)return corrupt;

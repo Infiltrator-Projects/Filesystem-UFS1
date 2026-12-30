@@ -99,8 +99,8 @@ jobs:
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
             build/historical "$so"
             build/snapshot "$so" returned/snap.img
-            build/snapshot-cycle "$so" returned/snap.img "returned/point-$profile.img"
-            build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img"
+            build/snapshot-cycle "$so" returned/snap.img "returned/point-$profile.img" "returned/frozen-$profile.img" "returned/restored-$profile.img"
+            build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img" "returned/orphan-$profile.img"
             build/freebsd-return "$so" returned/native.img /native/text
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
             build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"

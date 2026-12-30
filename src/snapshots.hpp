@@ -2,6 +2,57 @@
     // time of creation has the native BLK_NOCOPY marker. No private log or
     // host callback is needed when a subsequent edit changes a live block.
     bool shared_snapshot=false;
+    // On the first offline edit of a kernel snapshot, freeze every
+    // still-live pointer. New blocks and modified indirect paths are
+    // private until the same commit that publishes the live edit.
+    int freeze_snapshot(Stage&s){
+        u32 ino=field(1116);
+        if(!shared_snapshot||!ino)return ok;
+        u8*p=s.table.p+128ull*ino;
+        if(!(r32(p+100)&snapshot_flag))return corrupt;
+        const u32 fan=B/4;
+        const u64 blocks=ceildiv(total,R),end=r64(p+8)/B;
+        u64 stored=r32(p+104),cursor=align(first_data(),R);
+        Buffer data;TRY(data.alloc(h,B,false));
+        auto store=[&](u8*ptr,const u8*payload){
+            for(;cursor+R<=total;cursor+=R){
+                u32 k=0;while(k<R&&bit(s.map.p,cursor+k))++k;
+                if(k!=R)continue;
+                for(k=0;k<R;k++)mark(s.map.p,cursor+k,false);
+                TRY(write(cursor*F,payload,B));TRY(verify(cursor*F,payload,B));
+                w32(ptr,cursor);cursor+=R;return ok;
+            }
+            return full;
+        };
+        auto copy=[&](auto&self,u8*ptr,u64 j,u64 span,u32 level,bool&changed)->int{
+            if(j>=end)return ok;
+            const u32 f=r32(ptr);
+            if(!level){
+                if(f)return ok;
+                if(j>=blocks)return corrupt;
+                if(cancelled(h))return busy;
+                const u32 amount=min(B,u64(total)*F-j*B);
+                if(amount<B)memset(data.p+amount,0,B-amount);
+                TRY(read(j*B,data.p,amount));
+                stored+=B/512;if(stored>UINT32_MAX)return full;
+                TRY(store(ptr,data.p));changed=true;return ok;
+            }
+            if(!f)return unsupported;
+            TRY(valid(f,R));
+            Buffer page;TRY(page.alloc(h,B,false));TRY(read(u64(f)*F,page.p,B));
+            bool replace=false;const u64 step=span/fan;
+            for(u32 k=0;k<fan&&j+k*step<end;k++)
+                TRY(self(self,page.p+4*k,j+k*step,step,level-1,replace));
+            if(replace){TRY(store(ptr,page.p));retire(s,f,R);changed=true;}
+            return ok;
+        };
+        bool changed=false;
+        for(u32 j=0;j<12;j++)TRY(copy(copy,p+40+4*j,j,1,0,changed));
+        u64 at=12,span=fan;
+        for(u32 level=1;level<=3;level++,at+=span,span*=fan)
+            TRY(copy(copy,p+84+4*level,at,span,level,changed));
+        w32(p+104,stored);return ok;
+    }
     int snapshot_create(const char*label,u64*id){
         if(!label||!*label||!id)return invalid;
         if(field(1116)||journalled())return unsupported;
@@ -114,20 +165,25 @@
         if(!rc)shared_snapshot=false;
         return rc;
     }
-    // A revert is permitted only for a self-contained snapshot. Stage
+    // Resolve the saved and shared parts of a snapshot. Stage
     // and validate its full set of live blocks before the first write.
     int snapshot_revert(u64 id){
         if(!id||id!=field(1116))return missing;
-        if(shared_snapshot||field(1120)||journalled())return unsupported;
+        if(field(1120)||journalled())return unsupported;
         TRY(audit(false));
-        if(shared_snapshot)return unsupported;
         const auto blocks=ceildiv(total,R);
         u8 p[128];TRY(inode(id,p));
         Buffer indices,contents;TRY(indices.alloc(h,blocks*4));
         auto map=(u32*)indices.p;
-        u64 amount=0;
+        // Zero in the map means a hole. Store a one-based fragment
+        // number so that a shared logical block zero is representable.
+        u64 amount=blocks;
+        for(u64 j=0;j<blocks;j++)map[j]=j*R+1;
         TRY(allocated_tree(p,r64(p+8),[&](u8*ptr,u64 index){
-            if(index<blocks&&r32(ptr)>2){map[index]=r32(ptr);++amount;}
+            if(index<blocks){
+                if(r32(ptr)>2)map[index]=r32(ptr)+1;
+                else {map[index]=0;--amount;}
+            }
             return ok;
         },[](u8*,u8*){return ok;}));
         if(!amount||!map[super/B])return corrupt;
@@ -135,7 +191,12 @@
         u32 position=0;
         for(u64 k=0;k<blocks;k++)if(map[k]){
             if(cancelled(h))return busy;
-            TRY(read(u64(map[k])*F,contents.p+u64(position)*B,B));map[k]=++position;
+            auto dst=contents.p+u64(position)*B;
+            const u64 source=u64(map[k]-1)*F;
+            if(source>=u64(total)*F)return corrupt;
+            u32 length=min(B,u64(total)*F-source);
+            if(length<B)memset(dst+length,0,B-length);
+            TRY(read(source,dst,length));map[k]=++position;
         }
         struct View {const Host*host;u8*data;u32*map;u32 block;u64 size;};
         View view{&h,contents.p,map,B,u64(total)*F};
@@ -157,6 +218,9 @@
             return ok;
         };
         Volume restored(ro);TRY(restored.open());
+        // A kernel snapshot can contain the transient fs_si pointer.
+        // It has no on-disk meaning and must not be restored to media.
+        memset(restored.sb.p+848,0,8);
         if(restored.be!=be||restored.F!=F||restored.B!=B||restored.total!=total||
            restored.groups!=groups||restored.ipg!=ipg||restored.fpg!=fpg||
            restored.field(1116)||restored.journalled()||!same(restored.sb.p+144,sb.p+144,8))return corrupt;

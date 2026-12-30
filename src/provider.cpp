@@ -83,7 +83,7 @@ static int read(void*handle,const char*path,u64 offset,void*p,u32 size){
 }
 static int edit(void*handle,const Change&ch){
     ACTIVE;
-    if(readonly(v.h)||v.shared_snapshot)return denied;
+    if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     if(!ch.path||!ch.path[0]||(ch.op==Edit::write&&((!ch.data&&ch.count)||ch.offset>UINT64_MAX-ch.count)))return invalid;
     return v.change(ch);
@@ -104,13 +104,13 @@ static int label(void*handle,char*out,u32 cap,u32*size){
 static int set_label(void*handle,const char*name){
     if(!name)return invalid;
     ACTIVE;
-    if(readonly(v.h)||v.shared_snapshot)return denied;
+    if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     return v.set_label(name);
 }
 static int sync(void*handle){
     ACTIVE;
-    if(readonly(v.h)||v.shared_snapshot)return denied;
+    if(readonly(v.h))return denied;
     return v.flush();
 }
 static int format(const Host*h,u32 variant,const char*name,u32 flags){
@@ -280,7 +280,7 @@ static int mode(void*handle,const char*path,Meta*m){
 static int set_mode(void*handle,const char*path,const Meta*m){
     if(!m||m->structure_bytes<sizeof(Meta))return invalid;
     ACTIVE;
-    if(readonly(v.h)||v.shared_snapshot)return denied;
+    if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     if(Volume::internal_path(path))return denied;
     Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
@@ -315,7 +315,7 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(flags)return unsupported;
     if(Volume::internal_path(path))return denied;
     ACTIVE;
-    if(readonly(v.h)||v.shared_snapshot)return denied;
+    if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
     if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.put_property(n,key,data,size);
@@ -332,7 +332,7 @@ static int set_acl(void*h,const char*p,const void*data,u32 bytes){
     if(!data&&bytes)return invalid;
     if(Volume::internal_path(p))return denied;
     auto handle=h;ACTIVE;
-    if(readonly(v.h)||v.shared_snapshot)return denied;
+    if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(p,n));
     return v.put_property(n,v.field(1312)&Volume::nfs4_flag?Volume::nfs4_key:Volume::access_key,data,bytes);

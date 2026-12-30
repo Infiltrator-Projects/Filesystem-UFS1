@@ -101,3 +101,50 @@ for image in returned/point-*.img;do
     rm /tmp/saved-ufs1.img
     echo "FreeBSD checked provider snapshot, mutation, removal and saved image on $image"
 done
+
+for image in returned/frozen-*.img returned/restored-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    case "$image" in
+        *frozen-*)
+            test "$(cat "$mnt/plain")" = edited
+            test "$(cat "$mnt/stable")" = pinned
+            test "$(dd if="$mnt/shared" bs=1 skip=524288 count=7 2>/dev/null)" = newdata
+            dd if="$mnt/point" of=/tmp/previous.img bs=1m count=64
+            rm "$mnt/point"
+            umount "$mnt"
+            mounted=0
+            check_clean
+            detach
+            device=$(mdconfig -a -t vnode -f /tmp/previous.img -o readonly)
+            check_clean
+            mount -t ufs -o ro "/dev/$device" "$mnt"
+            mounted=1
+            ;;
+    esac
+    test "$(cat "$mnt/plain")" = before
+    test "$(cat "$mnt/stable")" = steady
+    test "$(dd if="$mnt/shared" bs=1 skip=524288 count=7 2>/dev/null)" = olddata
+    detach
+    case "$image" in *frozen-*) rm /tmp/previous.img;; esac
+    echo "FreeBSD verified shared snapshot preservation and native file contents on $image"
+done
+
+for image in returned/orphan-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test ! -e "$mnt/frombsd"
+    printf reusable > "$mnt/frombsd"
+    umount "$mnt"
+    mounted=0
+    check_clean
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    mounted=1
+    test "$(cat "$mnt/frombsd")" = reusable
+    detach
+    echo "FreeBSD checked SUJ orphan reclamation, reuse and remount on $image"
+done

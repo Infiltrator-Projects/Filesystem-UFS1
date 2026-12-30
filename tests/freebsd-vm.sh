@@ -152,6 +152,8 @@ mount -t ufs "/dev/$device" "$mnt"
 attached=1
 printf before > "$mnt/plain"
 printf steady > "$mnt/stable"
+dd if=/dev/zero of="$mnt/shared" bs=1m count=1
+printf olddata | dd of="$mnt/shared" bs=1 seek=524288 conv=notrunc
 mksnap_ffs "$mnt/point"
 printf 'after!' > "$mnt/plain"
 sync

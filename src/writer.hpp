@@ -19,9 +19,10 @@
     bool journalled()const{return field(1312)&suj;}
     bool editable()const{
         const u32 features=field(1312);
-        if(!format_flags(features)||field(1216)||
+        if(!format_flags(features)||(field(1216)&&!(dirty&&journalled()))||
            ((features&softdep)&&dirty&&!journalled()))return false;
-        for(u32 i=1104;i<1196;i+=4)if(field(i)&&i!=1116)return false;
+        for(u32 i=1104;i<1196;i+=4)
+            if(field(i)&&i!=1116&&!(i<1116&&dirty&&journalled()))return false;
         if(field(1116)&&(field(1116)<3||field(1116)>=slots()||dirty||journalled()))return false;
         const u32 contig=field(1316);
         if(field(1308)||field(24)||contig>64||
@@ -370,10 +371,14 @@
         if(field(1116)&&(!allocated(field(1116))||refs[field(1116)]!=1))return corrupt;
         const bool replay=rebuild&&dirty&&journalled();
         Replay proof;bool correcting=false;
-        if(replay)TRY(scan_journal(proof,inodes.p));
+        if(replay){
+            TRY(scan_journal(proof,inodes.p));
+            TRY(find_orphans(proof,inodes.p,refs));
+        }
         TRY(count_directories(inodes.p));
         for(u32 i=2;i<slots();i++){
-            if(allocated(i)!=bool(refs[i]))return corrupt;
+            const bool orphan=replay&&orphans.p&&bit(orphans.p,i);
+            if(allocated(i)!=bool(refs[i]||orphan))return corrupt;
             u8*p=inodes.p+i*128ull;
             if(!allocated(i)){if(r16(p))return unsupported;continue;}
             if(replay&&r16(p+2)!=refs[i]){
@@ -381,7 +386,7 @@
             }
             const u32 type=r16(p)&0170000;
             const u32 flags=r32(p+100);
-            if((type!=0040000&&r32(p+4))||(flags&~0x37001fu))return unsupported;
+            if((type!=0040000&&!orphan&&r32(p+4))||(flags&~0x37001fu))return unsupported;
             const bool snapshot=flags&snapshot_flag;
             if(snapshot!=(i==field(1116)))return corrupt;
             if(snapshot&&(type!=0100000||r64(p+8)%B||r64(p+8)<(ceildiv(total,R)+1)*B))return corrupt;
@@ -444,6 +449,7 @@
             for(u32 k=0;k<1376;k++){
                 auto inside=[&](u32 lo,u32 end){return k>=lo&&k<end;};
                 if(primary_copy&&inside(848,856))continue;
+                if(replay&&(inside(1104,1116)||inside(1216,1220)))continue;
                 if(inside(32,36)||inside(192,208)||(rebuild&&(k==209||inside(680,712)))||
                    inside(212,680)||inside(888,896)||inside(992,1000)||inside(1008,1040)||
                    inside(1072,1080)||inside(1116,1196)||inside(1208,1216)||inside(1352,1356))continue;
@@ -456,6 +462,8 @@
         }
         if(rebuild){
             if(replay){
+                TRY(reclaim_orphans(inodes.p,claims.p,proof));
+                if(orphans.p)correcting=true;
                 for(u32 j=0;j<total;j++)if(isfree(j)!=bit(claims.p,j)){
                     if(isfree(j)||!bit(proof.blocks.p,j))return corrupt;
                 }
@@ -503,6 +511,12 @@
             }
             TRY(flush());corrections.reset();
         }
+        if(orphans.p){
+            for(u32 i=3;i<slots();i++)if(bit(orphans.p,i))
+                mark(used(i/ipg),i%ipg,false);
+            w64(sb.p+1104,0);w32(sb.p+1112,0);w32(sb.p+1216,0);
+            orphans.reset();
+        }
         scatter(rebuilt.p);
         TRY(counts());TRY(flush());
         if(journalled()){
@@ -541,6 +555,10 @@
     }
     int commit(Stage&s,bool relocation){
         if(cancelled(h))return busy;
+        if(shared_snapshot&&field(1116)){
+            if(relocation)return unsupported;
+            TRY(freeze_snapshot(s));if(cancelled(h))return busy;
+        }
         recent.ino=0; // No positive lookup survives an inode-table replacement.
         TRY(flush()); // Staged data and indirect pointers are durable.
         failed=true;
@@ -562,7 +580,7 @@
         scatter(s.map.p);
         TRY(counts());TRY(flush());
         TRY(publish(true,false));TRY(publish(true,true));
-        failed=false;return ok;
+        shared_snapshot=failed=false;return ok;
     }
     // Repack a BSD directory in 512-byte records. Its first sector may
     // fill long before the cylinder group runs out of inodes or data.
@@ -745,7 +763,7 @@
                         u32 f;TRY(pointer(p,j,f));
                         if(!f){backed=false;break;}
                     }
-                    if(backed)return overwrite(n,ch,p);
+                    if(backed&&!shared_snapshot)return overwrite(n,ch,p);
                 }
             }
         }
@@ -820,6 +838,7 @@
         if(bytes>31)return invalid;
         for(u32 i=0;i<bytes;i++)if(name[i]<32||name[i]>126||name[i]=='/')return invalid;
         if(equal(name,label))return ok;
+        if(shared_snapshot){Stage s;TRY(prepare(s));TRY(commit(s,false));}
         failed=true;TRY(publish(false,true));
         memset(sb.p+680,0,32);memcpy(sb.p+680,name,bytes);
         TRY(publish(true,false));TRY(publish(true,true));
@@ -841,6 +860,10 @@
         return ok;
     }
     int store_inode(const Node&n,const u8*p){
+        if(shared_snapshot){
+            Stage s;TRY(prepare(s));memcpy(s.table.p+128ull*n.id,p,128);
+            return commit(s,false);
+        }
         recent.ino=0;failed=true;TRY(publish(false,true));
         TRY(write(ipos(n.id),p,128));TRY(flush());TRY(publish(true,true));failed=false;return ok;
     }
