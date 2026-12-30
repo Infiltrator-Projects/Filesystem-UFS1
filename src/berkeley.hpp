@@ -8,7 +8,7 @@
            spf!=F/512||!cpg||cpg>32||u64(cpg)*spc!=u64(fpg)*spf||
            !field(24)||field(24)%R||field(24)!=align(ceildiv(sectors,spf),R)||
            ipg>2048||ipg%8||ipg%(B/128)||B>8192||F<h.logical_sector_bytes||
-           field(1324)!=UINT32_MAX||field(1320)!=UINT32_MAX||
+           !old_positions(sb.p+1320)||field(856)>32||
            total>INT32_MAX||fpg%R||h.volume_bytes%h.logical_sector_bytes||
            u64(sblk)*F<2*super||sblk%R||cblk!=sblk+ceildiv(super,F)||
            iblk!=cblk+R||cgbytes>B||cgbytes<984+ceildiv(fpg,8)||
@@ -116,21 +116,28 @@
         // Number of cylinders before block and track boundaries repeat.
         u32 cycle=spb;
         for(u32 n=spc;cycle>1&&!(n&1);n>>=1)cycle>>=1;
+        if(cpg%cycle||cycle>32||u64(cpg)*spc/spf>8*(B-988))return unsupported;
+        if(layout.tracks==1||spc*cycle/spb>super-1380||layout.sectors>256*spb)cycle=0;
         const u32 positions=spc*cycle/spb;
-        if(cpg%cycle||cycle>32||positions>super-1380)return unsupported;
         fpg=cpg*spc/spf;cgbytes=align(988+ceildiv(fpg,8),F);
         sblk=2*super/F;cblk=sblk+super/F;iblk=cblk+R;
         total=h.volume_bytes/F;groups=ceildiv(total,fpg);
         const u32 inodes_per_block=B/128;
         const u64 overhead=u64(groups)*(iblk+2048*128/F);
-        if(cgbytes>B)return unsupported;
+        if(cgbytes>B||!total||!groups)return unsupported;
         // VAX mkfs rounds a nonpositive estimate up to one inode
         // block. Clamp before subtraction on very small partitions.
         const u64 space=total>overhead?total-overhead:0;
-        const u64 estimate=max(1,space*F/max(2048,F)/inodes_per_block);
+        const auto density=layout.density?layout.density:max(2048,F);
+        const u64 estimate=max(1,space*F/density/inodes_per_block);
         ipg=min(2048,(estimate/groups+1)*inodes_per_block);
         dblk=iblk+ipg*128/F;
-        const u32 cylinders=ceildiv(u64(total)*spf,spc),summary=align(groups*16,F);
+        u32 cylinders=ceildiv(u64(total)*spf,spc);
+        if(layout.density&&groups>1&&limit(groups-1)<dblk+stride*((groups-1)%heads)){
+            --groups;total=groups*fpg;cylinders=groups*cpg;
+        }
+        if(u64(groups)*ipg>UINT32_MAX)return unsupported;
+        const u32 summary=align(groups*16,F);
         if(align(dblk+summary/F,R)+R+1>limit(0)||
            limit(groups-1)<=dblk+stride*((groups-1)%heads)||
            dblk+stride*min(heads-1,groups-1)>=fpg)return unsupported;
@@ -140,7 +147,7 @@
         set(8,sblk);set(12,cblk);set(16,iblk);set(20,dblk);
         set(24,stride);set(28,0u-heads);set(32,stamp);set(36,total);
         set(40,total-dblk-summary/F-(groups-1)*(dblk-sblk));set(44,groups);
-        set(48,B);set(52,F);set(56,R);set(60,10);set(64,4);set(68,60);
+        set(48,B);set(52,F);set(56,R);set(60,layout.minfree);set(64,4);set(68,layout.rps);
         set(72,0u-B);set(76,0u-F);set(80,__builtin_ctz(B));set(84,__builtin_ctz(F));set(88,1);
         set(92,F/4);set(96,__builtin_ctz(R));set(100,__builtin_ctz(spf));
         set(104,align(1380+positions,F));set(108,0u-B/16);
@@ -151,7 +158,7 @@
         set(180,cpg);set(184,ipg);set(188,fpg);set(856,cycle);set(1372,magic);
         // Chain the blocks by cylinder and eighth-track position. On
         // non-power-of-two geometries this covers several cylinders.
-        memset(sb.p+860,255,512);
+        if(cycle)memset(sb.p+860,255,512);
         for(u32 j=positions;j-->0;){
             const u32 sector=j*spb,cyl=sector/spc,rot=sector%layout.sectors*8/layout.sectors;
             auto head=sb.p+860+2*(8*cyl+rot);

@@ -754,6 +754,7 @@
         TRY(commit(stage,false));TRY(check());number=changes;return ok;
     }
     int recover(u64&number,bool explicit_repair=false){
+        if(trial.writes)return explicit_repair?apply_salvage(number):unsupported;
         // Preen cannot decide whether to preserve an empty orphan.
         if(classic&&lost_empty&&!explicit_repair)return unsupported;
         if(damaged_words){
@@ -819,6 +820,7 @@
     // fragments in memory before modifying the live allocation map.
     struct Stage {Buffer table,map,inodes,retire,small_root,snapshot_pages;};
 #include "quotas.hpp"
+#include "salvage.hpp"
     int prepare(Stage&s){
         TRY(table(s.table));TRY(s.map.alloc(h,ceildiv(total,8)));
         TRY(s.inodes.alloc(h,slots()/8,false));gather(s.map.p);
@@ -1090,7 +1092,7 @@
         if(symbolic&&(!ch.to||!*ch.to||len(ch.to)>=1024))return invalid;
         if(!ch.path||*ch.path!='/'||!ch.path[1])return invalid;
         u32 parent=0;
-        Node n;int status=find(ch.path,n,&parent);
+        Node n;int status=find(ch.path,n,&parent,ch.op==Edit::write||ch.op==Edit::shrink);
         const char*leaf=ch.path+1;
         for(const char*t=leaf;*t;t++)if(*t=='/')leaf=t+1;
         if(create){
@@ -1155,7 +1157,8 @@
                     if(other.id==journal||other.attrs&(immutable|append_only|no_unlink|snapshot_flag))return denied;
                     if(other.id==2||quota_inode(other.id)||(other.type==dir)!=(n.type==dir))return denied;
                 }else if(rc!=missing)return rc;
-                if(n.type==dir){
+                if(n.type==dir&&classic)TRY(valid_parent(n.id,dest));
+                if(n.type==dir&&!classic){
                     const char*a=ch.path,*b=ch.to;
                     while(*a&&*a==*b){++a;++b;}
                     if(!*a&&*b=='/')return invalid;

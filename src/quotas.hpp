@@ -4,6 +4,7 @@
     static u32 mount_options(const Host&host){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return 0;
         if(!ifs_fs_format_id_equal(host.options_format_id,id))return UINT32_MAX;
+        if(host.options_bytes==7&&same(host.options_data,"salvage",7))return 8;
         const char*options[]={"","userquota","groupquota","userquota,groupquota",
             "rename_replace","userquota,rename_replace","groupquota,rename_replace",
             "userquota,groupquota,rename_replace"};

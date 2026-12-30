@@ -18,16 +18,45 @@ struct Volume : Session {
     static constexpr u32 berkeley=3,berkeley43=4;
     // Each pair selects 4.2 then 4.3. Geometry is a formatter
     // parameter only. No selector is written into the filesystem.
-    struct BerkeleyLayout {u32 sectors,tracks,block,fragment,cylinders;};
+    struct BerkeleyLayout {
+        u32 sectors,tracks,block,fragment,cylinders;
+        u32 minfree,rps,density;
+    };
+    // Same positional inputs as VAX mkfs, with the capacity supplied
+    // by the partition and the 4.3 optimisation selected by flags.
+    static bool mkfs_parameters(const Host&host,BerkeleyLayout&geometry){
+        if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_data||
+           host.options_bytes<20||host.options_bytes>96||
+           !ifs_fs_format_id_equal(host.options_format_id,id)||
+           !same(host.options_data,"mkfs=",5))return false;
+        const auto data=(const u8*)host.options_data;
+        u32 values[8]{},at=5;
+        for(u32 i=0;i<8;i++){
+            u32 first=at;
+            while(at<host.options_bytes&&data[at]>='0'&&data[at]<='9'){
+                const u64 next=10ull*values[i]+data[at++]-'0';
+                if(next>INT32_MAX)return false;
+                values[i]=next;
+            }
+            if(first==at||(i!=7&&(at==host.options_bytes||data[at++]!=',')))return false;
+        }
+        if(at!=host.options_bytes||!values[0]||!values[1]||!values[4]||values[4]>32||
+           (values[2]!=4096&&values[2]!=8192)||!power(values[3])||values[3]<512||
+           values[3]>values[2]||values[2]/values[3]>8||values[5]>99||!values[6]||
+           !values[7]||u64(values[0])*values[1]>1000000)return false;
+        geometry={values[0],values[1],values[2],values[3],values[4],values[5],values[6],values[7]};
+        return true;
+    }
     static constexpr BerkeleyLayout vax_layouts[]={
-        {32,16,8192,1024,16},{32,16,4096,512,8},{32,8,8192,2048,16},
-        {32,16,4096,4096,8},{22,19,4096,1024,16},{51,14,8192,1024,16}
+        {32,16,8192,1024,16,10,60,0},{32,16,4096,512,8,10,60,0},{32,8,8192,2048,16,10,60,0},
+        {32,16,4096,4096,8,10,60,0},{22,19,4096,1024,16,10,60,0},{51,14,8192,1024,16,10,60,0}
     };
     static constexpr u32 berkeley_limit=berkeley+2*sizeof(vax_layouts)/sizeof(*vax_layouts);
     // The fixed-group layout uses the last entries of the old
     // rotational table where later descendants store format flags.
     static bool old_positions(const u8*p){
-        return fs::r32(p)==UINT32_MAX&&fs::r32(p+4)==UINT32_MAX&&fs::r32(p+36)==UINT32_MAX;
+        const u32 value=fs::r32(p);
+        return (!value||value==UINT32_MAX)&&fs::r32(p+4)==value&&fs::r32(p+36)==value;
     }
     static bool early_geometry(const u8*p){
         return fs::r32(p+48)<=8192&&fs::r32(p+24);
@@ -68,7 +97,7 @@ struct Volume : Session {
     u8* avail(u32 g=0)const{auto p=cg(g);return p+(fixed_group(p)?984:r32(p+96));}
     bool isfree(u32 f)const{return bit(avail(f/fpg),f%fpg);}
     u64 ipos(u32 number)const{return (base(number/ipg)+iblk)*F+u64(number%ipg)*128ull;}
-    int open(const u8*validated_copy=nullptr,bool prior_restore=false){
+    int open(const u8*validated_copy=nullptr,bool prior_restore=false,bool layout_only=false){
         TRY(sb.alloc(h,super,false));
         if(validated_copy)memcpy(sb.p,validated_copy,super);
         else TRY(read(super,sb.p,super));
@@ -94,7 +123,7 @@ struct Volume : Session {
             bool fixed=fixed_group(p);
             if(!g)classic=fixed;
             if(fixed!=classic)return corrupt;
-            if(fixed&&(field(1356)!=UINT32_MAX||cgbytes<984||ipg>2048||r32(p+980)!=cg_magic))return corrupt;
+            if(fixed&&((field(856)?field(1356)!=UINT32_MAX:field(1356)!=0)||cgbytes<984||ipg>2048||r32(p+980)!=cg_magic))return corrupt;
             const u32 n=r32(p+20),i=fixed?724:r32(p+92),b=fixed?984:r32(p+96);
             if(r32(p+12)!=g||
                i<100||b>cgbytes||i+ceildiv(ipg,8)>b||b+ceildiv(n,8)>cgbytes)return corrupt;
@@ -118,6 +147,8 @@ struct Volume : Session {
                 return open_restore_source();
             }
             if(!editable())return denied;
+            if(layout_only)return original?ok:unsupported;
+            if(mount_options(h)==8)return start_salvage();
             TRY(audit(dirty,false,original,prior_restore));
         }
         return ok;
@@ -290,10 +321,11 @@ struct Volume : Session {
         char name[256];
     };
     mutable Lookup recent{};
-    int find(const char*path,Node&n,u32*parent=nullptr)const{
+#include "namei.hpp"
+    int find(const char*path,Node&n,u32*parent=nullptr,bool follow_last=false)const{
         if(parent)*parent=2;
         if(!path||*path!='/')return invalid;
-        if(classic&&len(path)>=1024)return invalid;
+        if(classic)return bsd_find(path,n,parent,follow_last);
         const char*root_path=path;
         if(recent.ino&&equal(path+1,recent.name)){
             n.id=recent.ino;n.type=file;n.mode=recent.mode;n.uid=recent.uid;

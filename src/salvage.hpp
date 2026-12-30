@@ -1,0 +1,404 @@
+    // SPDX-License-Identifier: GPL-3.0-or-later
+    // An opt-in, offline, preserving fsck for Berkeley FFS. Ordinary
+    // mounts and automatic preen never select an owner for shared data.
+    // The sandbox contains the exact sectors read during reconstruction,
+    // including indirect blocks, plus just the sectors that would change.
+    struct Trial {
+        struct Input {u64 pos;u32 chain,output;u8 bytes[512];};
+        struct Output {u32 input;u8 bytes[512];};
+        Buffer inputs,outputs,heads;
+        u32 reads=0,writes=0;
+        const Host*source=nullptr;
+        int error=0;
+        template<class T> int reserve(Buffer&buf,u32 count){
+            if(count<buf.size/sizeof(T))return ok;
+            if(count>=1u<<30)return nomem;
+            Buffer next;TRY(next.alloc(*source,sizeof(T)*max(64,u64(count)*2),false));
+            if(count)memcpy(next.p,buf.p,buf.size);
+            buf.reset();buf.p=next.p;next.p=nullptr;buf.size=next.size;buf.owner=source;
+            return ok;
+        }
+        Input&input(u32 i){return ((Input*)inputs.p)[i];}
+        Output&output(u32 i){return ((Output*)outputs.p)[i];}
+        u32&bucket(u64 pos){return ((u32*)heads.p)[(pos>>9)%(heads.size/4)];}
+        int transfer(u64 pos,u8*dst,const u8*src,u32 n){
+            if(pos%512||n%512||pos>source->volume_bytes||n>source->volume_bytes-pos)return invalid;
+            for(u32 k=0;k<n;k+=512,pos+=512){
+                if(cancelled(*source))return busy;
+                if(!heads.p||reads>=heads.size/2){
+                    TRY(heads.alloc(*source,max(4096,u64(reads)*4)));
+                    for(u32 j=0;j<reads;j++){
+                        auto&entry=input(j);auto&root=bucket(entry.pos);
+                        entry.chain=root;root=j+1;
+                    }
+                }
+                auto&root=bucket(pos);
+                u32 i=root;
+                while(i&&input(i-1).pos!=pos)i=input(i-1).chain;
+                if(!i){
+                    TRY(reserve<Input>(inputs,reads));
+                    auto&entry=input(reads);
+                    if(source->read_at(source->context,pos,entry.bytes,512))return io;
+                    entry.pos=pos;entry.chain=root;entry.output=0;root=i=++reads;
+                }
+                auto&entry=input(i-1);
+                auto current=entry.output?output(entry.output-1).bytes:entry.bytes;
+                if(dst)memcpy(dst+k,current,512);
+                else if(!same(current,src+k,512)){
+                    // Preserve dependency order even for a second update
+                    // of the same sector (four inodes can share it).
+                    TRY(reserve<Output>(outputs,writes));
+                    auto&row=output(writes);row.input=i-1;
+                    memcpy(row.bytes,src+k,512);entry.output=++writes;
+                }
+            }
+            return ok;
+        }
+        Host shadow(const Host&original){
+            source=&original;
+            Host view=original;
+            view.context=this;view.capabilities=IFS_FS_HOST_EXCLUSIVE|IFS_FS_HOST_DURABLE|IFS_FS_HOST_CANCEL;
+            view.options_data=nullptr;view.options_bytes=0;view.options_format_id=nullptr;
+            view.cancelled=[](void*c){return int(cancelled(*((Trial*)c)->source));};
+            view.read_at=[](void*c,u64 pos,void*p,u32 n){
+                auto&t=*(Trial*)c;return t.error=t.transfer(pos,(u8*)p,nullptr,n);
+            };
+            view.write_at=[](void*c,u64 pos,const void*p,u32 n){
+                auto&t=*(Trial*)c;return t.error=t.transfer(pos,nullptr,(const u8*)p,n);
+            };
+            view.flush=[](void*){return 0;};
+            view.allocate=[](void*c,size_t n){auto h=((Trial*)c)->source;return h->allocate(h->context,n);};
+            view.release=[](void*c,void*p){auto h=((Trial*)c)->source;h->release(h->context,p);};
+            view.realtime_ns=nullptr;view.monotonic_ns=nullptr;view.random_bytes=nullptr;view.discard=nullptr;
+            return view;
+        }
+        int confirm(){
+            u8 page[512];
+            for(u32 i=0;i<reads;i++){
+                if(cancelled(*source))return busy;
+                auto&r=input(i);
+                if(source->read_at(source->context,r.pos,page,512))return io;
+                if(!same(r.bytes,page,512))return corrupt;
+            }
+            return ok;
+        }
+        void clear(){inputs.reset();outputs.reset();heads.reset();reads=writes=0;}
+    } trial;
+    // Rebuild allocation independently of the old free maps. System
+    // fragments, data, directories and indirect pages have distinct roles.
+    // Never resolve a cross-role collision by interpreting data as metadata.
+    int role_map(Buffer&roles){
+        TRY(roles.alloc(h,total));
+        for(u32 g=0;g<groups;g++){
+            const auto start=base(g)+(g?sblk:0),stop=base(g)+(g?dblk:first_data());
+            if(stop>total||start>=stop)return corrupt;
+            memset(roles.p+start,1,stop-start);
+        }
+        return ok;
+    }
+    int survey(Stage&s,Buffer&roles,bool final){
+        TRY(role_map(roles));
+        for(u32 g=0;g<groups;g++)memset(avail(g),0,ceildiv(limit(g),8));
+        for(u32 i=2;i<slots();i++){
+            if(cancelled(h))return busy;
+            auto p=s.table.p+128ull*i;
+            const auto type=r16(p)&0170000;
+            if(!type){
+                // Only clear incomplete, untyped inodes with no payload,
+                // address or owner claim. Preserve generation words.
+                if(r16(p)||r64(p+8)||r32(p+104)){
+                    if(r64(p+8)||r32(p+104))return corrupt;
+                    for(u32 j=40;j<100;j+=4)if(r32(p+j))return corrupt;
+                    memset(p,0,108);
+                }
+                mark(s.inodes.p,i,false);continue;
+            }
+            mark(s.inodes.p,i,true);
+            if(r32(p+100)||r64(p+8)>INT32_MAX)return corrupt;
+            if(type==0020000||type==0060000||type==0140000){
+                if(r64(p+8))return corrupt;
+                for(u32 j=type==0140000?40:44;j<100;j+=4)if(r32(p+j))return corrupt;
+                w32(p+104,0);continue;
+            }
+            if(type!=0100000&&type!=0040000&&type!=0120000)return unsupported;
+            const u64 bytes=r64(p+8);
+            if(type==0120000&&(!bytes||bytes>=1024))return corrupt;
+            if(type==0040000&&(!bytes||bytes>max_directory))return corrupt;
+            u64 blocks=0,leaves=0;
+            auto own=[&](u32 f,u32 count,u8 role){
+                TRY(valid(f,count));
+                for(u32 k=0;k<count;k++){
+                    auto&before=roles.p[f+k];
+                    if(before&&(final||before!=role||role==3))return corrupt;
+                    before=role;
+                }
+                blocks+=u64(count)*(F/512);
+                return ok;
+            };
+            TRY(allocated_tree(p,bytes,[&](u8*ptr,u64 j){
+                leaves++;return own(r32(ptr),fragments(bytes,j),type==0040000?3:2);
+            },[&](u8*ptr,u8*){return own(r32(ptr),R,4);}));
+            if(blocks>INT32_MAX||(type!=0100000&&leaves!=ceildiv(bytes,B)))return corrupt;
+            w32(p+104,blocks);
+        }
+        mark(s.inodes.p,0,true);mark(s.inodes.p,1,true);
+        for(u32 f=0;f<total;f++)mark(s.map.p,f,!roles.p[f]&&(final||bit(s.map.p,f)));
+        return ok;
+    }
+    // The first claimant retains the observed fragments. Later claimants
+    // get independent, byte-identical copies. Copy changed index ancestors
+    // to free storage too, never patch a shared indirect block in place.
+    int split_claims(Stage&s){
+        Buffer seen;TRY(seen.alloc(h,ceildiv(total,8)));
+        for(u32 i=2;i<slots();i++){
+            const auto p=s.table.p+128ull*i;
+            const auto type=r16(p)&0170000;
+            if(type!=0100000&&type!=0120000&&type!=0040000)continue;
+            const u64 bytes=r64(p+8),fan=B/4;
+            auto visit=[&](auto&self,u8*ptr,u64 start,u64 span,u32 level)->int{
+                const u32 f=r32(ptr);if(!f)return ok;
+                if(cancelled(h))return busy;
+                const auto count=level?R:fragments(bytes,start);
+                bool changed=false;
+                for(u32 j=0;j<count;j++){changed|=bit(seen.p,f+j);mark(seen.p,f+j,true);}
+                if(!changed&&!level)return ok;
+                Buffer page;TRY(page.alloc(h,count*F,false));TRY(read(u64(f)*F,page.p,count*F));
+                if(level){
+                    for(u32 j=0;j<fan;j++){
+                        auto child=page.p+4*j;const auto before=r32(child);
+                        if(!before)continue;
+                        TRY(self(self,child,start+j*(span/fan),span/fan,level-1));
+                        changed|=before!=r32(child);
+                    }
+                }
+                if(changed){
+                    const u32 dest=take(s.map.p,count);if(!dest)return full;
+                    TRY(write(u64(dest)*F,page.p,count*F));w32(ptr,dest);
+                }
+                return ok;
+            };
+            for(u32 j=0;j<12;j++)TRY(visit(visit,p+40+4*j,j,1,0));
+            u64 start=12,span=fan;
+            for(u32 k=1;k<=3;k++,start+=span,span*=fan)TRY(visit(visit,p+84+4*k,start,span,k));
+        }
+        return ok;
+    }
+    struct Vertex {
+        u32 parent,incoming,first,last,links,old_parent,colour;
+        bool folder,changed,attach;
+    };
+    struct Edge {u32 child,next;char name[256];};
+    // Build the graph from forward names only. A corrupt ".." cannot
+    // move a well-named subtree. Never choose between competing names
+    // for the same directory or two different objects under one name.
+    int repair_names(Stage&s){
+        Buffer vertices,edges,page;
+        TRY(vertices.alloc(h,u64(slots())*sizeof(Vertex)));
+        auto v=(Vertex*)vertices.p;
+        u32 count=0,lost=0,width=0;
+        for(u32 i=slots();i;i/=10)++width;
+        for(u32 i=2;i<slots();i++){
+            v[i].folder=(r16(s.table.p+128ull*i)&0170000)==0040000;
+            v[i].links=v[i].folder?2:0;
+        }
+        if(!v[2].folder)return corrupt;
+        v[2].parent=2;
+        auto entry=[&](u32 idx)->Edge&{return ((Edge*)edges.p)[idx-1];};
+        auto known=[&](u32 d,const char*name){
+            for(u32 k=v[d].first;k;k=entry(k).next)
+                if(entry(k).child&&equal(entry(k).name,name))return true;
+            return false;
+        };
+        auto insert=[&](u32 d,u32 i,const char*name){
+            if(i<3||i>=slots()||!bit(s.inodes.p,i)||known(d,name))return corrupt;
+            if(u64(count)*sizeof(Edge)==edges.size){
+                if(count>=1u<<30)return nomem;
+                Buffer more;TRY(more.alloc(h,max(32,u64(count)*2)*sizeof(Edge),false));
+                if(count)memcpy(more.p,edges.p,edges.size);
+                edges.reset();edges.p=more.p;more.p=nullptr;edges.owner=&h;edges.size=more.size;
+            }
+            auto&row=entry(++count);
+            row.next=0;row.child=i;memcpy(row.name,name,len(name)+1);
+            if(v[d].last)entry(v[d].last).next=count;
+            else v[d].first=count;
+            v[d].last=count;
+            if(v[i].folder){
+                if(v[i].parent)return corrupt;
+                v[i].parent=d;v[i].incoming=count;
+                if(++v[d].links>32767)return full;
+            }else if(++v[i].links>32767)return full;
+            return ok;
+        };
+        TRY(page.alloc(h,512,false));
+        for(u32 d=2;d<slots();d++){
+            if(!v[d].folder)continue;
+            auto p=s.table.p+128ull*d;
+            const u64 size=r64(p+8);
+            bool dot=false,dotdot=false;
+            for(u64 off=0;off<size;off+=512){
+                if(cancelled(h))return busy;
+                u32 f=0;TRY(pointer(p,off/B,f));
+                if(!f)return corrupt;
+                TRY(read(u64(f)*F+off%B,page.p,512));
+                for(u32 k=0;k<512;){
+                    if(512-k<8)return corrupt;
+                    auto row=page.p+k;
+                    const u32 i=r32(row),n=r16(row+6);
+                    u32 span=r16(row+4);
+                    if(span<8||span%4||span>512-k){
+                        // The first two slots have fixed positions. For
+                        // other broken spans only consume a zero-filled
+                        // tail, never scan payload for guessed live names.
+                        bool zero=true;
+                        const u32 start=i?8+n+1:8;
+                        if(start>512-k)return corrupt;
+                        for(u32 j=start;j<512-k;j++)if(row[j])zero=false;
+                        if(zero)span=512-k;
+                        else if(!off&&(k==0||k==12)&&(!i||(n<=2&&row[8]=='.')))span=12;
+                        else return corrupt;
+                        v[d].changed=true;
+                    }
+                    if(!i){
+                        if(off+k<24)v[d].changed=true;
+                        k+=span;continue;
+                    }
+                    if(!n||n>255||9+n>span||off+k+8+n>size)return corrupt;
+                    char name[256];memcpy(name,row+8,n);name[n]=0;
+                    for(u32 j=0;j<n;j++)if(!name[j]||name[j]=='/')return corrupt;
+                    if(row[8+n])v[d].changed=true;
+                    if(equal(name,".")){
+                        if(dot||off+k||i!=d||span!=12)v[d].changed=true;
+                        dot=true;
+                    }else if(equal(name,"..")){
+                        if(dotdot||off+k!=12)v[d].changed=true;
+                        v[d].old_parent=i;dotdot=true;
+                    }else{
+                        if(i>=slots()||i<3)return corrupt;
+                        TRY(insert(d,i,name));
+                        if(d==2&&equal(name,"lost+found"))lost=i;
+                    }
+                    k+=span;
+                }
+            }
+            if(!dot||!dotdot)v[d].changed=true;
+        }
+        // With at most one incoming edge per directory, each disconnected
+        // component has either a unique root or one cycle. Break only the
+        // inbound arc of the lowest numbered cycle member.
+        v[2].colour=2;
+        bool need=false;
+        for(u32 i=3;i<slots();i++){
+            if(!v[i].folder||v[i].colour)continue;
+            u32 j=i;
+            while(j&&!v[j].colour){v[j].colour=i;j=v[j].parent;}
+            if(j&&v[j].colour==i){
+                u32 anchor=j;
+                for(u32 k=v[j].parent;k!=j;k=v[k].parent)anchor=min(anchor,k);
+                auto&root=v[anchor];auto&previous=v[root.parent];
+                entry(root.incoming).child=0;--previous.links;previous.changed=true;
+                root.parent=root.incoming=0;
+            }
+        }
+        for(u32 i=3;i<slots();i++)if(bit(s.inodes.p,i)&&(v[i].folder?!v[i].parent:!v[i].links)){
+            v[i].attach=true;need=true;
+        }
+        u32 added=0;
+        if(need&&!lost){
+            for(u32 i=3;i<slots();i++)if(!bit(s.inodes.p,i)){lost=i;break;}
+            if(!lost)return full;
+            auto p=s.table.p+128ull*lost;memset(p,0,108);w16(p,0040755);
+            mark(s.inodes.p,lost,true);
+            v[lost].folder=v[lost].changed=v[2].changed=true;v[lost].links=2;
+            TRY(insert(2,lost,"lost+found"));added=lost;
+        }
+        if(need&&!v[lost].folder)return corrupt;
+        for(u32 i=3;i<slots();i++)if(v[i].attach){
+            char name[24]={'#'};u32 idnum=i;
+            for(u32 k=width;k;k--){name[k]=char('0'+idnum%10);idnum/=10;}
+            for(u32 suffix=1;known(lost,name);suffix++){
+                if(!suffix)return full;
+                name[width+1]='.';
+                u32 digits=0;
+                for(u32 k=suffix;k;k/=10)digits++;
+                name[width+2+digits]=0;
+                for(u32 k=suffix;k;k/=10)name[width+1+digits--]=char('0'+k%10);
+            }
+            TRY(insert(lost,i,name));v[lost].changed=true;
+        }
+        for(u32 d=2;d<slots();d++){
+            if(!bit(s.inodes.p,d))continue;
+            auto p=s.table.p+128ull*d;w16(p+2,v[d].links);
+            if(!v[d].folder||(!v[d].changed&&v[d].old_parent==v[d].parent))continue;
+            // Measure and pack in two passes. A recovered directory can
+            // grow across fragment, block and indirect pointer boundaries.
+            Buffer packed;
+            for(int pass=0;pass<=1;pass++){
+                u64 at=0,last=0;
+                auto append=[&](u32 child,const char*name){
+                    const u32 bytes=align(9+len(name),4);
+                    if(at%512+bytes>512){
+                        if(pass)w16(packed.p+last+4,align(at,512)-last);
+                        at=align(at,512);
+                    }
+                    if(at+bytes>max_directory)return full;
+                    if(pass)directory_record(packed.p+at,child,name,bytes,0);
+                    last=at;at+=bytes;return ok;
+                };
+                TRY(append(d,"."));TRY(append(v[d].parent,".."));
+                for(u32 k=v[d].first;k;k=entry(k).next)if(entry(k).child)
+                    TRY(append(entry(k).child,entry(k).name));
+                if(!pass)TRY(packed.alloc(h,align(at,512)));
+                else w16(packed.p+last+4,packed.size-last);
+            }
+            TRY(resize(s,p,packed.size,{Edit::write,nullptr,nullptr,0,packed.p,u32(packed.size)}));
+        }
+        // Publish an interrupted cycle cut before linking its new root.
+        // Install a new destination before advertising it in root.
+        TRY(flush());
+        auto install=[&](u32 i){return write(ipos(i),s.table.p+128ull*i,128);};
+        for(u32 i=3;i<slots();i++)if(i!=lost)TRY(install(i));
+        // The native first choice, inode 3, shares its sector with
+        // root. Publish both pointers in the same transfer in that case.
+        if(added==3)return write(ipos(2),s.table.p+256,256);
+        if(lost)TRY(install(lost));
+        if(added)TRY(flush());
+        TRY(install(2));return flush();
+    }
+    int plan_berkeley(){
+        Stage s;Buffer roles;
+        TRY(prepare(s));TRY(survey(s,roles,false));
+        TRY(split_claims(s));TRY(repair_names(s));
+        TRY(survey(s,roles,true));
+        for(u32 g=0;g<groups;g++)memcpy(used(g),s.inodes.p+g*(ipg/8),ipg/8);
+        scatter(s.map.p);TRY(count_directories(s.table.p));TRY(counts());TRY(publish(true,true));
+        // Require a fresh, strict, read-only mount of all proposed bytes.
+        return check();
+    }
+    int start_salvage(){
+        if(!classic||be||h.logical_sector_bytes!=512)return unsupported;
+        auto sandbox=trial.shadow(h);Volume candidate(sandbox);
+        TRY(candidate.open(nullptr,false,true));
+        if(!candidate.classic||!same(sb.p,candidate.sb.p,super)||
+           cgs.size!=candidate.cgs.size||!same(cgs.p,candidate.cgs.p,cgs.size))return corrupt;
+        const int rc=candidate.plan_berkeley();
+        if(rc)return trial.error?trial.error:rc;
+        dirty=trial.writes!=0;
+        if(!dirty)trial.clear();
+        return ok;
+    }
+    int apply_salvage(u64&number){
+        TRY(trial.confirm());
+        failed=true;
+        for(u32 i=0;i<trial.writes;i++){
+            if(cancelled(h))return busy;
+            const auto&row=trial.output(i);
+            auto pos=trial.input(row.input).pos;
+            TRY(write(pos,row.bytes,512));TRY(flush());TRY(verify(pos,row.bytes,512));
+        }
+        Volume fresh(h);
+        TRY(fresh.open(nullptr,false,true));TRY(fresh.check());
+        if(cgs.size!=fresh.cgs.size)return corrupt;
+        memcpy(sb.p,fresh.sb.p,super);memcpy(cgs.p,fresh.cgs.p,cgs.size);
+        info=fresh.info;folder_counts.reset();recent.ino=0;dirty=failed=false;
+        number=trial.writes;trial.clear();return ok;
+    }

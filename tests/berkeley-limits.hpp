@@ -65,6 +65,29 @@ static void berkeley_limits(Driver&d,u32 variant){
             c->rename(v,"/move","/keep")&&c->rename(v,"/move","/move/k"));
     REQUIRE(writes==disk.io.writes);
     OK(c->rename(v,"/move","/sub/old"));OK(c->rename(v,"/keep","/sub/old/k"));
+    OK(c->create(v,"/walk",IFS_FS_ENTRY_DIRECTORY));
+    OK(c->create(v,"/walk/child",IFS_FS_ENTRY_DIRECTORY));
+    OK(m->symlink(v,"/walk/child/up","../."));
+    OK(m->symlink(v,"/absolute","/walk/child"));
+    OK(c->create(v,"/absolute/up/payload",IFS_FS_ENTRY_FILE));
+    OK(m->symlink(v,"/absolute/item","up/payload"));
+    OK(c->write(v,"/absolute/item",0,"linked",6));
+    char target[32]{};u32 size=0;
+    OK(m->readlink(v,"/absolute/item",target,sizeof target,&size));REQUIRE(!std::strcmp(target,"up/payload"));
+    OK(c->read(v,"/walk//./child/../payload",0,target,6));REQUIRE(!std::memcmp(target,"linked",6));
+    OK(c->truncate(v,"/absolute/item",3));OK(c->stat(v,"/walk/payload",&entry));REQUIRE(entry.size_bytes==3);
+    OK(m->symlink(v,"/cycle","cycle"));OK(m->symlink(v,"/dangling","absent"));
+    for(u32 i=0;i<9;i++){
+        char name[8]={'/','z',char('1'+i),0},to[8]={'z',char('0'+i),0};
+        OK(m->symlink(v,name,i?to:"/walk/payload"));
+    }
+    OK(c->read(v,"/z8",0,target,3));REQUIRE(!std::memcmp(target,"lin",3));
+    writes=disk.io.writes;
+    REQUIRE(c->read(v,"/z9",0,target,1)!=0&&c->read(v,"/cycle",0,target,1)!=0);
+    REQUIRE(c->read(v,"/dangling",0,target,1)==IFS_FS_NOT_FOUND);
+    REQUIRE(c->rename(v,"/walk","/absolute/below")!=0);
+    REQUIRE(c->rename(v,"/walk/payload","/absolute/..")!=0&&disk.io.writes==writes);
+    OK(c->remove(v,"/absolute/item"));OK(c->stat(v,"/walk/payload",&entry));
     char path[1026]{};u32 n=0;
     for(int i=0;i<4;i++){
         path[n++]='/';

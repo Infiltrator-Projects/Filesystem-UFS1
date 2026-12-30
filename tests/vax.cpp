@@ -2,6 +2,7 @@
 // Only the first RA81 partition is presented to the Common V2 host.
 #include "berkeley-reconnect.hpp"
 #include "berkeley-alternates.hpp"
+#include "berkeley-salvage.hpp"
 
 static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool final_check){
     Disk disk(512,15884u*512);
@@ -56,6 +57,8 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         Entry entry{};entry.structure_bytes=sizeof entry;
         REQUIRE(c->stat(v,"/back",&entry)==IFS_FS_NOT_FOUND);
         verify("/sparse","truncated-bsd\n");
+        verify("/second","guest-copy\n");
+        verify("/jump/through","resolved\nnative\n");
         verify("/charged","quota-data\n");
         IfsFsMetadataV2 owner{};owner.structure_bytes=sizeof owner;
         OK(m->get(v,"/charged",&owner));REQUIRE(owner.owner==7);
@@ -123,7 +126,8 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         std::printf("RA81 %s link, sector and phase 5 repair byte exact PASS\n",path);
         std::printf("RA81 %s interrupted relocation recovered PASS\n",path);
         OK(c->unmount(v));
-        char recovered[48],tree[48],manifest[64];
+        char recovered[48],tree[48],manifest[64],cycle[48];
+        salvage_combined(d,disk,rw,false,cycle);
         recover_geometry(d,disk,rw,false);
         recover_names(d,disk,rw,false,recovered);
         recover_tree(d,disk,rw,false,tree);
@@ -131,9 +135,14 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         std::snprintf(manifest,sizeof manifest,"%s.names",path);
         auto names=std::fopen(manifest,"wx");REQUIRE(names);
         REQUIRE(std::fprintf(names,"%s\n%s\n",recovered+1,tree+1)>0);
+        REQUIRE(std::fprintf(names,"%s\n",cycle+1)>0);
         for(auto&folder:dirs)REQUIRE(std::fprintf(names,"%s\n",folder+1)>0);
         REQUIRE(!std::fclose(names));
         OK(c->mount(&rw,&v,&info));
+        OK(m->symlink(v,"/jump","guest"));
+        OK(m->symlink(v,"/guest/through","../resolved"));
+        OK(c->create(v,"/resolved",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/jump/through",0,"resolved\n",9));
         OK(c->create(v,"/sparse",IFS_FS_ENTRY_FILE));
         OK(c->write(v,"/sparse",12*B-1,"ll",2));
         OK(c->write(v,"/sparse",first_double,"discard",7));

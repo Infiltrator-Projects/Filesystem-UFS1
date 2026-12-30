@@ -9,6 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley.cpp -ldl -o "$work/check"
+g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley-parameters.cpp -ldl -o "$work/parameters"
 for release in 42 43;do
 dir="$work/$release"
 mkdir "$dir"
@@ -137,6 +138,9 @@ done
 sha256sum -c checker.sha256
 python3 "$here/berkeley-fsck.py" "$release"
 gcc -w -O1 -std=gnu89 -fcommon -fwrapv -fno-strict-aliasing -include check-host.h adapt-*.c -o check
+./mkfs density.raw 32768 32 5 4096 1024 16 3 75 4096 >density.log
+./mkfs cylinder.raw 65536 128 1 8192 1024 32 20 90 1024 >cylinder.log
+./mkfs odd.raw 65536 25 8 8192 2048 12 0 50 8192 >odd.log
 ./mkfs ra81.img 15884 51 14 8192 1024 16 >ra81.log
 ./mkfs tiny.img 256 >tiny.log
 ./mkfs boot.img 4096 >boot.log
@@ -150,6 +154,9 @@ if [[ $release == 43 ]];then
 fi
 )
 for so in "$@";do
+    "$work/parameters" "$so" "$dir/density.raw" mkfs=32,5,4096,1024,16,3,75,4096 0
+    "$work/parameters" "$so" "$dir/cylinder.raw" mkfs=128,1,8192,1024,32,20,90,1024 0
+    "$work/parameters" "$so" "$dir/odd.raw" mkfs=25,8,8192,2048,12,0,50,8192 0
     BERKELEY_EXCHANGE=1 "$work/check" "$so" "$dir/"*.img
     for volume in "$dir/"*.img.changed; do
         "$dir/ncheck" "$volume" >"$work/names"
