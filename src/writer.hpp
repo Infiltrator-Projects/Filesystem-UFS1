@@ -599,6 +599,7 @@
         // superblock or cylinder group. Re-read the inode trees below.
         TRY(verify(super,sb.p,super));
         for(u32 g=0;g<groups;g++)TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
+        if(restore_primary.p)return complete_restore(number);
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
         failed=true;
         if(shrinks.p)TRY(apply_shrinks());

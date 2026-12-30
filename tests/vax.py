@@ -57,6 +57,7 @@ def boot(first, data):
     # The archive also has a simulator footer outside the RA81 address space.
     with open("root.dsk", "r+b") as root:
         root.truncate(drive_bytes)
+    driver("system")
     child = pexpect.spawn("vax780", ["boot.ini"], echo=False, encoding="latin-1", timeout=90)
     child.delaybeforesend = 0
 
@@ -93,6 +94,9 @@ def boot(first, data):
         if child.expect([r"[\r\n]# ", r"sim> "]):
             raise RuntimeError("Unexpected simulator stop")
         console(child.before)
+        run("cat /ufsproof", ["root-provider"])
+        run("echo root-bsd >>/ufsproof")
+        run("cat /ufsproof", ["root-provider", "root-bsd"])
         run("cd /dev")
         prompt("/bin/sh MAKEDEV ra1")
         run("cd /")
@@ -123,6 +127,8 @@ def boot(first, data):
         run("/etc/umount " + dev)
         check(raw)
         run("sync")
+        run("sync")
+        run("sync")
         child.sendcontrol("e")
         child.expect_exact("sim> ")
         child.sendline("quit")
@@ -130,6 +136,7 @@ def boot(first, data):
         child.close()
         assert child.exitstatus == 0 and not child.signalstatus
         assert Path(data).stat().st_size == drive_bytes
+        driver("reopen")
     except Exception:
         console(child.before or "")
         raise

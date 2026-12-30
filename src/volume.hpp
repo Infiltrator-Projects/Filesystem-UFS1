@@ -68,8 +68,10 @@ struct Volume : Session {
     u8* avail(u32 g=0)const{auto p=cg(g);return p+(fixed_group(p)?984:r32(p+96));}
     bool isfree(u32 f)const{return bit(avail(f/fpg),f%fpg);}
     u64 ipos(u32 number)const{return (base(number/ipg)+iblk)*F+u64(number%ipg)*128ull;}
-    int open(){
-        TRY(sb.alloc(h,super,false));TRY(read(super,sb.p,super));
+    int open(const u8*validated_copy=nullptr){
+        TRY(sb.alloc(h,super,false));
+        if(validated_copy)memcpy(sb.p,validated_copy,super);
+        else TRY(read(super,sb.p,super));
         if(fs::r32(sb.p+1372)!=magic){if(get(sb.p+1372,4,true)!=magic)return missing;be=true;}
         B=field(48);F=field(52);R=field(56);total=field(36);groups=field(44);
         ipg=field(184);fpg=field(188);cgbytes=field(160);
@@ -108,6 +110,8 @@ struct Volume : Session {
         else label[0]=0;
         if(original&&readonly(h))TRY(audit(false));
         if(!readonly(h)){
+            if(!classic&&dirty&&field(1116)&&!validated_copy)
+                return restored_header(restore_primary);
             if(!editable())return denied;
             TRY(audit(dirty,false,original));
         }

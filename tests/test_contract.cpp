@@ -432,6 +432,70 @@ static void interrupted_berkeley(Driver&d,u32 variant){
     }
     std::printf("Berkeley variant %u RA81 cold recovery across eight barriers PASS\n",variant);
 }
+// Interrupt each durable step in the native snapshot restore path.
+// Only the fully written view with matching clean alternates may be
+// finished by repair. A partial data copy is never published as clean.
+static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
+    Disk d(sector,32u<<20);auto rw=d.host(),ro=d.host(true);
+    auto c=driver.c;
+    auto s=(const IfsFsSnapshotOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_SNAPSHOTS);
+    void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
+    std::memset(d.image.data(),0xa5,8192);
+    OK(driver.v->format(&rw,variant,"ORIGIN",flags));
+    OK(c->mount(&rw,&v,&info));
+    OK(c->create(v,"/value",IFS_FS_ENTRY_FILE));
+    OK(c->write(v,"/value",0,"before",6));
+    OK(c->write(v,"/value",512*1024,"indirect",8));
+    u64 id=0;OK(s->create(v,"snapshot",&id));
+    OK(c->write(v,"/value",0,"edited",6));OK(c->truncate(v,"/value",6));
+    OK(c->create(v,"/later",IFS_FS_ENTRY_FILE));OK(c->unmount(v));
+    auto before=d.image;
+    auto field=[&](u32 off){
+        u32 n=0;for(int k=0;k<4;k++)n=n*256+before[8192+off+(variant==1?3-k:k)];
+        return n;
+    };
+    const u64 backup=u64(field(8))*field(52);
+    REQUIRE(backup>=16384&&backup+8192<=d.image.size());
+    for(u32 stop=1;stop<=5;stop++){
+        d.image=before;OK(c->mount(&rw,&v,&info));
+        d.fail_flush=d.io.flushes+stop;
+        REQUIRE(s->revert(v,id,0)!=0);d.fail_flush=0;
+        REQUIRE(c->unmount(v)!=0&&!d.allocated);
+        auto writes=d.io.writes;
+        if(stop<5)REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+        if(stop<=3){
+            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==d.io.writes&&!d.allocated);
+            continue;
+        }
+        if(stop==4){
+            // A foreign volume identity must not authorise publication.
+            d.image[backup+144]^=1;
+            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==d.io.writes);
+            d.image[backup+144]^=1;
+        }
+        OK(c->mount(&rw,&v,&info));u64 repairs=7;
+        char data[8]{};
+        if(stop==4){
+            REQUIRE(c->read(v,"/value",0,data,6)==IFS_FS_BUSY);
+            d.image[backup+680]^=1;
+            REQUIRE(driver.v->repair(v,0,&repairs)!=0&&!repairs&&writes==d.io.writes);
+            d.image[backup+680]^=1;
+            d.cancelled=true;
+            REQUIRE(driver.v->repair(v,0,&repairs)==IFS_FS_BUSY&&writes==d.io.writes);
+            d.cancelled=false;
+        }
+        OK(driver.v->repair(v,0,&repairs));REQUIRE(repairs==(stop==4));
+        writes=d.io.writes;OK(driver.v->repair(v,0,&repairs));REQUIRE(!repairs&&d.io.writes==writes);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        OK(c->read(v,"/value",0,data,6));REQUIRE(!std::memcmp(data,"before",6));
+        OK(c->read(v,"/value",512*1024,data,8));REQUIRE(!std::memcmp(data,"indirect",8));
+        Entry e{};e.structure_bytes=sizeof e;REQUIRE(c->stat(v,"/later",&e)==IFS_FS_NOT_FOUND);
+        IfsFsSnapshotV2 item{};REQUIRE(s->list(v,0,&item)==IFS_FS_END);
+        u64 errors=1;OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!d.allocated&&!std::memcmp(before.data(),d.image.data(),8192));
+    }
+    std::printf("UFS1 snapshot restore five flush boundaries, order %u sectors %u flags %u PASS\n",variant,sector,flags);
+}
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
@@ -473,6 +537,8 @@ int main(int argc,char**argv){
         REQUIRE(api->query_group(i,2,2)==g&&api->query_group(i,1,3)==g);
     }
     for(u32 variant:{13u,14u})interrupted_berkeley(driver,variant);
+    for(u32 variant:{1u,2u})for(u32 sector:{512u,4096u})
+        for(u32 flags:{0u,10u})interrupted_restore(driver,variant,sector,flags);
     auto f=(const IfsFsFormatProfileOpsV2*)ifs_fs_group_v2(api,9);
     IfsFsFormatProfileV2 p{};p.structure_bytes=sizeof p;
     REQUIRE(f);OK(f->get_default(&p));REQUIRE(ifs_fs_format_profile_v2_valid(&p));

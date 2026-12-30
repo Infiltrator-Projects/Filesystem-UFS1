@@ -62,10 +62,62 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare){
     REQUIRE(!std::fclose(out));
     std::printf("RA81 partition %s %s PASS\n",path,prepare?"prepared":"modified and reopened");
 }
+// Exercise an actual system partition too. Only root.dsk is mutable.
+// Save the full kernel and boot prefix from the verified source for
+// comparison after the emulator has returned the disposable clone.
+static void boot_volume(Driver&driver,int version,bool returned){
+    auto c=driver.c;
+    Disk disk(512,15884u*512);auto rw=disk.host(),ro=disk.host(true);
+    // The VAX derives its year from the root superblock. Preserve the
+    // archived epoch so a cold boot cannot move fsck behind the data disk.
+    rw.realtime_ns=[](void*ctx)->u64{
+        auto p=((Disk*)ctx)->image.data()+8192+32;
+        u64 epoch=0;for(int i=3;i>=0;--i)epoch=epoch*256+p[i];
+        return epoch*1000000000;
+    };
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    auto read_partition=[&](const char*path){
+        auto f=std::fopen(path,"rb");REQUIRE(f);
+        REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),f)==disk.image.size());
+        REQUIRE(!std::fclose(f));
+    };
+    auto kernel=[&](){
+        Entry e{};e.structure_bytes=sizeof e;
+        OK(c->stat(v,"/vmunix",&e));REQUIRE(e.size_bytes==(version==42?291840u:407552u));
+        std::vector<u8> all(e.size_bytes);OK(c->read(v,"/vmunix",0,all.data(),all.size()));
+        return all;
+    };
+    read_partition("system.dsk");
+    OK(c->mount(&ro,&v,&info));const auto original=kernel();OK(c->unmount(v));
+    u8 prefix[8192];std::memcpy(prefix,disk.image.data(),sizeof prefix);
+    read_partition("root.dsk");
+    if(!returned){
+        OK(c->mount(&rw,&v,&info));
+        OK(c->create(v,"/ufsproof",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/ufsproof",0,"root-provider\n",14));
+        OK(c->unmount(v));
+    }
+    OK(c->mount(&ro,&v,&info));
+    REQUIRE(kernel()==original&&!std::memcmp(prefix,disk.image.data(),sizeof prefix));
+    char data[32]{};const char*word=returned?"root-provider\nroot-bsd\n":"root-provider\n";
+    OK(c->read(v,"/ufsproof",0,data,std::strlen(word)));REQUIRE(!std::strcmp(data,word));
+    u64 errors=1;OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    if(!returned){
+        auto out=std::fopen("root.dsk","r+b");REQUIRE(out);
+        REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size());
+        REQUIRE(!std::fclose(out));
+    }
+    std::printf("RA81 system partition %s, boot area and entire kernel unchanged PASS\n",
+                returned?"reopened":"edited");
+}
 int main(int argc,char**argv){
     REQUIRE(argc==4);
     Driver d(argv[1],"ufs1");
     const auto version=std::atoi(argv[2]);REQUIRE(version==42||version==43);
+    if(!std::strcmp(argv[3],"system")||!std::strcmp(argv[3],"reopen")){
+        boot_volume(d,version,!std::strcmp(argv[3],"reopen"));return 0;
+    }
     const bool prepare=!std::strcmp(argv[3],"prepare");
     REQUIRE(prepare||!std::strcmp(argv[3],"return"));
     exchange(d,"provider.dsk",version==42?13:14,prepare);

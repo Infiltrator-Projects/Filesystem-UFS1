@@ -52,7 +52,16 @@ int main(int argc,char**argv){
         OK(c->mount(&h,&v,&info));auto before=disk.io.writes;
         REQUIRE(snaps->revert(v,b,0)!=0&&disk.io.writes==before);
         OK(c->unmount(v));disk.image[generation]^=1;
-        OK(c->mount(&h,&v,&info));OK(snaps->remove(v,a));OK(snaps->revert(v,b,0));
+        OK(c->mount(&h,&v,&info));OK(snaps->remove(v,a));
+        // Send FreeBSD a volume completed after a cold restart, and
+        // require the result to match the uninterrupted restore exactly.
+        const auto pending=disk.image;
+        OK(snaps->revert(v,b,0));OK(c->unmount(v));const auto clean=disk.image;
+        disk.image=pending;OK(c->mount(&h,&v,&info));disk.fail_flush=disk.io.flushes+4;
+        REQUIRE(snaps->revert(v,b,0)!=0);REQUIRE(c->unmount(v)!=0);disk.fail_flush=0;
+        OK(c->mount(&h,&v,&info));u64 fixes=0;OK(d.v->repair(v,0,&fixes));
+        REQUIRE(fixes==1&&clean==disk.image);
+        std::puts("SUJ restored after interrupted publication, byte-identical to uninterrupted restore PASS");
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));
         journal(false);read("second","indirect");
         std::vector<u8> payload(4194304,1);

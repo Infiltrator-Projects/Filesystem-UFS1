@@ -285,6 +285,58 @@
         if(!rc)shared_snapshot=false;
         return rc;
     }
+    // The primary can still name the old snapshots when a cold restart
+    // follows publication of every restored alternate. Never infer the
+    // saved view from a dirty copy or from a partially populated tree.
+    Buffer restore_primary;
+    int restored_header(Buffer&candidate){
+        if(classic||!dirty||!field(1116)||readonly(h)||field(24)||
+           u64(sblk)*F<2*super||u64(cblk)*F<u64(sblk)*F+super)return corrupt;
+        for(u32 off=1116;off<1196;off+=4){
+            const u32 id=field(off);if(!id)continue;
+            if(id<3||id>=slots())return corrupt;
+            for(u32 j=1116;j<off;j+=4)if(!field(j)||field(j)==id)return corrupt;
+        }
+        TRY(candidate.alloc(h,super,false));
+        Buffer other;TRY(other.alloc(h,super,false));
+        for(u32 g=0;g<groups;g++){
+            if(cancelled(h))return busy;
+            const u64 pos=(base(g)+sblk)*F;
+            auto p=g?other.p:candidate.p;
+            TRY(read(pos,p,super));
+            if(p[209]!=1||r64(p+992)!=pos)return corrupt;
+            w64(p+992,super);
+            if(g&&!same(p,candidate.p,super))return corrupt;
+        }
+        auto p=candidate.p;
+        // Require the same format, ID, group layout, feature set and
+        // permanent superblock fields. Counts, times, mount/volume name,
+        // snapshot list and journal epoch can legitimately go backwards.
+        for(u32 off=1116;off<1196;off+=4)if(r32(p+off))return corrupt;
+        for(u32 k=0;k<1376;k++){
+            auto in=[&](u32 lo,u32 end){return k>=lo&&k<end;};
+            if(in(32,36)||in(192,208)||k==209||in(212,712)||in(848,856)||
+               in(888,896)||in(1008,1040)||in(1072,1080)||in(1116,1196)||
+               in(1208,1216)||in(1352,1356))continue;
+            if(sb.p[k]!=p[k])return corrupt;
+        }
+        if(r64(p+848))return corrupt;
+        // Check the primary we would publish against the physical maps,
+        // namespace, link counts, journal, block claims and all summaries.
+        Volume checked(h);TRY(checked.open(p));
+        if(checked.dirty||checked.classic||checked.be!=be||
+           checked.cgs.size!=cgs.size||!same(checked.cgs.p,cgs.p,cgs.size))return corrupt;
+        return ok;
+    }
+    int complete_restore(u64&number){
+        Buffer fresh;TRY(restored_header(fresh));
+        if(!same(fresh.p,restore_primary.p,super))return corrupt;
+        if(cancelled(h))return busy;
+        failed=true;TRY(flush());
+        TRY(write(super,fresh.p,super));TRY(flush());TRY(verify(super,fresh.p,super));
+        restore_primary.reset();recent.ino=0;TRY(open());
+        failed=false;number=1;return ok;
+    }
     // Resolve the saved and shared parts of a snapshot. Stage
     // and validate its full set of live blocks before the first write.
     int snapshot_revert(u64 id){
@@ -410,13 +462,29 @@
         recent.ino=0;failed=true;
         TRY(publish(false,true));TRY(publish(false,false));
         for(u64 k=0;k<blocks;k++)if(map[k]){
-            // The boot prefix belongs to the host. Publish the primary
-            // superblock only when all restored data are durable.
+            // Keep every alternate dirty while any data or metadata is
+            // still in flight. A 4 KiB layout spans two blocks per copy.
             const u64 start=k*B,lo=max(start,2*super),hi=min(start+B,view.size);
             if(lo>=hi)continue;
-            auto data=contents.p+u64(map[k]-1)*B+(lo-start);
-            TRY(write(lo,data,hi-lo));TRY(verify(lo,data,hi-lo));
+            const u64 backup=(base(start/F/fpg)+sblk)*F;
+            auto save=[&](u64 from,u64 until){
+                if(from>=until)return ok;
+                auto data=contents.p+u64(map[k]-1)*B+(from-start);
+                TRY(write(from,data,until-from));return verify(from,data,until-from);
+            };
+            TRY(save(lo,min(hi,backup)));
+            TRY(save(max(lo,backup+super),hi));
         }
+        TRY(flush());
+        // The fully verified saved view, with its native address adjusted
+        // for each copy, becomes the only candidate for explicit recovery.
+        for(u32 g=0;g<groups;g++){
+            const u64 pos=(base(g)+sblk)*F;
+            w64(restored.sb.p+992,pos);
+            TRY(write(pos,restored.sb.p,super));TRY(verify(pos,restored.sb.p,super));
+        }
+        w64(restored.sb.p+992,super);
         TRY(flush());TRY(write(super,restored.sb.p,super));TRY(flush());
+        TRY(verify(super,restored.sb.p,super));
         TRY(open());failed=false;return ok;
     }
