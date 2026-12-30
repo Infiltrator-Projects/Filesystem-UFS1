@@ -541,6 +541,7 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
 #include "flags-time.hpp"
 #include "berkeley-tail.hpp"
 #include "berkeley-salvage.hpp"
+#include "berkeley-clear.hpp"
 #include "selected-super.hpp"
 #include "tunefs.hpp"
 #include "berkeley-limits.hpp"
@@ -563,6 +564,8 @@ int main(int argc,char**argv){
     for(u32 variant=3;variant<=14;variant++){
         Disk disk(512,15884u*512);auto h=disk.host();
         OK(driver.v->format(&h,variant,"",0));char file[48];
+        berkeley_clear(driver,disk,h,variant<=4);
+        OK(driver.v->format(&h,variant,"",0));
         select_backup(driver,disk,h,true);
         if(variant<=4)tune_berkeley(driver,disk,variant==4);
         salvage_combined(driver,disk,h,variant<=4,file);

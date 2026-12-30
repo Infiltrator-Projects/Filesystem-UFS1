@@ -316,7 +316,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 UFS1 driver and offline installer. Select a Berkeley alternate by sector, inspect a disk with an unreadable primary and reconstruct erased primary headers. Compare tuning changes byte for byte against 4.2BSD and 4.3BSD tunefs. See the specification audit for limits."
+              --notes "Freestanding Common V2 UFS1 driver and offline installer. Add a separate explicit Berkeley clearing policy for invalid inodes and torn directory entries. Verify both control and repaired disks with 4.2BSD and 4.3BSD ncheck and fsck. See the specification audit for limits."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

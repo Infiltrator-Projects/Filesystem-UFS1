@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.82
+## C++20 Common V2 provider 1.0.83
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -191,6 +191,14 @@ The separate `salvage` option on an exclusive 512-byte Berkeley mount builds a r
 
 A fresh read-only mount checks the complete proposed image before any write. Explicit volume repair with flags zero rechecks every observed sector and publishes changed sectors in order with flush and readback. It reports sector writes, including successive updates to one sector. Automatic recovery does not apply this plan. After interruption, reopen with the same option and repeat explicit repair. Conflicting data and metadata roles, several live parents for one directory, unidentified payloads and insufficient free storage cause refusal. Repair needs memory for the metadata it reads and the changed sectors. No recovery file or private marker is written to disk.
 
+### Berkeley clearing policy
+
+The additional option `salvage,clear` authorises a **potentially destructive** pass 1 and pass 2 decision when explicit repair is called. Selecting it only prepares the plan. It applies to the same exclusive historical mounts as `salvage`. Neither ordinary recovery nor the original preserving option enables clearing.
+
+The extra pass can remove partially allocated inodes, unknown types, impossible file sizes and out-of-range address trees. It keeps generation words, reconstructs a root type only with both canonical root names present and counts storage from all remaining claims. Directory repair discards dangling references and malformed names. On a broken record boundary it abandons the unparseable remainder of that 512-byte sector. The next sector starts independently. For competing forward names or parents, the first valid entry in inode and byte order survives. Detached live files remain accessible in lost+found. A failed read, an unknown flag, conflicting roles for one block or an unverified root still stops repair.
+
+The test suite sends an unchanged control image and a separately repaired copy to each Berkeley checker. It checks the directory names, exact file totals, all five phases and the absence of unexpected diagnostics. It also interrupts each write and flush on the two base layouts, opens the image again and verifies the contents of the surviving and reconnected files.
+
 ## Volume maintenance
 
 Scrub checks native metadata, then reads the full partition in bounded transfers. It stops on the first read or structure error. Ordinary file data has no general content checksum, so a successful scan cannot establish that its bytes have never changed.
@@ -229,7 +237,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.82-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.83-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

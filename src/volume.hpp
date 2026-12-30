@@ -174,7 +174,8 @@ struct Volume : Session {
             }
             if(!editable())return denied;
             if(layout_only)return original?ok:unsupported;
-            if(mount_options(h)==8)return start_salvage();
+            const u32 option=mount_options(h);
+            if(option==8||option==72)return start_salvage(option==72);
             TRY(audit(dirty,false,original,prior_restore));
         }
         return ok;

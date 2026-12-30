@@ -188,10 +188,14 @@ for so in "$@";do
     "$work/parameters" "$so" "$dir/cylinder.raw" mkfs=128,1,8192,1024,32,20,90,1024 0
     "$work/parameters" "$so" "$dir/odd.raw" mkfs=25,8,8192,2048,12,0,50,8192 0
     BERKELEY_EXCHANGE=1 "$work/check" "$so" "$dir/"*.img
-    for volume in "$dir/"*.img.changed; do
+    for volume in "$dir/"*.img.changed "$dir/"*.img.cleared; do
+        count=10
+        extras=0
+        if [[ $volume == *.cleared ]];then count=16; extras=4; fi
         "$dir/ncheck" "$volume" >"$work/names"
         cat "$work/names"
-        awk '
+        awk -v extras="$extras" '
+            $2 == "/damage/guard" {kept=$1}
             $2 == "/alias" {a=$1}
             $2 == "/lost+found/b/." {b=$1}
             $2 == "/lost+found/b/document" {d=$1}
@@ -199,7 +203,7 @@ for so in "$@";do
             $2 ~ /^\/lost\+found\/#[0-9]+$/ {recovered++}
             $2 == "/sharedleaf" {leaf=$1}
             $2 ~ /^\/lost\+found\/#[0-9]+\/sub\/leaf$/ {nested=$1}
-            END {exit !(recovered==2 && leaf>3 && leaf==nested && a>3 && a==d && b>3 && b!=a && s>3 && s!=a && s!=b)}
+            END {exit !(recovered==2+extras && (!extras || kept>3) && leaf>3 && leaf==nested && a>3 && a==d && b>3 && b!=a && s>3 && s!=a && s!=b)}
         ' "$work/names"
         "$dir/check" "$volume" >"$work/scan"
         cat "$work/scan"
@@ -208,7 +212,7 @@ for so in "$@";do
         test "$(wc -l < "$work/scan")" -eq 8
         grep -q ' (NO WRITE)$' "$work/scan"
         for phase in 1 2 3 4 5;do grep -Fq "** Phase $phase - " "$work/scan";done
-        grep -q '^10 files, .* free (' "$work/scan"
+        grep -q "^$count files, .* free (" "$work/scan"
         rm -f -- "$volume"
     done
 done

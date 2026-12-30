@@ -6,6 +6,7 @@
         if(!ifs_fs_format_id_equal(host.options_format_id,id))return UINT32_MAX;
         if(backup_sector(host))return 32;
         if(host.options_bytes==7&&same(host.options_data,"salvage",7))return 8;
+        if(host.options_bytes==13&&same(host.options_data,"salvage,clear",13))return 72;
         const auto p=(const char*)host.options_data;
         const u32 start=host.options_bytes>=10&&same(p,"userquota,",10)?10:0;
         Credentials parsed{};

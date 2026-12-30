@@ -4,6 +4,7 @@
 #include "berkeley-alternates.hpp"
 #include "selected-super.hpp"
 #include "berkeley-salvage.hpp"
+#include "berkeley-clear.hpp"
 
 static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool final_check){
     Disk disk(512,15884u*512);
@@ -59,6 +60,7 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         REQUIRE(c->stat(v,"/back",&entry)==IFS_FS_NOT_FOUND);
         verify("/sparse","truncated-bsd\n");
         verify("/second","guest-copy\n");
+        verify("/damage/guard","from-berkeley\n");
         // Entry inspection reports the final link. Reads follow it.
         verify("/resolved","resolved\nnative\n");
         OK(c->stat(v,"/jump/through",&entry));
@@ -153,10 +155,12 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         recover_names(d,disk,rw,false,recovered);
         recover_tree(d,disk,rw,false,tree);
         char dirs[4][48]{};recover_forest(d,disk,rw,false,dirs);
+        char relinked[48];berkeley_clear(d,disk,rw,false,relinked);
         std::snprintf(manifest,sizeof manifest,"%s.names",path);
         auto names=std::fopen(manifest,"wx");REQUIRE(names);
         REQUIRE(std::fprintf(names,"%s\n%s\n",recovered+1,tree+1)>0);
         REQUIRE(std::fprintf(names,"%s\n",cycle+1)>0);
+        REQUIRE(std::fprintf(names,"%s\n",relinked+1)>0);
         for(auto&folder:dirs)REQUIRE(std::fprintf(names,"%s\n",folder+1)>0);
         REQUIRE(!std::fclose(names));
         OK(c->mount(&rw,&v,&info));

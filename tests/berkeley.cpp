@@ -3,6 +3,7 @@
 #include "berkeley-reconnect.hpp"
 #include "berkeley-alternates.hpp"
 #include "selected-super.hpp"
+#include "berkeley-clear.hpp"
 static u32 get(const u8*p){
     u32 n;std::memcpy(&n,p,4);return n;
 }
@@ -224,6 +225,13 @@ int main(int argc,char**argv){
             rebuild_for_exchange(d,disk,h);
             auto out=std::fopen(filename,"wbx");
             REQUIRE(out&&std::fwrite(img,1,bytes,out)==size_t(bytes)&&!std::fclose(out));
+            const auto repaired=disk.image;
+            berkeley_clear(d,disk,h,false);
+            const int count=std::snprintf(filename,sizeof filename,"%s.cleared",argv[j]);
+            REQUIRE(count>0&&size_t(count)<sizeof filename);
+            auto saved=std::fopen(filename,"wbx");
+            REQUIRE(saved&&std::fwrite(img,1,bytes,saved)==size_t(bytes)&&!std::fclose(saved));
+            std::memcpy(img,repaired.data(),repaired.size());
             std::memcpy(sb,prior,8192);
         }
         OK(c->mount(&h,&v,&info));OK(c->remove(v,"/alias"));

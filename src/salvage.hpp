@@ -96,9 +96,68 @@
         }
         return ok;
     }
-    int survey(Stage&s,Buffer&roles,bool final){
+    // Berkeley fsck pass 1 can clear a structurally impossible inode
+    // after an explicit decision. Only the additional clear option grants
+    // that decision. I/O, memory and cancellation failures always propagate.
+    int clear_invalid(Stage&s,const Buffer&roles){
+        for(u32 i=2;i<slots();i++){
+            if(cancelled(h))return busy;
+            u8*p=s.table.p+128ull*i;
+            u32 type=r16(p)&0170000;
+            const u64 bytes=r64(p+8);
+            if(i==2&&type!=0040000){
+                // A type-bit repair requires both canonical root names.
+                const auto first=r32(p+40);
+                if(bytes<512||bytes>max_directory||first>=total||roles.p[first])return corrupt;
+                u8 page[512];TRY(read(u64(first)*F,page,512));
+                if(r32(page)!=2||r16(page+4)!=12||r16(page+6)!=1||page[8]!='.'||page[9]||
+                   r32(page+12)!=2||r16(page+16)<12||r16(page+18)!=2||
+                   page[20]!='.'||page[21]!='.'||page[22])return corrupt;
+                type=0040000;w16(p,type|(r16(p)&07777));
+            }
+            if(!type){
+                bool partial=r16(p)||bytes||r32(p+104);
+                for(u32 k=40;k<100;k+=4)if(r32(p+k))partial=true;
+                if(partial)memset(p,0,108);
+                continue;
+            }
+            // File flags are a separately interpreted field on later
+            // variants. Never discard an inode for an unfamiliar flag.
+            if(r32(p+100))return unsupported;
+            bool bad=bytes>INT32_MAX;
+            if(type==0020000||type==0060000||type==0140000){
+                if(bytes)bad=true;
+                for(u32 k=type==0140000?40:44;k<100;k+=4)if(r32(p+k))bad=true;
+            }else if(type==0100000||type==0040000||type==0120000){
+                if(type==0120000&&(!bytes||bytes>=1024))bad=true;
+                if(type==0040000&&(!bytes||bytes>max_directory))bad=true;
+                u64 leaves=0;
+                auto inspect=[&](u32 f,u32 n){
+                    TRY(valid(f,n));
+                    for(u32 k=0;k<n;k++)if(roles.p[f+k])return corrupt;
+                    return ok;
+                };
+                if(!bad){
+                    int rc=allocated_tree(p,bytes,[&](u8*ptr,u64 j){
+                        ++leaves;return inspect(r32(ptr),fragments(bytes,j));
+                    },[&](u8*ptr,u8*){return inspect(r32(ptr),R);});
+                    if(rc&&rc!=corrupt)return rc;
+                    bad=rc||(type!=0100000&&leaves!=ceildiv(bytes,B));
+                }
+            }else bad=true;
+            if(bad){
+                if(i==2)return corrupt;
+                // Preserve generation and spare words. Storage is released
+                // only after rescanning every surviving owner's address tree.
+                memset(p,0,108);
+            }
+        }
+        return ok;
+    }
+    int survey(Stage&s,Buffer&roles,bool final,bool clear=false){
         TRY(role_map(roles));
         for(u32 g=0;g<groups;g++)memset(avail(g),0,ceildiv(limit(g),8));
+        if(clear)TRY(clear_invalid(s,roles));
         for(u32 i=2;i<slots();i++){
             if(cancelled(h))return busy;
             auto p=s.table.p+128ull*i;
@@ -185,13 +244,14 @@
     }
     struct Vertex {
         u32 parent,incoming,first,last,links,old_parent,colour;
-        bool folder,changed,attach;
+        bool folder,changed,attach,stale;
     };
     struct Edge {u32 child,next;char name[256];};
     // Build the graph from forward names only. A corrupt ".." cannot
-    // move a well-named subtree. Never choose between competing names
-    // for the same directory or two different objects under one name.
-    int repair_names(Stage&s){
+    // move a well-named subtree. The preserving pass refuses competing
+    // names. With explicit clearing, retain the first valid forward edge
+    // in inode and byte order and reconnect detached survivors by number.
+    int repair_names(Stage&s,bool clear){
         Buffer vertices,edges,page;
         TRY(vertices.alloc(h,u64(slots())*sizeof(Vertex)));
         auto v=(Vertex*)vertices.p;
@@ -241,7 +301,10 @@
                 if(!f)return corrupt;
                 TRY(read(u64(f)*F+off%B,page.p,512));
                 for(u32 k=0;k<512;){
-                    if(512-k<8)return corrupt;
+                    if(512-k<8){
+                        if(!clear)return corrupt;
+                        v[d].changed=true;break;
+                    }
                     auto row=page.p+k;
                     const u32 i=r32(row),n=r16(row+6);
                     u32 span=r16(row+4);
@@ -251,10 +314,13 @@
                         // tail, never scan payload for guessed live names.
                         bool zero=true;
                         const u32 start=i?8+n+1:8;
-                        if(start>512-k)return corrupt;
+                        if(start>512-k)zero=false;
                         for(u32 j=start;j<512-k;j++)if(row[j])zero=false;
                         if(zero)span=512-k;
                         else if(!off&&(k==0||k==12)&&(!i||(n<=2&&row[8]=='.')))span=12;
+                        // A failed boundary loses the rest of this sector
+                        // only. Never reinterpret bytes inside the record.
+                        else if(clear){v[d].changed=true;break;}
                         else return corrupt;
                         v[d].changed=true;
                     }
@@ -262,9 +328,13 @@
                         if(off+k<24)v[d].changed=true;
                         k+=span;continue;
                     }
-                    if(!n||n>255||9+n>span||off+k+8+n>size)return corrupt;
+                    bool valid=n&&n<=255&&9+n<=span&&off+k+8+n<=size;
+                    if(valid)for(u32 j=0;j<n;j++)if(!row[8+j]||row[8+j]=='/')valid=false;
+                    if(!valid){
+                        if(!clear)return corrupt;
+                        v[d].changed=true;k+=span;continue;
+                    }
                     char name[256];memcpy(name,row+8,n);name[n]=0;
-                    for(u32 j=0;j<n;j++)if(!name[j]||name[j]=='/')return corrupt;
                     if(row[8+n])v[d].changed=true;
                     if(equal(name,".")){
                         if(dot||off+k||i!=d||span!=12)v[d].changed=true;
@@ -273,7 +343,13 @@
                         if(dotdot||off+k!=12)v[d].changed=true;
                         v[d].old_parent=i;dotdot=true;
                     }else{
-                        if(i>=slots()||i<3)return corrupt;
+                        if(i>=slots()||i<3||!bit(s.inodes.p,i)||known(d,name)||(v[i].folder&&v[i].parent)){
+                            if(!clear)return corrupt;
+                            // A stale name may survive until its own parent
+                            // is installed. Do not recycle its inode below.
+                            if(i<slots())v[i].stale=true;
+                            v[d].changed=true;k+=span;continue;
+                        }
                         TRY(insert(d,i,name));
                         if(d==2&&equal(name,"lost+found"))lost=i;
                     }
@@ -304,7 +380,7 @@
         }
         u32 added=0;
         if(need&&!lost){
-            for(u32 i=3;i<slots();i++)if(!bit(s.inodes.p,i)){lost=i;break;}
+            for(u32 i=3;i<slots();i++)if(!bit(s.inodes.p,i)&&!v[i].stale){lost=i;break;}
             if(!lost)return full;
             auto p=s.table.p+128ull*lost;memset(p,0,108);w16(p,0040755);
             mark(s.inodes.p,lost,true);
@@ -364,23 +440,23 @@
         if(added)TRY(flush());
         TRY(install(2));return flush();
     }
-    int plan_berkeley(){
+    int plan_berkeley(bool clear){
         Stage s;Buffer roles;
-        TRY(prepare(s));TRY(survey(s,roles,false));
-        TRY(split_claims(s));TRY(repair_names(s));
+        TRY(prepare(s));TRY(survey(s,roles,false,clear));
+        TRY(split_claims(s));TRY(repair_names(s,clear));
         TRY(survey(s,roles,true));
         for(u32 g=0;g<groups;g++)memcpy(used(g),s.inodes.p+g*(ipg/8),ipg/8);
         scatter(s.map.p);TRY(count_directories(s.table.p));TRY(counts());TRY(publish(true,true));
         // Require a fresh, strict, read-only mount of all proposed bytes.
         return check();
     }
-    int start_salvage(){
+    int start_salvage(bool clear){
         if(!classic||be||h.logical_sector_bytes!=512)return unsupported;
         auto sandbox=trial.shadow(h);Volume candidate(sandbox);
         TRY(candidate.open(nullptr,false,true));
         if(!candidate.classic||!same(sb.p,candidate.sb.p,super)||
            cgs.size!=candidate.cgs.size||!same(cgs.p,candidate.cgs.p,cgs.size))return corrupt;
-        const int rc=candidate.plan_berkeley();
+        const int rc=candidate.plan_berkeley(clear);
         if(rc)return trial.error?trial.error:rc;
         dirty=trial.writes!=0;
         if(!dirty)trial.clear();
