@@ -73,6 +73,28 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
         OK(c->mount(&rw,&v,&info));OK(d.v->repair(v,0,&count));REQUIRE(count==1);
         OK(d.v->repair(v,0,&count));REQUIRE(!count);
+        // Return an actual phase 5 repair to the kernel on both media
+        // origins. Check the entire partition before booting it again.
+        OK(c->unmount(v));const auto expected=disk.image;
+        auto cg=disk.image.data()+fragment*field(12);
+        if(!std::strcmp(path,"provider.dsk")){
+            cg[84]^=1;cg[212]^=1;disk.image[fragment*field(152)]^=1;
+        }else{
+            cg[724]^=4;
+            const u32 inode=fragment*field(16)+2*128;
+            u32 root=0;std::memcpy(&root,disk.image.data()+inode+40,4);
+            REQUIRE(root<field(188));cg[984+root/8]^=1u<<(root%8);
+        }
+        REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+        OK(c->mount(&rw,&v,&info));OK(d.v->repair(v,0,&count));
+        REQUIRE(count==1&&disk.image==expected);
+        OK(c->unmount(v));
+        auto root_inode=disk.image.data()+fragment*field(16)+2*128;
+        root_inode[2]^=1;root_inode[104]^=1;
+        REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+        OK(c->mount(&rw,&v,&info));OK(d.v->repair(v,0,&count));
+        REQUIRE(count==1&&disk.image==expected);
+        std::printf("RA81 %s link, sector and phase 5 repair byte exact PASS\n",path);
         std::printf("RA81 %s interrupted relocation recovered PASS\n",path);
     }
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));

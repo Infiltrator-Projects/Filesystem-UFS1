@@ -78,10 +78,6 @@ int main(int argc,char**argv){
         OK(c->stat(v,"/lost+found",&entry));
         u64 errors=99;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.io.writes);
-        // Corrupt a cylinder count, then a rotational position.
-        for(auto off:{84,212}){
-            cg[off]^=1;REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&!disk.io.writes);cg[off]^=1;
-        }
         OK(c->mount(&h,&v,&info));
         u64 id=0;u32 n=0;char tmp[128]{};
         REQUIRE(s->create(v,"no",&id)==IFS_FS_UNSUPPORTED);
@@ -90,6 +86,63 @@ int main(int argc,char**argv){
         REQUIRE(c->create(v,"/fifo",IFS_FS_ENTRY_FIFO)==IFS_FS_UNSUPPORTED);
         REQUIRE(d.v->set_label(v,"unsupported")==IFS_FS_UNSUPPORTED);
         REQUIRE(!disk.io.writes);
+        OK(c->unmount(v));
+        h.realtime_ns=[](void*)->u64{return 450000000ull*1000000000;};
+        auto summary=img+F*get(sb+152);
+        const u32 root=get(tab+2*128+40);
+        auto rootmap=cg+984+root/8;
+        const u8 rootbit=1u<<(root%8);
+        // Change each independent source. A reader still rejects damage
+        // and an exclusive mount grants only the maintenance operation.
+        for(int trial=0;trial<12;trial++){
+            if(trial==0)cg[84]^=1;
+            if(trial==1)cg[212]^=1;
+            if(trial==2)cg[24]^=1;
+            if(trial==3)summary[4]^=1;
+            if(trial==4)sb[200]^=1;
+            if(trial==5)cg[724]^=4;
+            if(trial==6)*rootmap^=rootbit;
+            if(trial==7){cg[724]^=8;*rootmap^=rootbit;}
+            if(trial==8){
+                cg[28]^=1;cg[84]^=2;cg[212]^=4;summary[8]^=4;
+                if(B!=F)cg[56]^=8;
+            }
+            if(trial==9)tab[2*128+2]^=1;
+            if(trial==10)tab[3*128+104]^=4;
+            if(trial==11){tab[2*128+104]^=1;tab[3*128+2]^=1;}
+            const auto before=disk.io.writes;
+            REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+            OK(c->mount(&h,&v,&info));
+            REQUIRE(c->stat(v,"/",&entry)==IFS_FS_BUSY);
+            REQUIRE(c->create(v,"/blocked",IFS_FS_ENTRY_FILE)==IFS_FS_BUSY);
+            summary[0]^=2;
+            REQUIRE(d.v->repair(v,0,&errors)!=0&&!errors&&disk.io.writes==before);
+            summary[0]^=2;
+            if(trial>=9){
+                tab[2*128+24]^=1;
+                REQUIRE(d.v->repair(v,0,&errors)!=0&&!errors&&disk.io.writes==before);
+                tab[2*128+24]^=1;
+            }
+            if(trial==8||trial==11){
+                disk.fail_write=disk.io.writes+2;
+                REQUIRE(d.v->repair(v,0,&errors)==IFS_FS_IO_ERROR&&!errors);
+                REQUIRE(c->unmount(v)!=0&&!disk.allocated);disk.fail_write=0;
+                OK(c->mount(&h,&v,&info));
+            }
+            OK(d.v->repair(v,0,&errors));REQUIRE(errors==1);
+            const auto done=disk.io.writes;
+            OK(d.v->repair(v,0,&errors));REQUIRE(!errors&&disk.io.writes==done);
+            OK(c->unmount(v));REQUIRE(!disk.allocated&&disk.image==original);
+        }
+        // A damaged map plus contradictory accounting is ambiguous.
+        auto writes_before=disk.io.writes;*rootmap^=rootbit;cg[84]^=1;
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==writes_before);
+        *rootmap^=rootbit;cg[84]^=1;
+        tab[2*128+2]^=1;cg[212]^=1;
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==writes_before);
+        tab[2*128+2]^=1;cg[212]^=1;
+        std::puts("Berkeley link and sector counts, phase 5 maps, summaries, rotations and retry byte exact PASS");
+        OK(c->mount(&h,&v,&info));
         OK(c->create(v,"/a",IFS_FS_ENTRY_DIRECTORY));
         OK(c->create(v,"/a/document",IFS_FS_ENTRY_FILE));
         OK(c->write(v,"/a/document",0,"first",5));

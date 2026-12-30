@@ -334,14 +334,100 @@
         return ok;
     }
 #include "suj.hpp"
-    Buffer rebuilt;
+    Buffer rebuilt,verified_groups,verified_summary,verified_inodes;
+    // Verify the two copies of each group total, the fragment histogram
+    // and the rotational tables against the maps currently in memory.
+    int accounting(const u8*summary,u32 (&all)[4],bool&stale)const{
+        for(u32 g=0;g<groups;g++){
+            const auto t=count(g);
+            for(u32 i=0;i<4;i++){
+                const auto v=t.numbers[i];all[i]+=v;
+                if(v!=r32(summary+16*g+4*i)||v!=r32(cg(g)+24+4*i))stale=true;
+            }
+            for(u32 i=1;i<R;i++)if(t.runs[i]!=r32(cg(g)+52+4*i))stale=true;
+            const int rc=clusters(g,false);
+            if(rc==corrupt&&classic)stale=true;
+            else if(rc)return rc;
+        }
+        return ok;
+    }
+    // On a fixed-group volume, reconstruct the inode and fragment maps
+    // in a scratch copy. The observed bytes remain available for the
+    // comparison and for a second independent walk at repair time.
+    int phase5(const u8*observed,const Buffer&claims,const Buffer&summary,bool rebuild,bool adjust){
+        scatter(claims.p);
+        bool maps=false,inode_change=false;
+        for(u32 g=0;g<groups;g++){
+            const auto old=observed+u64(g)*cgbytes;
+            inode_change|=!same(used(g),old+724,ipg/8);
+            maps|=!same(avail(g),old+984,ceildiv(limit(g),8));
+        }
+        bool stale=false;
+        u32 all[4]{};
+        TRY(accounting(summary.p,all,stale));
+        bool primary=false;
+        for(u32 i=0;i<4;i++)primary|=all[i]!=field(192+4*i);
+        // Never combine a count correction with an inference about which
+        // storage or inodes are live. Every map and total must agree.
+        if(adjust&&(maps||inode_change||stale||primary))return corrupt;
+        if(!adjust&&!maps&&!inode_change&&!stale&&!primary)return rebuild?corrupt:ok;
+        // If a map differs, the independent summaries must corroborate
+        // the reconstruction. The sole exception is a staged relocation:
+        // the old and new ranges are both reserved, group accounting
+        // still describes the disk, and the primary counts one copy.
+        if((maps||inode_change)&&(stale||primary)){
+            // Moving a partial block can convert one full free block
+            // into R free fragments or the reverse. Compare total space.
+            if(inode_change||field(192)!=all[0]||field(200)!=all[2]||
+               u64(field(196))*R+field(204)!=u64(all[1])*R+all[3])return corrupt;
+            memcpy(cgs.p,observed,cgs.size);
+            u32 disk[4]{};bool mismatch=false;
+            TRY(accounting(summary.p,disk,mismatch));
+            if(mismatch||u64(disk[1])*R+disk[3]>=u64(all[1])*R+all[3])return corrupt;
+            for(u32 j=0;j<total;++j)if(isfree(j)&&!bit(claims.p,j))return corrupt;
+            scatter(claims.p);
+        }
+        if(rebuild){
+            if(verified_groups.size!=cgs.size||!same(verified_groups.p,cgs.p,cgs.size)||
+               verified_summary.size!=summary.size||!same(verified_summary.p,summary.p,summary.size))return corrupt;
+        }else{
+            TRY(verified_groups.alloc(h,cgs.size,false));memcpy(verified_groups.p,cgs.p,cgs.size);
+            TRY(verified_summary.alloc(h,summary.size,false));memcpy(verified_summary.p,summary.p,summary.size);
+            dirty=true;
+        }
+        return ok;
+    }
     // Reconstruct ownership from the directory, inode allocation and
     // all data and indirect addresses. Never silently resolve duplicates.
     int audit(bool rebuild,bool saved_view=false,bool opening_original=false,bool prior_restore=false){
         if(!editable())return unsupported;
-        if((*used()&7)!=7)return corrupt;
+        if(!classic||(!opening_original&&!rebuild))
+            return audit_tree(rebuild,saved_view,prior_restore,nullptr);
+        Buffer scratch;TRY(scratch.alloc(h,cgs.size,false));
+        auto observed=cgs.p;
+        memcpy(scratch.p,observed,cgs.size);cgs.p=scratch.p;
+        const int rc=audit_tree(rebuild,saved_view,prior_restore,observed);
+        cgs.p=observed;
+        return rc;
+    }
+    int audit_tree(bool rebuild,bool saved_view,bool prior_restore,const u8*observed){
         Buffer inodes,claims,links,queue,parents,names,buckets;
         TRY(table(inodes));TRY(links.alloc(h,u64(slots())*4));TRY(queue.alloc(h,u64(slots())*4));TRY(parents.alloc(h,u64(slots())*4));
+        if(observed){
+            if(rebuild&&verified_inodes.p&&
+               (verified_inodes.size!=inodes.size||!same(verified_inodes.p,inodes.p,inodes.size)))return corrupt;
+            // Treat no fragment as free during this walk. Bounds, block
+            // alignment, protected areas, duplicate ownership, directory
+            // reachability, link counts and sector totals are still checked.
+            for(u32 g=0;g<groups;g++){
+                memset(avail(g),0,ceildiv(limit(g),8));
+                for(u32 k=0;k<ipg;k++){
+                    const u32 ino=g*ipg+k;
+                    mark(used(g),k,ino<2||r16(inodes.p+128ull*ino)!=0);
+                }
+            }
+        }
+        if((*used()&7)!=7)return corrupt;
         auto refs=(u32*)links.p,order=(u32*)queue.p,up=(u32*)parents.p;
         TRY(claims.alloc(h,ceildiv(total,8),false));
         memset(claims.p,255,claims.size);
@@ -397,6 +483,15 @@
         const bool replay=rebuild&&dirty&&journalled();
         const bool soft=rebuild&&dirty&&!classic&&!journalled()&&(field(1312)&softdep);
         Replay proof;bool correcting=false;
+        // Save the full observed inode table only when a discrepancy is
+        // found. A second walk must reproduce both the input and output.
+        auto adjust_counts=[&](){
+            if(!correcting&&!rebuild){
+                TRY(verified_inodes.alloc(h,inodes.size,false));
+                memcpy(verified_inodes.p,inodes.p,inodes.size);
+            }
+            correcting=true;return ok;
+        };
         if(replay){
             TRY(scan_journal(proof,inodes.p));
             TRY(find_orphans(proof,inodes.p,refs));
@@ -408,7 +503,10 @@
             if(allocated(i)!=bool(refs[i]||orphan))return corrupt;
             u8*p=inodes.p+i*128ull;
             if(!allocated(i)){if(r16(p))return unsupported;continue;}
-            if(replay&&r16(p+2)!=refs[i]){
+            if(observed&&r16(p+2)!=refs[i]){
+                if(!refs[i]||refs[i]>32767||r16(p+2)>32767)return corrupt;
+                TRY(adjust_counts());w16(p+2,refs[i]);
+            }else if(replay&&r16(p+2)!=refs[i]){
                 TRY(reconcile_refs(proof,i,p,refs[i]));correcting=true;
             }else if(soft&&r16(p+2)!=refs[i]){
                 // A link increment can be durable before its name. A
@@ -457,7 +555,10 @@
                 TRY(claim(r32(ptr),R));units+=R;return ok;
             }));
             const u64 accounted=units*(F/512),recorded=r32(p+104);
-            if(accounted!=recorded){
+            if(observed&&accounted!=recorded){
+                if(accounted>INT32_MAX)return corrupt;
+                TRY(adjust_counts());w32(p+104,accounted);
+            }else if(accounted!=recorded){
                 // Soft updates can write di_blocks before or after the
                 // corresponding pointer. Limit adjustments to journalled
                 // activity for this inode, after verifying its whole tree.
@@ -549,50 +650,25 @@
             TRY(rebuilt.alloc(h,claims.size,false));memcpy(rebuilt.p,claims.p,claims.size);
             return ok;
         }
-        Buffer current;TRY(current.alloc(h,claims.size));gather(current.p);
-        const bool different=!same(current.p,claims.p,claims.size);
-        const bool allow_classic=classic&&(opening_original||rebuild);
-        if(different&&!allow_classic)return corrupt;
         Buffer summary;TRY(summary.alloc(h,field(156),false));
         TRY(read(u64(dblk)*F,summary.p,summary.size));
-        u32 all[4]{};
-        for(u32 g=0;g<groups;g++){
-            const auto t=count(g);
-            for(u32 i=0;i<4;i++){
-                const auto v=t.numbers[i];all[i]+=v;
-                if(v!=r32(summary.p+16*g+4*i)||v!=r32(cg(g)+24+4*i))return corrupt;
+        if(observed){
+            TRY(phase5(observed,claims,summary,rebuild,correcting));
+            if(rebuild){
+                if(correcting!=bool(verified_inodes.p))return corrupt;
+                if(correcting&&(corrections.size!=inodes.size||
+                   !same(corrections.p,inodes.p,inodes.size)))return corrupt;
+            }else if(correcting){
+                corrections.owner=&h;corrections.p=inodes.p;corrections.size=inodes.size;inodes.p=nullptr;
             }
-            for(u32 i=1;i<R;i++)if(t.runs[i]!=r32(cg(g)+52+4*i))return corrupt;
-            TRY(clusters(g,false));
+            return ok;
         }
-        bool stale=false;
+        Buffer current;TRY(current.alloc(h,claims.size));gather(current.p);
+        if(!same(current.p,claims.p,claims.size))return corrupt;
+        u32 all[4]{};bool stale=false;TRY(accounting(summary.p,all,stale));
         for(u32 i=0;i<4;i++)
             if(all[i]!=field(192+4*i)||(!classic&&all[i]!=r64(sb.p+1008+8*i)))stale=true;
-        if(!allow_classic)return stale?corrupt:ok;
-        // Like Berkeley fsck phase 5, derive allocation from reachable
-        // inodes. There is no persistent dirty marker on these volumes.
-        // All group maps, rotational tables and summaries must agree
-        // independently, and no live fragment can be marked free.
-        if(!stale&&!different)return rebuild?corrupt:ok;
-        const u64 published=u64(field(196))*R+field(204);
-        if(field(192)>slots()||field(200)>slots()||published>field(40))return corrupt;
-        if(different){
-            // Relocation reserves the old and new locations. The primary
-            // still accounts for exactly one copy, before or after the
-            // inode switch. Do not apply this rule to unexplained leaks.
-            if(!stale||field(192)!=all[0]||field(200)!=all[2]||
-               set_bits(claims.p,total)!=published||u64(all[1])*R+all[3]>=published)return corrupt;
-            for(u32 j=0;j<total;++j)
-                if(bit(current.p,j)&&!bit(claims.p,j))return corrupt;
-        }
-        if(rebuild){
-            if(!rebuilt.p||rebuilt.size!=claims.size||!same(rebuilt.p,claims.p,claims.size))return corrupt;
-        }else{
-            TRY(rebuilt.alloc(h,claims.size,false));
-            memcpy(rebuilt.p,claims.p,claims.size);
-            dirty=true;
-        }
-        return ok;
+        return stale?corrupt:ok;
     }
     int check(){
         Host ro=h;ro.capabilities=(h.capabilities&~(IFS_FS_HOST_DURABLE|IFS_FS_HOST_DISCARD))|IFS_FS_HOST_READ_ONLY;
@@ -608,6 +684,19 @@
         if(restore_primary.p)return complete_restore(number);
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
         failed=true;
+        if(classic&&verified_inodes.p){
+            // Each adjustment is independently retryable. Leave allocation,
+            // timestamps, superblocks and unrelated inode bytes untouched.
+            for(u32 i=2;i<slots();i++){
+                const u8*before=verified_inodes.p+128ull*i;
+                const u8*after=corrections.p+128ull*i;
+                if(same(before,after,128))continue;
+                TRY(verify(ipos(i),before,128));TRY(write(ipos(i),after,128));
+            }
+            TRY(flush());TRY(audit(false));
+            corrections.reset();verified_inodes.reset();verified_groups.reset();verified_summary.reset();
+            dirty=failed=false;number=1;return ok;
+        }
         if(shrinks.p)TRY(apply_shrinks());
         if(corrections.p){
             // Each link correction is idempotent. Leave the original
@@ -626,13 +715,15 @@
             orphans.reset();
         }
         if(!classic&&!journalled()&&(field(1312)&softdep))w64(sb.p+1104,0);
-        scatter(rebuilt.p);
+        if(classic)memcpy(cgs.p,verified_groups.p,cgs.size);
+        else scatter(rebuilt.p);
         TRY(counts());TRY(flush());
         if(journalled()){
             w64(sb.p+1208,journal_epoch+1);
         }
         TRY(publish(true,false));TRY(publish(true,true));
-        TRY(audit(false));rebuilt.reset();dirty=failed=false;number=1;return ok;
+        TRY(audit(false));rebuilt.reset();verified_groups.reset();verified_summary.reset();
+        dirty=failed=false;number=1;return ok;
     }
     // All edits stage a new inode table and reserve the destination
     // fragments in memory before modifying the live allocation map.
