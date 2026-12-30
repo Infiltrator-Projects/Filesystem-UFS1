@@ -16,6 +16,14 @@ struct Volume : Session {
     // 4.3BSD shares the fixed-group on-disk family. Its initial
     // directory length does not identify the formatter after edits.
     static constexpr u32 berkeley=3,berkeley43=4;
+    // Each pair selects 4.2 then 4.3. Geometry is a formatter
+    // parameter only. No selector is written into the filesystem.
+    struct BerkeleyLayout {u32 sectors,tracks,block,fragment,cylinders;};
+    static constexpr BerkeleyLayout vax_layouts[]={
+        {32,16,8192,1024,16},{32,16,4096,512,8},{32,8,8192,2048,16},
+        {32,16,4096,4096,8},{22,19,4096,1024,16}
+    };
+    static constexpr u32 berkeley_limit=berkeley+2*sizeof(vax_layouts)/sizeof(*vax_layouts);
     // The fixed-group layout uses the last entries of the old
     // rotational table where later descendants store format flags.
     static bool old_positions(const u8*p){

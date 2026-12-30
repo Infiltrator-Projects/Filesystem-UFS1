@@ -7,12 +7,14 @@ static u32 get(const u8*p){
 int main(int argc,char**argv){
     REQUIRE(argc>=3);
     const bool newer=std::getenv("BERKELEY_43");
-    const u32 selector=newer?4:3;
     Driver d(argv[1],"ufs1");auto c=d.c;
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     auto s=(const IfsFsSnapshotOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_SNAPSHOTS);
     {
-        Disk too_short(512,(16u<<20)+5120);auto h=too_short.host();
+        Disk short_root(512,64u<<10);auto h=short_root.host();
+        REQUIRE(d.v->format(&h,3,"",0)==IFS_FS_UNSUPPORTED&&!short_root.io.writes);
+        REQUIRE(d.v->format(&h,1,"",0)==IFS_FS_UNSUPPORTED&&!short_root.io.writes);
+        Disk too_short(512,(16u<<20)+5120);h=too_short.host();
         REQUIRE(d.v->format(&h,3,"",0)==IFS_FS_UNSUPPORTED&&!too_short.io.writes);
         Disk modern(4096,16u<<20);h=modern.host();
         REQUIRE(d.v->format(&h,3,"",0)==IFS_FS_UNSUPPORTED&&!modern.io.writes);
@@ -33,18 +35,24 @@ int main(int argc,char**argv){
         std::printf("Berkeley mkfs block %u fragment %u groups %u\n",B,F,get(sb+44));
         auto cg=img+F*get(sb+12);auto tab=img+F*get(sb+16);
         REQUIRE(get(cg+980)==0x090255&&get(tab+2*128+8)==(newer?512u:44u));
-        if(B==8192&&F==1024&&get(sb+164)==16){
+        {
+            const auto tracks=get(sb+164);
+            const u32 base=tracks==19?11:tracks==8?7:B==8192?3:F==512?5:9;
+            const u32 selector=base+u32(newer);
             Disk fresh(512,bytes);auto host=fresh.host();
             host.realtime_ns=[](void*)->u64{return u64(450000000)*1000000000;};
             REQUIRE(d.v->format(&host,3,"Modern",0)==IFS_FS_UNSUPPORTED);
             for(u32 flags:{2u,10u,16u,0x100u,0x400u})
                 REQUIRE(d.v->format(&host,3,nullptr,flags)==IFS_FS_UNSUPPORTED);
+            if(bytes<16*1024*1024)REQUIRE(d.v->format(&host,1,"",0)==IFS_FS_UNSUPPORTED);
             REQUIRE(!fresh.io.writes);
             const auto preference=get(sb+128);
             REQUIRE(preference<=u32(newer));
             REQUIRE(d.v->format(&host,4,"Modern",0)==IFS_FS_UNSUPPORTED);
             REQUIRE(d.v->format(&host,3,nullptr,1)==IFS_FS_UNSUPPORTED);
             REQUIRE(d.v->format(&host,4,nullptr,2)==IFS_FS_UNSUPPORTED);
+            REQUIRE(d.v->format(&host,13,nullptr,0)==IFS_FS_UNSUPPORTED);
+            REQUIRE(d.v->format(&host,selector,nullptr,2)==IFS_FS_UNSUPPORTED);
             REQUIRE(!fresh.io.writes);
             OK(d.v->format(&host,selector,nullptr,preference));REQUIRE(!fresh.allocated);
             if(fresh.image!=disk.image){

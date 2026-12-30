@@ -5,6 +5,7 @@
 # Run it on temporary, ordinary files. Nothing enters the driver.
 set -euo pipefail
 test "$#" -gt 0
+here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley.cpp -ldl -o "$work/check"
@@ -97,9 +98,52 @@ gcc -w -std=gnu89 -fwrapv -include shim.h fix-mkfs.c -o mkfs 2>mk.err || { head 
 # No global sync is required when inspecting a private, closed file.
 sed -e '/^#include/d' -e '/^long.*atol();/d' -e '/^[[:space:]]*sync();/d' bsd-ncheck.c >fix-ncheck.c
 gcc -w -std=gnu89 -fwrapv -include shim.h fix-ncheck.c -o ncheck
+if [[ $release == 42 ]];then
+    files="fsck.c ufs_subr.c ufs_tables.c"
+    cat >checker.sha256 <<'SUM'
+3ffebc93bb4ccca1ed1a3ec02c9be177b328a3cd7397c56cc515e165de5fd307  source-fsck.c
+58dbd49d3bee671dd59fe1575ed777da2cd22f315ee55c6a012506efb511abbd  source-ufs_subr.c
+8bb0e0548db2d02f0d420fd01374b50b0903f50afa9627f41c839622d3af14f6  source-ufs_tables.c
+SUM
+else
+    files="fsck.h dir.c inode.c main.c pass1.c pass1b.c pass2.c pass3.c pass4.c pass5.c setup.c utilities.c ufs_subr.c ufs_tables.c"
+    cat >checker.sha256 <<'SUM'
+c7f288ead19578f3cc9fd8d309ebbdde6c02611151efa9324121e84156ee9f9a  source-fsck.h
+30b0c0653e747a067189688789da90cd6e6148e24fe3bec6f6a7fe69944f9533  source-dir.c
+03119155a00bc107c12850ab67cb0c78f5ce186dd351b20a997e19d56d1d88e1  source-inode.c
+27892ae5247566152cc9b2c9da6c726f42b5a30116fcc98701bf089855f46e6a  source-main.c
+b28c1a6c80f09aab0dfc137a60c748952cc40ed972c2edb8342b1d7d0813208d  source-pass1.c
+2cc8709254e50771da27fb43bf22695d4a26ffc018e8bd210d712a4564bd8186  source-pass1b.c
+70ee22988e54d685d8ed9d06a68451b84653191562f1bdf26504f15fb9faff4b  source-pass2.c
+15c84e96d351fdb8414ad3238f94799db3604d58ccb69c0a656f2c6f2bcc56c5  source-pass3.c
+c6cad84f6fd2451794208d695151329f63dfc615406f3936b449840455e6627b  source-pass4.c
+f3beff7ed2020a9362f9273d3d33bd86ef384dd5cc30f757a3f91ca097c0fb17  source-pass5.c
+f5899f3934ddc3b97f606ce8e3419381ce5d180b5f2f4c7b57c81817d5ac5ecf  source-setup.c
+5d59aee7f38dc3ff163330cf7990a8e47731a66fe79d2c56a372c20ab4f155a1  source-utilities.c
+2f02a6f69328a47672bf758e23f4a0256708d5bd33a177515fa9be3a5f8c6af3  source-ufs_subr.c
+8eadd234d7aac837a0959ac4e4277ad242b894f880bd85439564f1efbbd32364  source-ufs_tables.c
+SUM
+fi
+for file in $files;do
+    if [[ -n "${BERKELEY_SOURCE:-}" ]];then
+        cp "$BERKELEY_SOURCE/$release-$file" "source-$file"
+    else
+        path=etc/fsck
+        if [[ $file == ufs_* ]];then path=sys/sys;fi
+        curl --fail --silent --show-error --retry 3 --max-time 60 \
+            "https://raw.githubusercontent.com/dspinellis/unix-history-repo/$revision/usr/src/$path/$file" -o "source-$file"
+    fi
+done
+sha256sum -c checker.sha256
+python3 "$here/berkeley-fsck.py" "$release"
+gcc -w -O1 -std=gnu89 -fcommon -fwrapv -fno-strict-aliasing -include check-host.h adapt-*.c -o check
+./mkfs tiny.img 256 >tiny.log
+./mkfs boot.img 4096 >boot.log
 ./mkfs min.img 32768 >min.log
 ./mkfs uneven.img 76086 >uneven.log
 ./mkfs hist.img 131072 >h.log;./mkfs small.img 65536 32 16 4096 512 8 >s.log;./mkfs wide.img 131072 32 8 8192 2048 16 >w.log
+./mkfs full.img 65536 32 16 4096 4096 8 >f.log
+./mkfs skew.img 65536 22 19 4096 1024 16 >k.log
 if [[ $release == 43 ]];then
     ./mkfs space.img 131072 32 16 8192 1024 16 10 60 2048 s >space.log
 fi
@@ -116,6 +160,14 @@ for so in "$@";do
             $2 == "/lost+found/b/link" {s=$1}
             END {exit !(a>3 && a==d && b>3 && b!=a && s>3 && s!=a && s!=b)}
         ' "$work/names"
+        "$dir/check" "$volume" >"$work/scan"
+        cat "$work/scan"
+        # With -n the vintage checkers can print diagnostics and
+        # still exit zero. Accept only the five phases and the summary.
+        test "$(wc -l < "$work/scan")" -eq 8
+        grep -q ' (NO WRITE)$' "$work/scan"
+        for phase in 1 2 3 4 5;do grep -Fq "** Phase $phase - " "$work/scan";done
+        grep -q '^5 files, .* free (' "$work/scan"
         rm -f -- "$volume"
     done
 done

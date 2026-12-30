@@ -50,45 +50,69 @@
 
     // Original Berkeley VAX geometry. A separate explicit format choice
     // keeps modern UFS1 defaults and later feature fields out of this path.
-    int format_berkeley(bool bsd43,u32 optim){
+    int format_berkeley(BerkeleyLayout layout,bool bsd43,u32 optim){
         if(cancelled(h))return busy;
         const auto seconds=now(h)/1000000000;
-        if(seconds>INT32_MAX||h.volume_bytes>INT32_MAX)return unsupported;
+        if(seconds>INT32_MAX||h.volume_bytes>INT32_MAX||h.volume_bytes%512||
+           h.volume_bytes<2*super)return unsupported;
         const u32 stamp=seconds;
-        classic=true;B=8192;F=1024;R=B/F;fpg=4096;cgbytes=2048;
-        sblk=16;cblk=24;iblk=32;
+        classic=true;B=layout.block;F=layout.fragment;R=B/F;
+        const u32 spf=F/512,spb=B/512,spc=layout.tracks*layout.sectors,cpg=layout.cylinders;
+        const u32 stride=align(ceildiv(layout.sectors,spf),R);
+        u32 heads=1;while(heads<layout.tracks)heads*=2;
+        // Number of cylinders before block and track boundaries repeat.
+        u32 cycle=spb;
+        for(u32 n=spc;cycle>1&&!(n&1);n>>=1)cycle>>=1;
+        const u32 positions=spc*cycle/spb;
+        if(cpg%cycle||cycle>32||positions>super-1380)return unsupported;
+        fpg=cpg*spc/spf;cgbytes=align(988+ceildiv(fpg,8),F);
+        sblk=2*super/F;cblk=sblk+super/F;iblk=cblk+R;
         total=h.volume_bytes/F;groups=ceildiv(total,fpg);
-        // Allow one inode for each 2048 data bytes, rounded to blocks,
-        // with 2048 bits in the fixed map. Account for the maximum
-        // inode table when estimating the data space, as in 4.2BSD.
         const u32 inodes_per_block=B/128;
-        const u32 estimate=(total-groups*(iblk+2048*128/F))/2;
-        ipg=min(2048,(estimate/inodes_per_block/groups+1)*inodes_per_block);
+        const u64 overhead=u64(groups)*(iblk+2048*128/F);
+        if(cgbytes>B)return unsupported;
+        // VAX mkfs rounds a nonpositive estimate up to one inode
+        // block. Clamp before subtraction on very small partitions.
+        const u64 space=total>overhead?total-overhead:0;
+        const u64 estimate=max(1,space*F/max(2048,F)/inodes_per_block);
+        ipg=min(2048,(estimate/groups+1)*inodes_per_block);
         dblk=iblk+ipg*128/F;
-        const u32 cylinders=ceildiv(total,256),summary=align(groups*16,F);
-        if(limit(groups-1)<=dblk+16*((groups-1)%16))return unsupported;
+        const u32 cylinders=ceildiv(u64(total)*spf,spc),summary=align(groups*16,F);
+        if(align(dblk+summary/F,R)+R+1>limit(0)||
+           limit(groups-1)<=dblk+stride*((groups-1)%heads)||
+           dblk+stride*min(heads-1,groups-1)>=fpg)return unsupported;
         TRY(sb.alloc(h,super));TRY(cgs.alloc(h,u64(groups)*cgbytes));
         TRY(folder_counts.alloc(h,groups*4));((u32*)folder_counts.p)[0]=2;
         auto set=[&](u32 off,u32 val){w32(sb.p+off,val);};
         set(8,sblk);set(12,cblk);set(16,iblk);set(20,dblk);
-        set(24,16);set(28,~15u);set(32,stamp);set(36,total);
+        set(24,stride);set(28,0u-heads);set(32,stamp);set(36,total);
         set(40,total-dblk-summary/F-(groups-1)*(dblk-sblk));set(44,groups);
         set(48,B);set(52,F);set(56,R);set(60,10);set(64,4);set(68,60);
-        set(72,0u-B);set(76,0u-F);set(80,13);set(84,10);set(88,1);
-        set(92,256);set(96,3);set(100,1);set(104,2048);set(108,~511u);
-        set(112,9);set(116,B/4);set(120,inodes_per_block);set(124,F/512);
+        set(72,0u-B);set(76,0u-F);set(80,__builtin_ctz(B));set(84,__builtin_ctz(F));set(88,1);
+        set(92,F/4);set(96,__builtin_ctz(R));set(100,__builtin_ctz(spf));
+        set(104,align(1380+positions,F));set(108,0u-B/16);
+        set(112,__builtin_ctz(B/16));set(116,B/4);set(120,inodes_per_block);set(124,spf);
         if(bsd43)set(128,optim); // fs_optim, FS_OPTTIME or FS_OPTSPACE
         set(152,dblk);set(156,summary);set(160,cgbytes);
-        set(164,16);set(168,32);set(172,512);set(176,cylinders);
-        set(180,16);set(184,ipg);set(188,fpg);set(856,1);set(1372,magic);
-        // One 512-sector cylinder per rotation cycle, two 8K blocks
-        // per track. The table gives each head and forward distance.
+        set(164,layout.tracks);set(168,layout.sectors);set(172,spc);set(176,cylinders);
+        set(180,cpg);set(184,ipg);set(188,fpg);set(856,cycle);set(1372,magic);
+        // Chain the blocks by cylinder and eighth-track position. On
+        // non-power-of-two geometries this covers several cylinders.
         memset(sb.p+860,255,512);
-        w16(sb.p+860,0);w16(sb.p+868,1);memset(sb.p+1376,2,30);
+        for(u32 j=positions;j-->0;){
+            const u32 sector=j*spb,cyl=sector/spc,rot=sector%layout.sectors*8/layout.sectors;
+            auto head=sb.p+860+2*(8*cyl+rot);
+            const u32 other=r16(head);
+            if(other!=65535){
+                if(other<=j||other-j>255)return unsupported;
+                sb.p[1376+j]=other-j;
+            }
+            w16(head,j);
+        }
         const u32 lost=align(first_data(),R),root=lost+R;
         for(u32 g=0;g<groups;g++){
             auto p=cg(g);
-            w32(p+8,stamp);w32(p+12,g);w16(p+16,g+1==groups?cylinders%16:16);
+            w32(p+8,stamp);w32(p+12,g);w16(p+16,g+1==groups?cylinders%cpg:cpg);
             w16(p+18,ipg);w32(p+20,limit(g));w32(p+980,cg_magic);
             const u32 skew=base(g)-u64(g)*fpg;
             if(!g)*used()=15;
@@ -98,7 +122,7 @@
         }
         if(!original_geometry())return unsupported;
         Buffer table,blank,dirent,summaries;
-        TRY(table.alloc(h,ipg*128));TRY(blank.alloc(h,B));TRY(dirent.alloc(h,B));
+        TRY(table.alloc(h,ipg*128));TRY(blank.alloc(h,super));TRY(dirent.alloc(h,B));
         TRY(counts(&summaries));
         auto folder=[&](u32 ino,u32 links,u32 len,u32 addr){
             auto p=table.p+128*ino;
