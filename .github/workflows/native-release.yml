@@ -98,6 +98,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-group.cpp -ldl -o build/group
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/suj-snapshot.cpp -ldl -o build/suj-snapshot
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-cycle.cpp -ldl -o build/snapshot-cycle
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/kernel-restore.cpp -ldl -o build/kernel-restore
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot.cpp -ldl -o build/snapshot
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/newfs-edit.cpp -ldl -o build/newfs-edit
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/freebsd-return.cpp -ldl -o build/freebsd-return
@@ -109,6 +110,10 @@ jobs:
             build/group "$so" returned/snap.img
             build/group "$so" returned/journal-snap.img
             build/snapshot-cycle "$so" returned/journal-snap.img
+            build/kernel-restore "$so" returned/snap.img 0 "returned/cold-single-$profile.img"
+            build/kernel-restore "$so" returned/journal-snap.img 0 "returned/cold-journal-$profile.img"
+            build/kernel-restore "$so" returned/snap-group.img 0 "returned/cold-first-$profile.img"
+            build/kernel-restore "$so" returned/snap-group.img 1 "returned/cold-second-$profile.img"
             build/suj-snapshot "$so" "returned/jpoint-$profile.img" "returned/jrestore-$profile.img"
             build/group "$so" returned/snap-group.img "returned/pair-$profile.img"
             build/snapshot-cycle "$so" returned/snap.img "returned/point-$profile.img" "returned/frozen-$profile.img" "returned/restored-$profile.img"
@@ -305,7 +310,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "One freestanding C++20 Common V2 driver and its manual. Tests boot the original 4.2BSD and 4.3BSD kernels from edited system clones. FreeBSD snapshot repair can finish publication after all restored data and alternate superblocks are durable. Partial copies remain unsupported. Full native operating-system and firmware qualification remains outstanding."
+              --notes "One freestanding C++20 Common V2 driver and its manual. Tests boot the original 4.2BSD and 4.3BSD kernels from edited system clones. FreeBSD kernel snapshots support explicit restore after interrupted copies, including shared blocks, two generations and SUJ. Tests return the recovered disks to FreeBSD for native fsck, mount and write checks. Full native operating-system and firmware qualification remains outstanding."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

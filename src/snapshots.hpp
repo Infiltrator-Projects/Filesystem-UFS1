@@ -291,13 +291,17 @@
     // A dirty primary is never by itself a request to roll back.
     // Keep the session locked and require an explicit revert by inode.
     Buffer retry_rows,retry_headers,restore_primary;
-    bool restore_layout(const u8*p)const{
+    bool restore_layout(const u8*p,bool earlier=false)const{
         // Counts, times, names, snapshot list and epoch may go backwards.
         for(u32 k=0;k<1376;k++){
             auto in=[&](u32 lo,u32 end){return k>=lo&&k<end;};
             if(in(32,36)||in(192,208)||k==209||in(212,712)||in(848,856)||
                in(888,896)||in(992,1000)||in(1008,1040)||in(1072,1080)||
                in(1116,1196)||in(1208,1216)||in(1352,1356))continue;
+            // tunefs may leave the original non-SUJ flags on newfs copies.
+            if(earlier&&in(1312,1316)&&journalled()&&
+               !(r32(p+1312)&~(softdep|trim_flag|acl_flag|nfs4_flag))&&
+               !((field(1312)^r32(p+1312))&(acl_flag|nfs4_flag)))continue;
             if(sb.p[k]!=p[k])return false;
         }
         return true;
@@ -315,7 +319,8 @@
             const u64 pos=(base(g)+sblk)*F;
             auto a=retry_headers.p+u64(g)*super;
             TRY(read(pos,a,super));
-            if(!restore_layout(a)||r64(a+992)!=pos||a[209]>1)return corrupt;
+            if(!restore_layout(a,a[209]==1&&!r32(a+1116))||a[209]>1||
+               (r64(a+992)!=pos&&(g||B!=65536||r64(a+992)!=super||!a[209])))return corrupt;
             // Every copy is either an earlier header with the same
             // snapshot roster or a completed copy of the restored view.
             if(r32(a+1116)){
@@ -413,30 +418,54 @@
         auto map=(u32*)indices.p;
         // Zero in the map means a hole. Store a one-based fragment
         // number so that a shared logical block zero is representable.
-        u64 amount=blocks,leaves=0,owned=0;
-        Buffer sources;TRY(sources.alloc(h,ceildiv(blocks,8)));
+        const u64 end=r64(p+8)/B,fan=B/4;
+        u64 amount=blocks,owned=0,branches=0,tails=0,hints=0,seen=0,last_hint=0;
+        Buffer sources,shared;
+        TRY(sources.alloc(h,ceildiv(blocks,8)));
+        TRY(shared.alloc(h,ceildiv(blocks,8)));
+        memset(shared.p,255,shared.size);
         auto claim_source=[&](u32 f){
-            if(!f||f%R||f>total-R||bit(sources.p,f/R))return corrupt;
+            if(!f||f%R||f>total-R||bit(sources.p,f/R)||
+               (f<fpg?f<first_data():(f%fpg>=sblk&&f%fpg<dblk)))return corrupt;
             mark(sources.p,f/R,true);++owned;return ok;
         };
         for(u64 j=0;j<blocks;j++)map[j]=j*R+1;
         TRY(allocated_tree(p,r64(p+8),[&](u8*ptr,u64 index){
-            const u32 f=r32(ptr);++leaves;
+            const u32 f=r32(ptr);
             if(f>2)TRY(claim_source(f));
             if(index<blocks){
+                mark(shared.p,index,false);
                 if(f>2)map[index]=f+1;
                 else {map[index]=0;--amount;}
             }else{
-                if(f<=2)return corrupt;
+                // A zero leaf in the data range means a shared block.
+                // Neither index pages nor the native hint list may be
+                // missing. Each hint names a private copy, never a zero.
+                if(f<=2||index!=blocks+tails++)return corrupt;
+                Buffer page;TRY(page.alloc(h,B,false));TRY(read(u64(f)*F,page.p,B));
                 if(index==blocks){
-                    u8 head[8];TRY(read(u64(f)*F,head,8));
-                    if(!r64(head)||r64(head)>(r64(p+8)-blocks*B)/8)return corrupt;
+                    hints=r64(page.p);
+                    if(!hints||hints>(end-blocks)*(B/8)||hints>end+1)return corrupt;
+                    seen=1;
+                }
+                for(u32 off=index==blocks?8:0;off<B&&seen<hints;off+=8,++seen){
+                    const u64 k=r64(page.p+off);
+                    if(k>=end||(seen>1&&k<=last_hint)||
+                       (k<blocks&&(!map[k]||bit(shared.p,k))))return corrupt;
+                    last_hint=k;
                 }
             }
             return ok;
-        },[&](u8*ptr,u8*){return claim_source(r32(ptr));},retry));
-        const bool complete=leaves==r64(p+8)/B;
-        if(!amount||!map[super/B]||owned*(B/512)!=r32(p+104)||(retry&&!complete))return corrupt;
+        },[&](u8*ptr,u8*){++branches;return claim_source(r32(ptr));},retry));
+        u64 required=0,left=end>12?end-12:0,span=fan;
+        for(u32 level=1;level<=3&&left;level++,span*=fan){
+            const u64 n=min(left,span);left-=n;
+            for(u64 step=fan;step<=span;step*=fan)required+=ceildiv(n,step);
+        }
+        if(!amount||left||branches!=required||tails!=end-blocks||seen!=hints||
+           owned*(B/512)!=r32(p+104))return corrupt;
+        for(u64 k=super/B;k<ceildiv(2*super,B);k++)
+            if(!map[k]||bit(shared.p,k))return corrupt;
         // The snapshot deliberately has no old transactions. Reuse the
         // live journal's verified allocation only where the saved view
         // has holes. Keep its pointer pages and zero all payload blocks.
@@ -448,7 +477,7 @@
             }else TRY(inode(journal,current));
             TRY(journal_data.alloc(h,ceildiv(blocks,8)));
             auto include=[&](u32 f,bool data){
-                if(f%R||f>total-R||map[f/R])return corrupt;
+                if(f%R||f>total-R||map[f/R]||bit(sources.p,f/R))return corrupt;
                 map[f/R]=f+1;mark(journal_data.p,f/R,data);++amount;
                 return ok;
             };
@@ -456,11 +485,14 @@
                 return include(r32(ptr),true);
             },[&](u8*ptr,u8*){return include(r32(ptr),false);},retry));
         }
-        // A complete snapshot can survive the entire data phase when
-        // its payload and all its index pages occupy destination holes.
-        bool retain=complete;
-        for(u64 j=0;j<blocks;j++)if(map[j]&&bit(sources.p,j))retain=false;
-        if(retry&&!retain)return corrupt;
+        // FreeBSD may transfer ownership of a freed live block to
+        // its snapshot at the same logical address. Preserve it in
+        // place. An indirect page or a copy of another block may only
+        // occupy space proved free in the reconstructed filesystem.
+        for(u64 j=0;j<blocks;j++)if(map[j]&&bit(sources.p,j)&&!bit(shared.p,j)){
+            if(map[j]!=j*R+1||(journal_data.p&&bit(journal_data.p,j)))return corrupt;
+            mark(shared.p,j,true);mark(sources.p,j,false);
+        }
         TRY(contents.alloc(h,amount*B,false));
         u32 position=0;
         for(u64 k=0;k<blocks;k++)if(map[k]){
@@ -499,9 +531,29 @@
         memset(restored.sb.p+848,0,8);
         if(restored.be!=be||restored.F!=F||restored.B!=B||restored.total!=total||
            restored.groups!=groups||restored.ipg!=ipg||restored.fpg!=fpg||
-           restored.field(1116)||restored.journalled()!=journalled()||
-           !same(restored.sb.p+144,sb.p+144,8))return corrupt;
-        if(retry&&!restore_layout(restored.sb.p))return corrupt;
+           restored.journalled()!=journalled()||!restore_layout(restored.sb.p))return corrupt;
+        // FreeBSD expunges older snapshots from the saved inode table
+        // but can leave their numbers on the saved primary. Only accept
+        // the earlier roster with ordinary empty placeholder files.
+        for(u32 off=1116;off<1196;off+=4){
+            const u32 previous=restored.field(off);
+            if(!previous)continue;
+            if(previous!=field(off)||previous==id||!restored.allocated(previous))return corrupt;
+            for(u32 j=1116;j<off;j+=4)
+                if(!restored.field(j)||field(j)==id)return corrupt;
+            u8 row[128];TRY(restored.inode(previous,row));
+            if((r16(row)&0170000)!=0100000||r16(row+2)!=1||r64(row+8)||
+               r32(row+100)&snapshot_flag||r32(row+104))return corrupt;
+        }
+        memset(restored.sb.p+1116,0,80);
+        // Alternate superblocks that were shared are now the live dirty
+        // copies. Their geometry and addresses were verified at open.
+        // Restore the clean byte only in the in-memory saved view.
+        if(retry)for(u32 g=0;g<groups;g++){
+            const u64 pos=(base(g)+sblk)*F+209;
+            if(map[pos/B]&&bit(shared.p,pos/B))
+                contents.p[u64(map[pos/B]-1)*B+pos%B]=1;
+        }
         TRY(restored.audit(false,journalled()));
         const u64 target_epoch=retry?r64(sb.p+1208):journal_epoch+1;
         if(journalled()){
@@ -543,27 +595,41 @@
             w64(restored.sb.p+992,super);TRY(replace(super,restored.sb.p,super));
             Volume checked(ro);TRY(checked.open());TRY(checked.audit(false));
         }
-        for(u64 k=0;k<blocks;k++)if(!map[k]){
-            for(u64 j=k*R;j<min(total,(k+1)*R);j++)if(!restored.isfree(j))return corrupt;
+        for(u64 k=0;k<blocks;k++)if(!map[k]||bit(sources.p,k)){
+            for(u64 j=k*R;j<min(total,(k+1)*R);j++)
+                if(!restored.isfree(j))return corrupt;
         }
         if(retry){
             // Any new alternate is an independent copy of the exact
             // destination header. Do not overwrite conflicting evidence.
+            bool earlier=false;
             for(u32 g=0;g<groups;g++){
                 const auto a=retry_headers.p+u64(g)*super;
                 if(r32(a+1116))continue;
                 w64(restored.sb.p+992,(base(g)+sblk)*F);
-                if(!same(a,restored.sb.p,super))return corrupt;
+                if(!same(a,restored.sb.p,super))earlier=true;
             }
             w64(restored.sb.p+992,super);
+            // Before the second barrier a newfs alternate can predate
+            // the entire snapshot set. Prove the complete original live
+            // image is still present before accepting that case.
+            if(earlier){
+                Buffer original;TRY(original.alloc(h,super,false));
+                memcpy(original.p,sb.p,super);original.p[209]=1;
+                Volume live(h);TRY(live.open(original.p,true));
+            }
         }
         const u64 sector=h.logical_sector_bytes;
-        const u64 hold=retain?ipos(id)/sector*sector:view.size;
-        if(retain&&(!map[hold/B]||hold+sector>view.size))return corrupt;
-        if(cancelled(h))return busy;
-        recent.ino=0;failed=true;
-        TRY(publish(false,true,target_epoch));TRY(publish(false,false));
-        for(u64 k=0;k<blocks;k++)if(map[k]){
+        const u64 hold=ipos(id)/sector*sector;
+        if(hold+sector>view.size||!map[hold/B]||bit(shared.p,hold/B))return corrupt;
+        // Before dirtying the primary, prove that all shared body
+        // ranges are unchanged, including any SUJ reconstruction.
+        auto copy_body=[&](bool preflight){
+          for(u64 k=0;k<blocks;k++)if(map[k]){
+            if(preflight){
+                if(cancelled(h))return busy;
+                if(!bit(shared.p,k))continue;
+            }
             // Keep every alternate dirty while any data or metadata is
             // still in flight. A 4 KiB layout spans two blocks per copy.
             const u64 start=k*B,lo=max(start,2*super),hi=min(start+B,view.size);
@@ -572,7 +638,8 @@
             auto save=[&](u64 from,u64 until){
                 if(from>=until)return ok;
                 auto data=contents.p+u64(map[k]-1)*B+(from-start);
-                TRY(write(from,data,until-from));return verify(from,data,until-from);
+                if(!bit(shared.p,k))TRY(write(from,data,until-from));
+                return verify(from,data,until-from);
             };
             auto body=[&](u64 from,u64 until){
                 if(hold>=until||hold<from)return save(from,until);
@@ -580,8 +647,14 @@
             };
             TRY(body(lo,min(hi,backup)));
             TRY(body(max(lo,backup+super),hi));
-        }
-        TRY(flush());
+          }
+          return ok;
+        };
+        TRY(copy_body(true));
+        if(cancelled(h))return busy;
+        recent.ino=0;failed=true;
+        TRY(publish(false,true,target_epoch));TRY(publish(false,false));
+        TRY(copy_body(false));TRY(flush());
         // The fully verified saved view, with its native address adjusted
         // for each copy, becomes the only candidate for explicit recovery.
         for(u32 g=0;g<groups;g++){
@@ -593,11 +666,9 @@
         TRY(flush());
         // Retire the only remaining source reference after the verified
         // alternate copies are durable. Until then the original inode
-        // and its complete private block tree can be read after restart.
-        if(retain){
-            const auto q=contents.p+u64(map[hold/B]-1)*B+hold%B;
-            TRY(write(hold,q,sector));TRY(flush());TRY(verify(hold,q,sector));
-        }
+        // and its verified shared and private blocks survive a restart.
+        const auto q=contents.p+u64(map[hold/B]-1)*B+hold%B;
+        TRY(write(hold,q,sector));TRY(flush());TRY(verify(hold,q,sector));
         TRY(write(super,restored.sb.p,super));TRY(flush());
         TRY(verify(super,restored.sb.p,super));
         retry_rows.reset();retry_headers.reset();TRY(open());failed=false;return ok;

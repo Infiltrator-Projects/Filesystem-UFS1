@@ -132,6 +132,32 @@ for image in returned/frozen-*.img returned/restored-*.img;do
     echo "FreeBSD verified shared snapshot preservation and native file contents on $image"
 done
 
+for image in returned/cold-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    case "$image" in
+        *cold-second-*) test "$(cat "$mnt/plain")" = 'after!' ;;
+        *) test "$(cat "$mnt/plain")" = before ;;
+    esac
+    case "$image" in
+        *cold-journal-*) test -s "$mnt/.sujournal" ;;
+    esac
+    test "$(cat "$mnt/stable")" = steady
+    test "$(dd if="$mnt/shared" bs=1 skip=524288 count=7 2>/dev/null)" = olddata
+    printf resumed > "$mnt/after-recovery"
+    sync
+    umount "$mnt"
+    mounted=0
+    check_clean
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    mounted=1
+    test "$(cat "$mnt/after-recovery")" = resumed
+    detach
+    echo "FreeBSD checked recovered kernel snapshot before and after native writes on $image"
+done
+
 for image in returned/orphan-*.img;do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
     check_clean

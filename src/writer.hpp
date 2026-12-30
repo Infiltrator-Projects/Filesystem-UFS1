@@ -337,7 +337,7 @@
     Buffer rebuilt;
     // Reconstruct ownership from the directory, inode allocation and
     // all data and indirect addresses. Never silently resolve duplicates.
-    int audit(bool rebuild,bool saved_view=false,bool opening_original=false){
+    int audit(bool rebuild,bool saved_view=false,bool opening_original=false,bool prior_restore=false){
         if(!editable())return unsupported;
         if((*used()&7)!=7)return corrupt;
         Buffer inodes,claims,links,queue,parents,names,buckets;
@@ -515,7 +515,7 @@
             // Only age-dependent fields and the copy's own address may differ.
             for(u32 k=0;k<1376;k++){
                 auto inside=[&](u32 lo,u32 end){return k>=lo&&k<end;};
-                if(primary_copy&&inside(848,856))continue;
+                if((primary_copy&&inside(848,856))||(prior_restore&&k==209))continue;
                 if((replay||soft)&&inside(1104,1116))continue;
                 if(replay&&inside(1216,1220))continue;
                 if(inside(32,36)||inside(192,208)||(rebuild&&(k==209||inside(680,712)))||
