@@ -692,6 +692,7 @@
         Volume image(ro);TRY(image.open());return image.audit(false);
     }
     int recover(u64&number){
+        if(damaged_word)return restore_geometry(number);
         // Never publish cached free-space decisions over a changed
         // superblock or cylinder group. Re-read the inode trees below.
         TRY(verify(super,sb.p,super));

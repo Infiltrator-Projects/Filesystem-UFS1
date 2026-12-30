@@ -4,11 +4,11 @@ Reviewed 30 December 2026. **Full original-system compatibility remains open.** 
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| Native | 33 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
+| Native | 34 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
 | Tested | 39 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
 | Partial | 37 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
 | Open | 6 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
-| Total | 115 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
+| Total | 116 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
 Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
 
@@ -18,7 +18,7 @@ The original targets are Berkeley FFS as shipped in 4.2BSD on the VAX in 1983 an
 
 For later UFS1 use the [FreeBSD 14.5 FFS and UFS code](https://github.com/freebsd/freebsd-src/tree/releng/14.5/sys/ufs), [newfs](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+14.5-RELEASE&query=newfs&sektion=8), [fsck_ffs](https://github.com/freebsd/freebsd-src/tree/releng/14.5/sbin/fsck_ffs), [tunefs](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+14.5-RELEASE&query=tunefs&sektion=8) and [mksnap_ffs](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+14.5-RELEASE&query=mksnap_ffs&sektion=8). The FreeBSD guest selector is major release 14. Use the job log to identify the actual point release. FreeBSD optional features do not apply to VAX media.
 
-[Baseline run 52745606132](https://github.com/Infiltrator-Projects/Filesystem-UFS1/actions/runs/52745606132) used revision [9c6822e](https://github.com/Infiltrator-Projects/Filesystem-UFS1/commit/9c6822ef070104c8da1f1f3208ec9801edf3e73b). New mixed reconnection cases are tracked separately. The host comparisons span ten 4.2BSD images and eleven 4.3BSD images. The guest matrix pairs six layouts per release with two partition origins, each with an outward and return boot. Running under SIMH does not verify physical controllers. The [format table](../README.md) describes exact parameters.
+[Baseline run 52745606132](https://github.com/Infiltrator-Projects/Filesystem-UFS1/actions/runs/52745606132) used revision [9c6822e](https://github.com/Infiltrator-Projects/Filesystem-UFS1/commit/9c6822ef070104c8da1f1f3208ec9801edf3e73b). [Run 52751508777](https://github.com/Infiltrator-Projects/Filesystem-UFS1/actions/runs/52751508777) at [d2b56f7](https://github.com/Infiltrator-Projects/Filesystem-UFS1/commit/d2b56f74290c6a43d54aa46e7bff079e2d17f60c) also verified the four recovered trees in both original kernels. The two logs record 48 cold boots and 96 native fsck passes in total. The host comparisons span ten 4.2BSD images and eleven 4.3BSD images. The guest matrix pairs six layouts per release with two partition origins, each with an outward and return boot. Running under SIMH does not verify physical controllers. The [format table](../README.md) describes exact parameters.
 
 ## Berkeley disk geometry and formatting
 
@@ -82,13 +82,13 @@ Compare 4.2BSD etc/fsck.c and 4.3BSD etc/fsck/setup.c, pass1.c, pass1b.c, pass2.
 | ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
 |---|---|---|---|---|
 | R-01 | Tested | Preflight consistency | The historical clean byte may be zero. Require matching geometry and cross-check the complete allocation and namespace before ordinary use. | [writer.hpp](../src/writer.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
-| R-02 | Partial | Setup and backup selection | Validate alternate layouts. Recovery from an unreadable primary and ambiguous copies cannot select an authoritative replacement. | [berkeley.hpp](../src/berkeley.hpp), [volume.hpp](../src/volume.hpp) |
+| R-02 | Partial | Setup and backup selection | Check every alternate layout. Multiple damaged fields, insufficient copies and an unreadable primary still prevent reconstruction. | [berkeley.hpp](../src/berkeley.hpp), [volume.hpp](../src/volume.hpp) |
 | R-03 | Native | Pass 1 sector counts | Reconstruct di_blocks from the inode tree and check the repaired partition on a guest return boot. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | R-04 | Partial | Pass 1 invalid inodes | Detect illegal ownership and invalid ranges. No general salvage of partially initialised or structurally torn inodes. | [writer.hpp](../src/writer.hpp) |
 | R-05 | Partial | Pass 1b duplicate blocks | Refuse duplicate ownership. No policy for clearing claimants or allocating independent replacement data. | [writer.hpp](../src/writer.hpp) |
 | R-06 | Partial | Pass 2 directory structure | Check parents, entries and references. No general reconstruction of broken records, missing dots or contradictory parent names. | [writer.hpp](../src/writer.hpp) |
 | R-07 | Native | Pass 3 single detached tree | Reconnect an intact subtree to lost+found and read the same leaf through a surviving outside hard link. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [vax.py](../tests/vax.py) |
-| R-08 | Tested | Pass 3 multiple detached roots | Reconnect four intact trees from two parents and preserve a shared inode across all four names in the same operation as 35 detached files. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [vax.py](../tests/vax.py) |
+| R-08 | Native | Pass 3 multiple detached roots | Read the shared leaf through four recovered roots from two parents in each original guest. The separate failure fixture also recovers 35 detached files. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [vax.py](../tests/vax.py) |
 | R-09 | Tested | Pass 3 retry after interruption | Nine write and eight flush failures on both RA81 selectors must each converge byte-for-byte on the uninterrupted repair. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
 | R-10 | Partial | Pass 3 disconnected cycles | Only recover roots with an unambiguous reachable old parent. Cycles and contradictory dot entries still stop repair. | [berkeley.hpp](../src/berkeley.hpp) |
 | R-11 | Partial | Lost+found space and naming | Use padded inode names and existing slack over multiple sectors. Refuse collisions and insufficient space. Missing directory creation and expansion remain open. | [berkeley.hpp](../src/berkeley.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
@@ -99,6 +99,7 @@ Compare 4.2BSD etc/fsck.c and 4.3BSD etc/fsck/setup.c, pass1.c, pass1b.c, pass2.
 | R-16 | Native | Pass 5 allocation summaries | Rebuild maps and totals and return the repaired volume for native verification. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | R-17 | Tested | Pass 5 byte comparison | Twelve independent damage cases on each of 21 images must restore every byte. Recheck the media before publishing repairs. | [berkeley.cpp](../tests/berkeley.cpp), [berkeley.sh](../tests/berkeley.sh) |
 | R-18 | Partial | Multi-fault recovery | Some count and summary faults can be combined. Unproven mixtures with ownership loss and torn writes still require native recovery. | [writer.hpp](../src/writer.hpp), [berkeley.hpp](../src/berkeley.hpp) |
+| R-19 | Tested | Reconstruct primary geometry | With at least two agreeing original backups restore one supported field. Compare the entire partition after retries and refuse evidence changes, competing copies and combined faults. | [berkeley-alternates.hpp](../tests/berkeley-alternates.hpp), [vax.cpp](../tests/vax.cpp) |
 
 ## Later FreeBSD UFS1 disk and file behaviour
 

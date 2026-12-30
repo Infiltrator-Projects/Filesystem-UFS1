@@ -48,6 +48,11 @@ static int mount(const Host*h,void**out,Info*info){
     void*p=h->allocate(h->context,sizeof(Volume));if(!p)return nomem;
     auto*v=new(p)Volume(*h);
     int rc=v->open();
+    if(!readonly(*h)&&(rc==missing||rc==unsupported||rc==corrupt||rc==denied)){
+        v->~Volume();v=new(p)Volume(*h);
+        const int alt=v->try_alternates();
+        if(alt!=missing)rc=alt;
+    }
     if(rc){v->~Volume();h->release(h->context,p);return rc;}
     *empty={++next_id,v};*out=(void*)next_id;*info=v->info;
     return ok;
