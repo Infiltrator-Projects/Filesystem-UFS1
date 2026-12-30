@@ -165,7 +165,7 @@ def boot(first, data):
             run(f"dd if=sparse bs={block} skip={12 + block // 4} 2>/dev/null", ["double-data"])
             run("echo truncated-bsd >sparse")
             run("cat sparse", ["truncated-bsd"])
-            run("cat renamed kept", ["surviving-data", "old-name"])
+            run("cat renamed kept charged", ["surviving-data", "old-name", "quota-data"])
             for name, kind, minor in (("devb", "b", 12), ("devc", "c", 13)):
                 result = prompt("ls -l " + name)
                 assert len(result) == 1 and result[0].startswith(kind), result

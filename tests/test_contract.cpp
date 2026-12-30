@@ -536,6 +536,7 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
     std::printf("UFS1 snapshot restore six barriers and three interrupted writes, order %u sectors %u flags %u PASS\n",variant,sector,flags);
 }
 #include "resize.hpp"
+#include "quotas.hpp"
 #include "berkeley-limits.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==3);
@@ -550,6 +551,7 @@ int main(int argc,char**argv){
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_STREAMS,2,2));
     REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
     test_resize(driver);
+    for(u32 variant:{1u,2u,3u,4u}){test_quotas(driver,variant,false);if(variant<3)test_quotas(driver,variant,true);}
     for(u32 variant=3;variant<=14;variant++)berkeley_limits(driver,variant);
     for(u32 variant:{3u,4u})berkeley_links(driver,variant);
     auto meta_group=driver.api->query_group(IFS_FS_GROUP_METADATA,2,2);

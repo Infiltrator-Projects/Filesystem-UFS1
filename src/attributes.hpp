@@ -145,7 +145,7 @@
         memcpy(out,a,*size);return ok;
     }
     int put_property(const Node&n,const char*key,const void*value,u32 bytes){
-        if(n.id==journal||n.attrs&(immutable|append_only|snapshot_flag))return denied;
+        if(quota_inode(n.id)||n.id==journal||n.attrs&(immutable|append_only|snapshot_flag))return denied;
         if(bytes>max_extattr)return full;
         const bool access=equal(key,access_key),def=equal(key,default_key);
         const bool nf=equal(key,nfs4_key);

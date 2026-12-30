@@ -67,7 +67,21 @@ int main(int argc,char**argv){
     OK(driver.df->plan(v,"/large",10,&plan));
     OK(driver.df->execute(v,plan,&moved));OK(driver.df->verify(v,plan));driver.df->release_plan(v,plan);
     REQUIRE(moved==65537);
-    OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    OK(c->unmount(v));
+    if(!reversed){
+        auto q=h;q.options_format_id="ufs1";
+        constexpr char options[]="userquota,groupquota";
+        q.options_data=options;q.options_bytes=sizeof(options)-1;
+        OK(c->mount(&q,&v,&info));
+        OK(c->create(v,"/charged",IFS_FS_ENTRY_FILE));
+        IfsFsMetadataV2 ids{};ids.structure_bytes=sizeof ids;ids.owner=7;ids.group=9;
+        ids.mask=IFS_FS_METADATA_OWNER|IFS_FS_METADATA_GROUP;
+        OK(m->set(v,"/charged",&ids));OK(c->write(v,"/charged",0,data.data(),5609));
+        OK(m->hardlink(v,"/charged","/charged-link"));
+        REQUIRE(c->write(v,"/charged",0,data.data(),65536)==IFS_FS_ACCESS);
+        OK(c->unmount(v));
+    }
+    OK(c->mount(&ro,&v,&info));
     OK(c->read(v,"/large",0,out.data(),65537));REQUIRE(!std::memcmp(data.data(),out.data(),65537));
     OK(driver.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));REQUIRE(!d.allocated);
     f=std::fopen(argv[4],"wbx");REQUIRE(f);

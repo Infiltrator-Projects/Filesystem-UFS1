@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.74
+## C++20 Common V2 provider 1.0.75
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -70,6 +70,19 @@ Restore retains the source inode sector, private copies and index pages until th
 After an interruption, open the exclusive volume and explicitly repeat SNAPSHOTS revert with the chosen inode ID. Ordinary operations remain locked. Generic repair cannot select a snapshot. A journal epoch advances only once across retries. Tests interrupt native mksnap_ffs restores at six flushes and five individual writes for a single snapshot, a journalled snapshot and each snapshot of a pair. Each recovered image must match the uninterrupted result byte for byte, survive a cold remount and pass FreeBSD fsck before and after kernel writes.
 
 The writer flushes and verifies the body and the restored alternates before retiring the retained sector. If it stops after that sector and before the clean primary, explicit repair can finish publication after checking matching alternates and independently auditing the restored volume. No private marker is added. The tests interrupt six barriers and three individual transfers, compare cold retries against uninterrupted images and return a recovered volume to FreeBSD. A torn source, missing copy or conflicting evidence can prevent recovery. Ordinary UFS1 data has no general checksum. The separate fixed-group profile is described below.
+
+### Native quota accounting
+
+The existing host options for `ufs1` accept the exact ASCII bytes `userquota`, `groupquota` or `userquota,groupquota`, excluding a trailing NUL. Without an explicit option all three names remain ordinary files. Use a clean, exclusive volume and existing, fully allocated tables with room for all IDs. Mounting with quota options requires one root-owned regular file with a single link per enabled class. The driver refuses direct changes to these files during the quota mount.
+
+| Family | Account file | On-disk policy |
+|---|---|---|
+| 4.2BSD and 4.3BSD | `/quotas` | User records of 20 bytes, with 16-bit inode counts and separate block and inode warning counters |
+| FreeBSD | `/quota.user` and `/quota.group` | Native 32-byte records or a 64-byte QUOTA64 header and big-endian 64-byte records |
+
+The driver counts allocated inodes and sectors once per inode and stages updated usage with the new inode table. It checks both user and group limits before publishing either file. Changing an owner transfers its charges. FreeBSD grace durations come from record zero and default to seven days. ID zero is accounted separately and exempt from enforcement. The Berkeley format records remaining login warnings. An offline file edit does not consume a login.
+
+This implementation handles tables up to 16 MB apiece. It does not extend a table for an absent ID, operate with active snapshots, grow the filesystem under quota enforcement or implement kernel privilege and login services. The FreeBSD guest uses its own quota library only as a test oracle. The driver has no such dependency.
 
 ### Offline FreeBSD UFS1 growth
 
@@ -148,7 +161,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.74-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.75-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

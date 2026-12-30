@@ -56,6 +56,11 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         Entry entry{};entry.structure_bytes=sizeof entry;
         REQUIRE(c->stat(v,"/back",&entry)==IFS_FS_NOT_FOUND);
         verify("/sparse","truncated-bsd\n");
+        verify("/charged","quota-data\n");
+        IfsFsMetadataV2 owner{};owner.structure_bytes=sizeof owner;
+        OK(m->get(v,"/charged",&owner));REQUIRE(owner.owner==7);
+        u8 row[20]{};OK(c->read(v,"/quotas",7*20,row,20));
+        REQUIRE(row[16]==1&&!row[17]&&row[8]==fragment/512&&row[18]==3&&row[19]==3);
         verify("/renamed","surviving-data\n");verify("/kept","old-name\n");
         device("/devb",true,false);device("/devc",false,false);
         OK(c->stat(v,"/socketlink",&entry));REQUIRE(entry.type==IFS_FS_ENTRY_SOCKET);
@@ -142,6 +147,16 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         OK(c->rename(v,"/original","/renamed"));
         device("/devc",false,true);device("/devb",true,true);
         OK(c->create(v,"/socketnode",IFS_FS_ENTRY_SOCKET));
+        u8 rows[16*20]{};rows[7*20]=64;rows[7*20+4]=32;rows[7*20+12]=2;
+        rows[7*20+14]=1;rows[7*20+18]=rows[7*20+19]=3;
+        OK(c->create(v,"/quotas",IFS_FS_ENTRY_FILE));OK(c->write(v,"/quotas",0,rows,sizeof rows));
+        OK(c->unmount(v));
+        auto q=rw;q.options_format_id="ufs1";q.options_data="userquota";q.options_bytes=9;
+        OK(c->mount(&q,&v,&info));OK(c->create(v,"/charged",IFS_FS_ENTRY_FILE));
+        IfsFsMetadataV2 owner{};owner.structure_bytes=sizeof owner;
+        owner.mask=IFS_FS_METADATA_OWNER;owner.owner=7;OK(m->set(v,"/charged",&owner));
+        OK(c->write(v,"/charged",0,"quota-data\n",11));
+        REQUIRE(m->set(v,"/renamed",&owner)==IFS_FS_ACCESS);
     }
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
     if(prepare)verify("/alias","from-provider\n");

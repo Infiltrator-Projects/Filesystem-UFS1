@@ -44,6 +44,14 @@ static void berkeley_limits(Driver&d,u32 variant){
         REQUIRE(data[0]==(boundary==dbl?'a':'A')&&!std::memcmp(data+1,"\0\0\0\0",4));
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);
     }
+    // Exhaust space beyond the double-indirect boundary. Free scratch
+    // blocks may have been written, but no partial tree may become live.
+    std::vector<u8> too_large(disk.image.size(),0x81);
+    REQUIRE(c->write(v,"/a",dbl,too_large.data(),too_large.size())==IFS_FS_NO_SPACE);
+    OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+    Entry entry{sizeof(Entry)};OK(c->stat(v,"/a",&entry));REQUIRE(entry.size_bytes==12*B+4);
+    OK(c->read(v,"/a",12*B-1,data,5));REQUIRE(!std::memcmp(data,"A\0\0\0\0",5));
+    OK(d.v->check(v,0,&errors));REQUIRE(!errors);
     OK(c->remove(v,"/a"));OK(c->create(v,"/a",IFS_FS_ENTRY_FILE));
     for(u32 i=108;i<128;i++)REQUIRE(inode[i]==255);
     OK(c->create(v,"/b",IFS_FS_ENTRY_FILE));OK(c->write(v,"/a",0,"A",1));

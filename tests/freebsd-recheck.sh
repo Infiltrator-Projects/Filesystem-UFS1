@@ -10,6 +10,7 @@ detach(){
 }
 trap 'detach; rmdir "$mnt"' EXIT
 uname -a
+cc -Wall -Wextra -Werror -o /tmp/ufsquota tests/freebsd-quota.c -lutil
 for profile in portable aggressive;do
     image="$PWD/returned/$profile.img"
     test "$(stat -f '%z' "$image")" = 100663296
@@ -20,6 +21,7 @@ for profile in portable aggressive;do
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test "$(cat "$mnt/native/text")" = FreeBSD-test
+    /tmp/ufsquota "$mnt" verify
     test "$(cat "$mnt/second/check")" = multi-group
     test "$(stat -f '%l' "$mnt/second/check")" = 391
     last=$(printf '%0255d' 389)

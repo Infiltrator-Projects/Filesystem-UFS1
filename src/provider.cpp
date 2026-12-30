@@ -20,10 +20,9 @@ static Slot*find(void*handle){
 #define LEASE LOCK;Slot*slot=find(handle);if(!slot)return invalid;Volume&v=*slot->v
 #define ACTIVE LEASE;TRY(v.available())
 static bool unsupported_target(const Host&h){
-    // Neither provider accepts a legacy code page, alternate layout options
-    // or a multi-device target. Short ABI prefixes have no such suffixes.
+    // Only the provider interprets the optional mount policy.
     return ifs_fs_host_legacy_codepage_v2(&h) || (h.capabilities&IFS_FS_HOST_MEMBERS) ||
-        (h.structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES && h.options_bytes);
+        Volume::quota_options(h)==UINT32_MAX;
 }
 static int probe(const Host*h,u32*variant){
     if(!variant)return invalid;
@@ -53,6 +52,7 @@ static int mount(const Host*h,void**out,Info*info){
         const int alt=v->try_alternates();
         if(alt!=missing)rc=alt;
     }
+    if(!rc)rc=v->configure_quotas();
     if(rc){v->~Volume();h->release(h->context,p);return rc;}
     *empty={++next_id,v};*out=(void*)next_id;*info=v->info;
     return ok;
@@ -118,6 +118,7 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
+    if(v.accounting_enabled())return unsupported;
     if(!bytes||bytes>v.h.volume_bytes||bytes%v.h.logical_sector_bytes)return invalid;
     // Prepare and validate against fresh on-disk structures. Keep the
     // old session untouched until a new generation is durable.
@@ -142,7 +143,7 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(readonly(*h))return denied;
     LOCK;
     for(auto&s:slots)if(s.v)return busy;
-    if(unsupported_target(*h))return unsupported;
+    if(unsupported_target(*h)||Volume::quota_options(*h))return unsupported;
     if(variant>=Volume::berkeley&&variant<Volume::berkeley_limit){
         const auto layout=(variant-Volume::berkeley)/2;
         const bool bsd43=variant==Volume::berkeley43+layout*2;
@@ -386,6 +387,7 @@ static int snapshot_create(void*handle,const char*name,u64*id){
     *id=0;ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
+    if(v.accounting_enabled())return unsupported;
     return v.snapshot_create(name,id);
 }
 static int snapshot_remove(void*handle,u64 id){

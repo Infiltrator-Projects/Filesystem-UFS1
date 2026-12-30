@@ -769,6 +769,7 @@
     // All edits stage a new inode table and reserve the destination
     // fragments in memory before modifying the live allocation map.
     struct Stage {Buffer table,map,inodes,retire,small_root,snapshot_pages;};
+#include "quotas.hpp"
     int prepare(Stage&s){
         TRY(table(s.table));TRY(s.map.alloc(h,ceildiv(total,8)));
         TRY(s.inodes.alloc(h,slots()/8,false));gather(s.map.p);
@@ -796,6 +797,7 @@
     }
     int commit(Stage&s,bool relocation){
         if(cancelled(h))return busy;
+        if(accounting_enabled()&&!relocation)TRY(charge_quotas(s));
         if(shared_snapshot&&field(1116)){
             if(relocation)return unsupported;
             TRY(freeze_snapshot(s));if(cancelled(h))return busy;
@@ -1037,7 +1039,7 @@
             if(status!=missing)return status;
         }else if(status)return status;
         if(!create){
-            if(n.id==journal||n.attrs&(immutable|snapshot_flag))return denied;
+            if(quota_inode(n.id)||n.id==journal||n.attrs&(immutable|snapshot_flag))return denied;
             if((n.attrs&append_only)&&(ch.op!=Edit::write||ch.offset!=n.size))return denied;
             if((n.attrs&no_unlink)&&(ch.op==Edit::rename||ch.op==Edit::unlink))return denied;
         }
@@ -1092,7 +1094,7 @@
                     if(link)return exists;
                     if(other.id==n.id)return ok;
                     if(!classic)return exists;
-                    if(other.id==2||(other.type==dir)!=(n.type==dir))return denied;
+                    if(other.id==2||quota_inode(other.id)||(other.type==dir)!=(n.type==dir))return denied;
                 }else if(rc!=missing)return rc;
                 if(n.type==dir){
                     const char*a=ch.path,*b=ch.to;
@@ -1152,7 +1154,8 @@
         return ok;
     }
     int store_inode(const Node&n,const u8*p){
-        if(shared_snapshot){
+        if(quota_inode(n.id))return denied;
+        if(shared_snapshot||accounting_enabled()){
             Stage s;TRY(prepare(s));memcpy(s.table.p+128ull*n.id,p,128);
             return commit(s,false);
         }
@@ -1175,7 +1178,7 @@
         return store_inode(n,p);
     }
     int set_meta(const Node&n,const Meta&m){
-        if(n.id==journal||n.attrs&(0x60000u|snapshot_flag))return denied;
+        if(quota_inode(n.id)||n.id==journal||n.attrs&(0x60000u|snapshot_flag))return denied;
         if(!m.mask||(m.mask&~(attributes|times|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
         // Only a separate flag operation can remove a user lock.
         if((n.attrs&6)&&m.mask!=IFS_FS_METADATA_ATTRIBUTES)return denied;
@@ -1226,13 +1229,13 @@
     int plan(const Node&n,u32 policy){
         if(readonly(h))return denied;
         if(n.type!=file&&n.id!=2)return unsupported;
-        if(n.id==journal||n.attrs&(immutable|append_only))return denied;
+        if(quota_inode(n.id)||n.id==journal||n.attrs&(immutable|append_only))return denied;
         TRY(audit(false));
         Buffer work,tab;TRY(work.alloc(h,ceildiv(total,8),false));gather(work.p);
         TRY(table(tab));TRY(moves.alloc(h,slots()*sizeof(Move)));
         for(u32 i=3;i<slots();i++){
             if(!allocated(i)||(n.id!=2&&i!=n.id))continue;
-            if(i==journal||(r32(tab.p+i*128ull+100)&(immutable|append_only|snapshot_flag))||
+            if(quota_inode(i)||i==journal||(r32(tab.p+i*128ull+100)&(immutable|append_only|snapshot_flag))||
                (r16(tab.p+i*128ull)&0170000)!=0100000)continue;
             const u64 size=r64(tab.p+i*128ull+8);if(!size)continue;
             if(cancelled(h))return busy;
