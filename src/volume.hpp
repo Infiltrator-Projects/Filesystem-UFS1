@@ -13,7 +13,9 @@ struct Volume : Session {
             s<=(bytes>128*MiB?8192u:4096u)&&bytes%s==0;
     }
     static constexpr u32 magic=0x11954, cg_magic=0x90255, super=8192;
-    static constexpr u32 berkeley=3;
+    // 4.3BSD shares the fixed-group on-disk family. Its initial
+    // directory length does not identify the formatter after edits.
+    static constexpr u32 berkeley=3,berkeley43=4;
     // The fixed-group layout uses the last entries of the old
     // rotational table where later descendants store format flags.
     static bool old_positions(const u8*p){
@@ -253,7 +255,10 @@ struct Volume : Session {
                         }else if(ino<3||(!classic&&p[6]!=r16(table+128ull*ino)>>12)||
                                  equal(name,".")||equal(name,".."))return corrupt;
                     }
-                    if(!equal(name,".")&&!equal(name,".."))TRY(visit(ino,name));
+                    if(!equal(name,".")&&!equal(name,"..")){
+                        if constexpr(requires{visit(ino,name,off+k);}){TRY(visit(ino,name,off+k));}
+                        else {TRY(visit(ino,name));}
+                    }
                 }
                 k+=rec;
             }

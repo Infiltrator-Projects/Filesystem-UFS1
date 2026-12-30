@@ -55,7 +55,50 @@ int main(int argc,char**argv){
     // open. Retain the kernel journal and use one real free fragment.
     // Exercise both fs_sujfree and an isolated last REMREF record.
     auto put=[](u8*p,u32 value){std::memcpy(p,&value,4);};
-    for(unsigned route=0;route<2;route++){
+    // Keep the FreeBSD ADDREF at the start of the live sequence.
+    // Any later asynchronous write beyond a gap must be ignored,
+    // including one with a valid but destructive truncate record.
+    for(int trial=0;trial<9;trial++){
+        std::memcpy(img,image.data(),image.size());
+        target[2]=0;
+        auto segment=[&](u32 sector,u32 seq,u32 oldest,u32 blocks){
+            auto p=header+sector*512;
+            if(sector)std::memcpy(p,header,512);
+            put(p,seq);put(p+8,oldest);p[18]=blocks;
+            return p;
+        };
+        segment(0,10,10,1);
+        auto later=segment(3,12,10,1);
+        put(later+32,6);std::memset(later+40,0,24);
+        if(trial==0)segment(1,11,10,2); // Missing second sector.
+        if(trial==1)put(later+32,0xdead); // Payload after gap.
+        if(trial==2){ // Wrap around to a complete two-sector segment.
+            segment(6,9,9,2);segment(7,9,9,2);
+            put(header+8,9);put(later+8,9);
+        }
+        if(trial==3)segment(1,10,10,1); // Duplicate live number.
+        if(trial==4)put(later+8,11); // Oldest complete segment missing.
+        if(trial==5){segment(1,11,10,2);segment(2,11,10,2)[16]=2;}
+        if(trial==6){put(later+32,0xdead);segment(1,11,10,1);}
+        if(trial==7){segment(1,13,10,1);segment(2,11,10,1);}
+        if(trial==8){ // The torn tail cannot expire the first record.
+            segment(4,13,13,2);
+        }
+        const auto before=disk.io.writes;
+        if(trial>=3&&trial<=7){
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&before==disk.io.writes&&!disk.allocated);
+            continue;
+        }
+        OK(c->mount(&h,&v,&info));REQUIRE(before==disk.io.writes);
+        OK(drv.v->repair(v,0,&count));REQUIRE(count&&target[2]==1);
+        REQUIRE(get(target+8)==get(image.data()+(target-img)+8));
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+        const auto after=disk.io.writes;
+        OK(drv.v->repair(v,0,&count));REQUIRE(!count&&after==disk.io.writes);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    std::puts("SUJ torn tail, asynchronous gap, sequence wrap, missing oldest and repeated headers PASS");
+    for(unsigned route=0;route<3;route++){
         std::memcpy(img,image.data(),image.size());
         auto cg=img+get(sb+12)*frag;
         auto avail=cg+get(cg+96);auto used=cg+get(cg+92);
@@ -76,7 +119,15 @@ int main(int argc,char**argv){
         auto start=disk.io.writes;
         // An orphan record must never delete a still-named file.
         REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
-        put(name,0);target[2]=0;
+        put(name,0);target[2]=route==2?1:0;
+        if(route==2){
+            auto off=get(header+48);
+            put(header+48,12); // ".." cannot prove a file unlink.
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
+            put(header+48,off);target[2]=2;
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
+            target[2]=1;
+        }
         if(!route){
             put(target+4,i);
             REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
@@ -101,7 +152,7 @@ int main(int argc,char**argv){
     // open unlinked directory or all three FreeBSD REMREF records.
     // Include device numbers and inline links that resemble live blocks.
     for(u32 kind:{0040000u,0120000u,0010000u,0140000u,0020000u,0060000u})
-    for(u32 chain=0;chain<2;chain++){
+    for(u32 chain=0;chain<(kind==0040000?4u:2u);chain++){
         std::memcpy(img,image.data(),image.size());
         auto cg=img+get(sb+12)*frag;
         auto avail=cg+get(cg+96);auto used=cg+get(cg+92);
@@ -127,10 +178,10 @@ int main(int argc,char**argv){
             put(rec+12,old|((type|0755)<<16));put(rec+16,loc);
         };
         rem(32,i,2,kind==0040000?2:1,kind,off);
-        if(chain)put(sb+1216,i);
+        if(chain==1)put(sb+1216,i);
         put(sb+1112,1);
         auto writes=disk.io.writes;
-        u32 block=0;
+        u32 block=0,child=0;
         if(kind==0040000){
             block=get(sb+20)+1;
             while(block<get(cg+20)&&!(avail[block/8]&(1u<<(block%8))))++block;
@@ -141,7 +192,7 @@ int main(int argc,char**argv){
             auto folder=img+block*frag;
             std::memset(folder,0,512);std::memcpy(folder,img+live*frag,24);
             put(folder,i);folder[16]=244;folder[17]=1;
-            if(!chain){
+            if(chain!=1){
                 target[2]=2;put(target+4,1); // on-disk directory depth
                 root[2]++;header[16]=3;
                 rem(64,i,i,1,0040000,0);
@@ -158,6 +209,25 @@ int main(int argc,char**argv){
             folder[28]=232;folder[29]=1;
             REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==writes);
             folder[16]=244;folder[17]=1;std::memset(folder+24,0,16);
+            if(chain>=2){
+                // The directory name vanished before the last child
+                // unlink. In one case another hard link is still live.
+                child=i+1;
+                while(child<get(sb+184)&&(used[child/8]&(1u<<(child%8))))++child;
+                REQUIRE(child<get(sb+184));
+                used[child/8]|=1u<<(child%8);
+                auto p=inodes+128*child;std::memset(p,0,128);
+                put(p,0100644);p[2]=chain-1;
+                if(chain==3){put(name,child);name[6]=8;}
+                else put(sb+1112,2);
+                folder[16]=12;folder[17]=0;put(folder+24,child);
+                folder[28]=232;folder[29]=1;folder[30]=8;folder[31]=1;folder[32]='x';
+                REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==writes);
+                header[16]=4;
+                rem(128,child,i,chain-1,0100000,28);
+                REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==writes);
+                put(header+144,24);
+            }
         }else if(kind==0120000||kind==0020000||kind==0060000){
             put(target+40,live);
             if(kind==0120000)put(target+8,4);
@@ -167,20 +237,26 @@ int main(int argc,char**argv){
         REQUIRE(!(used[i/8]&(1u<<(i%8)))&&!(avail[live/8]&(1u<<(live%8))));
         if(block)REQUIRE(avail[block/8]&(1u<<(block%8)));
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
-        REQUIRE(c->stat(v,"/frombsd",&entry)==IFS_FS_NOT_FOUND);
+        if(chain==3){
+            OK(c->stat(v,"/frombsd",&entry));
+            REQUIRE(entry.type==IFS_FS_ENTRY_FILE&&inodes[128*child+2]==1);
+        }else{
+            REQUIRE(c->stat(v,"/frombsd",&entry)==IFS_FS_NOT_FOUND);
+            if(child)REQUIRE(!get(inodes+128*child)&&!(used[child/8]&(1u<<(child%8))));
+        }
         OK(c->unmount(v));REQUIRE(!disk.allocated);
-        if(block&&!chain&&argc>=7){
+        if(block&&chain==0&&argc>=7){
             FILE*out=std::fopen(argv[6],"wbx");REQUIRE(out);
             REQUIRE(std::fwrite(img,1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
         }
     }
-    std::puts("SUJ empty directory, three rmdir references, device, FIFO, socket and symlink recovery PASS");
+    std::puts("SUJ directory removal, detached children, retained hard links, device, FIFO, socket and symlink recovery PASS");
     // Fill 12 direct and three indirect data blocks and make a single
     // active segment with a known pair of size records. A later SYNC
     // must cancel an earlier truncate, even if it would discard data.
     const u32 blocksize=get(sb+48);
     REQUIRE(blocksize==16384&&frag==4096);
-    for(int trial=0;trial<4;trial++){
+    for(int trial=0;trial<7;trial++){
         std::memcpy(img,image.data(),image.size());
         auto cg=img+get(sb+12)*frag;
         auto avail=cg+get(cg+96);
@@ -249,6 +325,21 @@ int main(int argc,char**argv){
         header[16]=6;std::memcpy(tree+32,tree,32);put(tree+32,3);
         REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
         header[16]=5;
+        if(trial>=4){
+            // The final pointer was cleared before di_blocks changed.
+            // Also remove the block at the new EOF in the sparse case.
+            const u32 dropped=trial==4?14:13;
+            auto ptr=img+indirect*frag+4*(dropped-12);
+            const auto address=get(ptr);
+            put(ptr,0);
+            auto record=header+192;
+            std::memset(record,0,32);put(record,4);put(record+4,i);
+            put(record+8,address);put(record+16,dropped);put(record+24,4);
+            header[16]=6;
+            put(target+104,19*(blocksize/512)); // Unexplained discrepancy.
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
+            put(target+104,(trial==6?14:16)*(blocksize/512));
+        }
         OK(c->mount(&h,&v,&info));REQUIRE(disk.io.writes==start);
         OK(drv.v->repair(v,0,&count));REQUIRE(count);
         for(u32 k=0;k<4;k++)REQUIRE(avail[(unreferenced+k)/8]&(1u<<((unreferenced+k)%8)));
@@ -256,7 +347,7 @@ int main(int argc,char**argv){
             const auto block=pages[level]+k;
             REQUIRE(avail[block/8]&(1u<<(block%8)));
         }
-        u32 expected=trial==2?15*blocksize:limit;
+        u32 expected=trial==2?15*blocksize:trial>=5?13*blocksize:limit;
         REQUIRE(get(target+8)==expected);
         if(expected<=12*blocksize)REQUIRE(!get(target+88));
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));
@@ -274,6 +365,6 @@ int main(int argc,char**argv){
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
     std::puts("Native SUJ detached indirect trees, fragment growth, truncate, indirect tail, zero-fill and fsync cancellation PASS");
-    std::puts("Native SUJ orphan chain, last unlink, cycle, duplicate ownership and retry PASS");
+    std::puts("Native SUJ partial truncation, stale sector and link counts, orphan chain, last unlink and retry PASS");
     std::puts("Native SUJ, epoch, sequence, malformed record, link replay and idempotent repair PASS");
 }

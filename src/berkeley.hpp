@@ -50,7 +50,7 @@
 
     // Original Berkeley VAX geometry. A separate explicit format choice
     // keeps modern UFS1 defaults and later feature fields out of this path.
-    int format_berkeley(){
+    int format_berkeley(bool bsd43,u32 optim){
         if(cancelled(h))return busy;
         const auto seconds=now(h)/1000000000;
         if(seconds>INT32_MAX||h.volume_bytes>INT32_MAX)return unsupported;
@@ -77,6 +77,7 @@
         set(72,0u-B);set(76,0u-F);set(80,13);set(84,10);set(88,1);
         set(92,256);set(96,3);set(100,1);set(104,2048);set(108,~511u);
         set(112,9);set(116,B/4);set(120,inodes_per_block);set(124,F/512);
+        if(bsd43)set(128,optim); // fs_optim, FS_OPTTIME or FS_OPTSPACE
         set(152,dblk);set(156,summary);set(160,cgbytes);
         set(164,16);set(168,32);set(172,512);set(176,cylinders);
         set(180,16);set(184,ipg);set(188,fpg);set(856,1);set(1372,magic);
@@ -105,7 +106,9 @@
             w32(p+16,stamp);w32(p+24,stamp);w32(p+32,stamp);
             w32(p+40,addr);w32(p+104,ceildiv(len,F)*(F/512));
         };
-        folder(2,3,44,root);folder(3,2,B,lost);
+        // 4.2 records the bytes used by the three entries. 4.3
+        // accounts for the complete first DIRBLKSIZ record.
+        folder(2,3,bsd43?512:44,root);folder(3,2,B,lost);
         if(cancelled(h))return busy;
         TRY(write(super,blank.p,super));
         for(u32 g=0;g<groups;g++)TRY(write((base(g)+sblk)*F,blank.p,super));

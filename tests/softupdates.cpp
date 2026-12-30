@@ -103,6 +103,54 @@ int main(int argc,char**argv){
     }
     OK(drv.v->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
+    if(!suj){
+        // Interrupt a plain soft-updates mount after a name was
+        // removed but before its parent count and the allocation
+        // bitmap were reduced. Use an actual free fragment.
+        auto get=[](u8*p){u32 x;std::memcpy(&x,p,4);return x;};
+        auto put=[](u8*p,u32 x){std::memcpy(p,&x,4);};
+        const u32 F=get(sb+52);
+        auto cg=disk.image.data()+get(sb+12)*F;
+        auto inode=disk.image.data()+get(sb+16)*F+256;
+        auto map=cg+get(cg+96);
+        u32 f=get(sb+20)+1;
+        while(f<get(cg+20)&&!(map[f/8]&(1u<<(f%8))))++f;
+        REQUIRE(f<get(cg+20)&&inode[2]>1&&inode[2]<250);
+        map[f/8]&=~(1u<<(f%8));sb[209]=0;
+        if(!get(sb+1208))put(sb+1208,get(sb+1072));
+        const u8 links=inode[2];++inode[2];
+        before=disk.io.writes;
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&before==disk.io.writes);
+        put(sb+1104,F/512);inode[2]=links-1;
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&before==disk.io.writes);
+        inode[2]=links+1;
+        auto used=cg+get(cg+92);
+        u32 orphan=3;
+        while(orphan<get(sb+184)&&(used[orphan/8]&(1u<<(orphan%8))))++orphan;
+        REQUIRE(orphan<get(sb+184));
+        auto detached=inode+(orphan-2)*128;
+        std::memset(detached,0,128);put(detached,0100644);
+        used[orphan/8]|=1u<<(orphan%8);
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&before==disk.io.writes);
+        put(sb+1112,1);detached[2]=1;
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&before==disk.io.writes);
+        detached[2]=0;
+        OK(c->mount(&h,&v,&info));
+        REQUIRE(before==disk.io.writes);
+        REQUIRE(c->write(v,path,0,"x",1)==IFS_FS_BUSY);
+        map[f/8]|=1u<<(f%8);
+        REQUIRE(drv.v->repair(v,0,&errors)!=0&&before==disk.io.writes);
+        map[f/8]&=~(1u<<(f%8));
+        OK(drv.v->repair(v,0,&errors));REQUIRE(errors&&inode[2]==links);
+        REQUIRE((map[f/8]&(1u<<(f%8)))&&sb[209]==1&&!get(sb+1104));
+        REQUIRE(!(used[orphan/8]&(1u<<(orphan%8)))&&!get(detached)&&!get(sb+1112));
+        before=disk.io.writes;
+        OK(drv.v->repair(v,0,&errors));REQUIRE(!errors&&before==disk.io.writes);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        OK(c->read(v,path,0,buf,7));REQUIRE(!std::memcmp(buf,"checked",7));
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        std::puts("Plain soft updates pending free, excess links, changed map and retry PASS");
+    }
     if(tail){
         REQUIRE(info.total_bytes==disk.image.size()-512);
         REQUIRE(!std::memcmp(saved.data(),disk.image.data()+disk.image.size()-512,512));

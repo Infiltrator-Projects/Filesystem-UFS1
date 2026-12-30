@@ -4,8 +4,9 @@
     struct RefProof {
         u16 before,kind;
         u32 adds,drops;
-        u64 shrink;
+        u64 shrink,remove_offset;
         u32 parent,up;
+        u32 changed_frags,subdirs;
         u16 dots,names;
     };
     struct Replay {
@@ -17,27 +18,47 @@
     // Trust no link until the independent name walk, allocated inode
     // map and link count all agree. For a detached directory, require
     // either a zero-link chain member or the matched rmdir records for
-    // its name, dot and dotdot. Never walk or discard an orphan subtree.
+    // its name, dot and dotdot. A remaining child also needs its own
+    // matching unlink, including the exact parent and directory offset.
     int find_orphans(const Replay&proof,const u8*table,const u32*refs){
         orphans.reset();
         const auto events=(const RefProof*)proof.refs.p;
+        auto removed_dir=[&](u32 id){
+            const auto&ev=events[id];
+            return !refs[id]&&ev.kind==0040000&&ev.before==2+ev.subdirs&&
+                   !ev.adds&&ev.drops==2+ev.subdirs&&ev.names==1&&ev.dots==1&&
+                   ev.parent>=2&&ev.parent==ev.up;
+        };
         auto admit=[&](u32 id,bool chain){
             if(id<3||id>=slots()||id==journal||!allocated(id)||refs[id])return corrupt;
             auto p=table+128ull*id;
             const auto&ev=events[id];u32 type=r16(p)&0170000;
-            if(r32(p+100)||(r16(p+2)&&(chain||type!=0040000)))return unsupported;
+            if(r32(p+100)||(chain&&r16(p+2)))return unsupported;
+            // With a final REMREF the directory block may have reached
+            // disk before the inode link count. Require independent proof
+            // of the parent and the absence of live names.
+            if(!chain&&type!=0040000&&(!ev.parent||(!refs[ev.parent]&&!removed_dir(ev.parent))||
+               ev.kind!=type||r16(p+2)>1))return unsupported;
             if(type==0040000){
-                const bool rmdir=ev.kind==0040000&&ev.before==2&&!ev.adds&&ev.drops==2&&
-                    ev.names==1&&ev.dots==1&&ev.parent>=2&&ev.parent==ev.up;
+                const bool rmdir=removed_dir(id);
                 if(!chain&&!rmdir)return unsupported;
                 if(r64(p+8)){
                     Node folder;TRY(node(id,"/",folder));
                     u8 names[24];TRY(data(folder,0,names,sizeof names));
                     const u32 up=r32(names+12);
-                    if(up<2||up>=slots()||!refs[up]||(r16(table+128ull*up)&0170000)!=0040000||
-                       (rmdir&&ev.parent!=up))return corrupt;
-                    TRY(entries(folder,[](u32,const char*){return unsupported;},table,up));
-                }else if(rmdir&&!refs[ev.parent])return unsupported;
+                    if(up<2||up>=slots()||(!refs[up]&&(!rmdir||!removed_dir(up)))||
+                       (r16(table+128ull*up)&0170000)!=0040000||(rmdir&&ev.parent!=up))return corrupt;
+                    TRY(entries(folder,[&](u32 child,const char*,u64 off){
+                        if(!rmdir||child==id||child==journal)return unsupported;
+                        const auto&link=events[child];
+                        if(link.parent!=id||link.remove_offset!=off||link.adds||
+                           (r16(table+128ull*child)&0170000)!=link.kind)return corrupt;
+                        if(link.kind==0040000)return removed_dir(child)?ok:unsupported;
+                        // Only the stale name disappears. Any live hard
+                        // link remains reachable and retains the data.
+                        return link.drops==1&&link.before==refs[child]+1?ok:unsupported;
+                    },table,up));
+                }else if(rmdir&&!refs[ev.parent]&&!removed_dir(ev.parent))return unsupported;
             }else if(type!=0100000&&type!=0120000&&type!=0010000&&type!=0140000&&
                      type!=0020000&&type!=0060000)return unsupported;
             if(!orphans.p)TRY(orphans.alloc(h,ceildiv(slots(),8)));
@@ -54,6 +75,21 @@
             if(ev.kind!=0040000&&(r32(table+128ull*id+4)||ev.before!=1||ev.adds||ev.drops!=1))
                 return unsupported;
             TRY(admit(id,false));
+        }
+        // Every detached rmdir chain must terminate at a live parent.
+        // Colour each vertex at most twice, even in deep directory trees.
+        if(orphans.p){
+            Buffer colour;TRY(colour.alloc(h,slots()));
+            for(u32 id=3;id<slots();id++){
+                if(!bit(orphans.p,id)||!removed_dir(id)||colour.p[id])continue;
+                auto next=id;
+                while(!refs[next]&&!colour.p[next]){
+                    if(!bit(orphans.p,next)||!removed_dir(next))return corrupt;
+                    colour.p[next]=1;next=events[next].parent;
+                }
+                if(colour.p[next]==1)return corrupt;
+                for(next=id;colour.p[next]==1;next=events[next].parent)colour.p[next]=2;
+            }
         }
         return ok;
     }
@@ -81,7 +117,27 @@
             const u32 gen=r32(p+108);memset(p,0,128);w32(p+108,gen);++count;
         }
         if((field(1112)&&field(1112)!=count)||
-           (r64(sb.p+1104)&&r64(sb.p+1104)!=sectors))return unsupported;
+           (journalled()&&r64(sb.p+1104)&&r64(sb.p+1104)!=sectors))return unsupported;
+        return ok;
+    }
+    // Non-journalled soft updates order pointers and allocations. Scan
+    // the entire namespace before classifying zero-link pending inodes.
+    // A positive-link disconnected inode could still contain user data.
+    int pending_inodes(const u8*table,const u32*refs,Replay&proof){
+        orphans.reset();
+        u32 count=0;
+        for(u32 i=3;i<slots();i++){
+            if(!allocated(i)||refs[i])continue;
+            const auto p=table+128ull*i;
+            const u32 type=r16(p)&0170000;
+            if(++count>field(1112)||r16(p+2)||r32(p+4)||r32(p+100)||
+               (type!=0100000&&type!=0120000&&type!=0010000&&type!=0140000&&
+                type!=0020000&&type!=0060000))return unsupported;
+            if(!orphans.p)TRY(orphans.alloc(h,ceildiv(slots(),8)));
+            mark(orphans.p,i,true);
+        }
+        if(count!=field(1112))return corrupt;
+        if(count)TRY(proof.blocks.alloc(h,ceildiv(total,8)));
         return ok;
     }
     int journal_record(Replay&proof,const u8*p,const u8*table){
@@ -104,13 +160,17 @@
                (allocated(i)&&r16(inode)&&(r16(inode)&0170000)!=type))return corrupt;
             if(!ev.kind){ev.before=r16(p+12);ev.kind=type;}
             if(ev.kind!=type)return unsupported;
+            if(op==2&&type!=0040000&&d!=i&&off>=24&&off<r64(parent+8)&&r16(p+12)){
+                ev.parent=d;ev.remove_offset=off;
+            }
             if(op==2&&type==0040000){
                 // FreeBSD records the name with nlink 2, the self
                 // reference with nlink 1 and the parent's loss of "..".
                 if(d!=i&&off>=24&&off<r64(parent+8)&&r16(p+12)==2){
-                    ev.parent=d;ev.names=ev.names?2:1;
+                    ev.parent=d;ev.remove_offset=off;ev.names=ev.names?2:1;
                 }else if(d==i&&!off&&r16(p+12)==1)ev.dots=ev.dots?2:1;
                 else if(d!=i&&off==12&&r16(p+12)>=3){
+                    ++ev.subdirs;
                     auto&child=proof.entry(d);
                     child.up=child.up?UINT32_MAX:i;
                 }
@@ -128,6 +188,9 @@
                block%R+frags>R||block+frags>total)return corrupt;
             const u32 group=block/fpg,offset=block%fpg;
             if((!group&&offset<first_data())||(group&&offset>=sblk&&offset<dblk))return corrupt;
+            // Only a block operation for this inode can explain a stale
+            // di_blocks. A fragment extension accounts for the delta.
+            ev.changed_frags+=frags-old;
             if(!proof.latest.p)TRY(proof.latest.alloc(h,ceildiv(total,R)));
             // Record the final use of each physical block. A NEWBLK
             // record never proves the contents of an indirect page.
@@ -208,39 +271,53 @@
         const u32 sector=h.logical_sector_bytes;
         if(sector<512||sector>B||sector%32)return unsupported;
         Buffer file;TRY(file.alloc(h,n.size,false));TRY(data(n,0,file.p,n.size));
-        u64 oldest=0,latest=0;u32 seen=0;
+        // Only complete segments advance the oldest-live boundary.
+        // A partial write can precede a later asynchronous completion.
+        // Retain physical order so a misplaced sector cannot fill a gap.
+        Buffer positions;TRY(positions.alloc(h,sizeof(u32)*(n.size/sector),false));
+        auto pos=(u32*)positions.p;
+        u64 oldest=0;
+        u32 seen=0;
         const u32 per=sector/32-1;
-        auto scan=[&](u32*positions){
-            for(u32 at=0;at<n.size;){
-                auto header=file.p+at;
-                if(r64(header+24)!=epoch){at+=sector;continue;}
-                const u64 seq=r64(header),first=r64(header+8);
-                const u32 count=r16(header+16),blocks=r16(header+18);
-                if(!blocks||!count||blocks>B/sector||count>per*blocks||first>seq||
-                   blocks*sector>n.size-at||r32(header+20))return corrupt;
-                for(u32 j=1;j<blocks;j++){
-                    auto rest=header+j*sector;
-                    if(r64(rest)!=seq||r64(rest+24)!=epoch)return corrupt;
-                }
-                if(!positions){oldest=max(oldest,first);latest=max(latest,seq);++seen;}
-                else if(seq>=oldest){
-                    if(positions[seq-oldest])return corrupt;
-                    positions[seq-oldest]=at+1;
-                }
-                at+=blocks*sector;
+        for(u32 at=0;at<n.size;){
+            if(cancelled(h))return busy;
+            auto header=file.p+at;
+            if(r64(header+24)!=epoch){at+=sector;continue;}
+            const u64 seq=r64(header),first=r64(header+8);
+            const u32 count=r16(header+16),blocks=r16(header+18);
+            if(!blocks||!count||blocks>B/sector||count>per*blocks||first>seq||
+               blocks*sector>n.size-at||r32(header+20))return corrupt;
+            u32 part=1;
+            for(;part<blocks;part++){
+                auto rest=header+part*sector;
+                if(r64(rest)!=seq||r64(rest+24)!=epoch)break;
+                // FreeBSD repeats the complete jsegrec at every sector.
+                if(!same(header,rest,32))return corrupt;
             }
-            return ok;
-        };
-        TRY(scan(nullptr));
-        if(!seen||latest-oldest>=seen)return corrupt;
-        Buffer positions;TRY(positions.alloc(h,4*(latest-oldest+1)));
-        auto pos=(u32*)positions.p;TRY(scan(pos));
+            if(part==blocks){
+                oldest=max(oldest,first);
+                pos[seen++]=at;
+            }
+            at+=part*sector;
+        }
+        u32 start=0;
+        while(start<seen&&r64(file.p+pos[start])!=oldest)++start;
+        if(start==seen)return corrupt;
         TRY(proof.refs.alloc(h,u64(slots())*sizeof(RefProof)));
         TRY(proof.blocks.alloc(h,ceildiv(total,8)));
-        for(u32 k=0;k<=latest-oldest;k++){
+        u64 last=oldest;
+        bool gap=false;
+        for(u32 k=0;k<seen;k++){
             if(cancelled(h))return busy;
-            if(!pos[k])return corrupt;
-            auto header=file.p+(pos[k]-1);
+            auto header=file.p+pos[(start+k)%seen];
+            const auto seq=r64(header);
+            if(seq<oldest)continue;
+            if((k&&seq<=last)||seq-oldest>=n.size/sector)return corrupt;
+            // As in fsck_ffs suj_prune, the kernel only completes
+            // dependencies up to the first hole in sequence space.
+            if(k&&seq-last!=1)gap=true;
+            last=seq;
+            if(gap)continue;
             const u32 count=r16(header+16);
             for(u32 j=0;j<count;j++)
                 TRY(journal_record(proof,header+(j/per)*sector+(j%per+1)*32,table));

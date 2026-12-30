@@ -21,9 +21,10 @@
     bool editable()const{
         if(classic)return original_geometry();
         const u32 features=field(1312);
-        if(!format_flags(features)||(field(1216)&&!(dirty&&journalled()))||
-           ((features&softdep)&&dirty&&!journalled()))return false;
-        if((r64(sb.p+1104)||field(1112))&&!(dirty&&journalled()))return false;
+        if(!format_flags(features)||(field(1216)&&!(dirty&&journalled())))return false;
+        if((features&softdep)&&dirty&&!journalled()&&
+           (!r64(sb.p+1208)||r64(sb.p+1208)>INT64_MAX))return false;
+        if((r64(sb.p+1104)||field(1112))&&!(dirty&&(features&softdep)))return false;
         for(u32 off=1116;off<1196;off+=4){
             u32 ino=field(off);if(!ino)continue;
             if(dirty||ino<3||ino>=slots())return false;
@@ -389,20 +390,26 @@
         for(u32 off=1116;!classic&&off<1196&&field(off);off+=4)
             if(!allocated(field(off))||refs[field(off)]!=1)return corrupt;
         const bool replay=rebuild&&dirty&&journalled();
+        const bool soft=rebuild&&dirty&&!classic&&!journalled()&&(field(1312)&softdep);
         Replay proof;bool correcting=false;
         if(replay){
             TRY(scan_journal(proof,inodes.p));
             TRY(find_orphans(proof,inodes.p,refs));
             shrinks.reset();
-        }
+        }else if(soft)TRY(pending_inodes(inodes.p,refs,proof));
         TRY(count_directories(inodes.p));
         for(u32 i=2;i<slots();i++){
-            const bool orphan=replay&&orphans.p&&bit(orphans.p,i);
+            const bool orphan=(replay||soft)&&orphans.p&&bit(orphans.p,i);
             if(allocated(i)!=bool(refs[i]||orphan))return corrupt;
             u8*p=inodes.p+i*128ull;
             if(!allocated(i)){if(r16(p))return unsupported;continue;}
             if(replay&&r16(p+2)!=refs[i]){
                 TRY(reconcile_refs(proof,i,p,refs[i]));correcting=true;
+            }else if(soft&&r16(p+2)!=refs[i]){
+                // A link increment can be durable before its name. A
+                // link deficit violates that ordering and needs fsck.
+                if(!refs[i]||r16(p+2)<refs[i]||r16(p+2)>65500)return corrupt;
+                w16(p+2,refs[i]);correcting=true;
             }
             const u32 type=r16(p)&0170000;
             const u32 flags=r32(p+100);
@@ -433,27 +440,46 @@
                     continue;
                 }
             }else if(type!=0100000&&type!=0040000)return unsupported;
-            const u64 bytes=r64(p+8);u64 units=0,leaves=0;
+            const u64 bytes=r64(p+8);u64 units=0,leaves=0,last=0;
             TRY(allocated_tree(inodes.p+i*128ull,bytes,[&](u8*ptr,u64 j){
                 if(snapshot&&r32(ptr)<=2){
                     if(j>=ceildiv(total,R))return corrupt;
                     ++leaves;return ok;
                 }
-                const u32 cnt=fragments(bytes,j);TRY(claim(r32(ptr),cnt));units+=cnt;++leaves;return ok;
+                const u32 cnt=fragments(bytes,j);TRY(claim(r32(ptr),cnt));
+                units+=cnt;++leaves;last=j;return ok;
             },[&](u8*ptr,u8*){
                 TRY(claim(r32(ptr),R));units+=R;return ok;
             }));
-            if(units*F/512!=r32(p+104)){
-                // FreeBSD can persist di_blocks for a just-created file
-                // before any of its data pointers have become visible.
-                if(!replay||type!=0100000||!proof.entry(i).adds||proof.entry(i).before||
-                   bytes||units||r32(p+104)>B/512||r32(p+104)%(F/512))return corrupt;
-                w32(p+104,0);correcting=true;
+            const u64 accounted=units*(F/512),recorded=r32(p+104);
+            if(accounted!=recorded){
+                // Soft updates can write di_blocks before or after the
+                // corresponding pointer. Limit adjustments to journalled
+                // activity for this inode, after verifying its whole tree.
+                if(!replay||type!=0100000||flags||accounted>UINT32_MAX||recorded%(F/512))return corrupt;
+                const auto&ev=proof.entry(i);
+                const bool fresh=ev.adds&&!ev.before&&!bytes&&!units&&recorded<=B/512;
+                const u64 delta=max(accounted,recorded)-min(accounted,recorded);
+                if(!fresh&&delta>u64(ev.changed_frags)*(F/512))return corrupt;
+                w32(p+104,accounted);correcting=true;
             }
             if(replay&&!orphan&&proof.entry(i).shrink&&proof.entry(i).shrink-1<bytes){
                 if(type!=0100000||flags||i==journal||!refs[i])return unsupported;
+                // Some tail pointers may already have been removed.
+                // fsck_ffs caps the new EOF at the last remaining data
+                // block below the requested boundary, without allocating
+                // a hole. Revisit sparse trees only if the cutoff precedes
+                // the final live block.
+                const u64 requested=proof.entry(i).shrink-1;
+                if(last*B>=requested&&requested){
+                    last=0;
+                    TRY(allocated_tree(p,bytes,[&](u8*,u64 j){
+                        if(j*B<requested)last=j;
+                        return ok;
+                    },[](u8*,u8*){return ok;}));
+                }
                 if(!shrinks.p)TRY(shrinks.alloc(h,u64(slots())*sizeof(u64)));
-                ((u64*)shrinks.p)[i]=proof.entry(i).shrink;
+                ((u64*)shrinks.p)[i]=min(requested,(last+1)*B)+1;
                 correcting=true;
             }
             if((type!=0100000||i==journal)&&leaves!=ceildiv(bytes,B))return corrupt;
@@ -485,7 +511,8 @@
             for(u32 k=0;k<1376;k++){
                 auto inside=[&](u32 lo,u32 end){return k>=lo&&k<end;};
                 if(primary_copy&&inside(848,856))continue;
-                if(replay&&(inside(1104,1116)||inside(1216,1220)))continue;
+                if((replay||soft)&&inside(1104,1116))continue;
+                if(replay&&inside(1216,1220))continue;
                 if(inside(32,36)||inside(192,208)||(rebuild&&(k==209||inside(680,712)))||
                    inside(212,680)||inside(888,896)||inside(992,1000)||inside(1008,1040)||
                    inside(1072,1080)||inside(1116,1196)||inside(1208,1216)||inside(1352,1356))continue;
@@ -497,13 +524,18 @@
             }
         }
         if(rebuild){
-            if(replay){
-                TRY(detached_trees(proof,claims.p));
+            if(replay||soft){
+                if(replay)TRY(detached_trees(proof,claims.p));
                 TRY(reclaim_orphans(inodes.p,claims.p,proof));
                 if(orphans.p){TRY(count_directories(inodes.p));correcting=true;}
+                u64 pending=0;
                 for(u32 j=0;j<total;j++)if(isfree(j)!=bit(claims.p,j)){
-                    if(isfree(j)||!bit(proof.blocks.p,j))return corrupt;
+                    if(isfree(j)||(replay&&!bit(proof.blocks.p,j)))return corrupt;
+                    pending+=F/512;
                 }
+                // Without a journal require exact accounting for all
+                // outstanding frees, including detached inode storage.
+                if(soft&&pending!=r64(sb.p+1104))return corrupt;
                 corrections.reset();
                 if(correcting){
                     corrections.owner=&h;corrections.p=inodes.p;corrections.size=inodes.size;inodes.p=nullptr;
@@ -536,6 +568,10 @@
         Volume image(ro);TRY(image.open());return image.audit(false);
     }
     int recover(u64&number){
+        // Never publish cached free-space decisions over a changed
+        // superblock or cylinder group. Re-read the inode trees below.
+        TRY(verify(super,sb.p,super));
+        for(u32 g=0;g<groups;g++)TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
         failed=true;
         if(shrinks.p)TRY(apply_shrinks());
@@ -555,6 +591,7 @@
             w64(sb.p+1104,0);w32(sb.p+1112,0);w32(sb.p+1216,0);
             orphans.reset();
         }
+        if(!classic&&!journalled()&&(field(1312)&softdep))w64(sb.p+1104,0);
         scatter(rebuilt.p);
         TRY(counts());TRY(flush());
         if(journalled()){
