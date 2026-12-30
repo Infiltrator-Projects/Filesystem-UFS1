@@ -155,3 +155,130 @@
         TRY(flush());TRY(write(super,sb.p,super));TRY(flush());
         Volume fresh(h);return fresh.open();
     }
+
+    // A Berkeley fsck recovery name is '#' followed by the inode
+    // number, padded to the decimal width of fs_ncg * fs_ipg.
+    struct LinkSector {u64 pos;u8 before[512],after[512];};
+    struct DetachedTree {
+        u64 pos=0;
+        u32 root=0,parent=0,folder=0,old_links=0,new_links=0;
+        u8 first[512]{};
+        bool matches(const DetachedTree&b)const{
+            return pos==b.pos&&root==b.root&&parent==b.parent&&folder==b.folder&&
+                old_links==b.old_links&&new_links==b.new_links&&same(first,b.first,512);
+        }
+    } lost_tree;
+    // Find one unreachable subtree whose ".." still leads to a live
+    // directory. Its entire interior must then pass the usual breadth
+    // first walk, including names, parentage and hard links to live files.
+    int disconnected_tree(const u8*table,const u32*refs,const u32*up,u32 lost,DetachedTree&t)const{
+        for(u32 i=3;i<slots();i++){
+            const auto p=table+128ull*i;
+            if(refs[i]||(r16(p)&0170000)!=0040000)continue;
+            u32 frag=0;TRY(pointer(p,0,frag));
+            if(!frag||r64(p+8)<24)return corrupt;
+            u8 first[512];TRY(read(u64(frag)*F,first,512));
+            const auto parent=r32(first+12);
+            if(parent<2||parent>=slots())return corrupt;
+            if(!up[parent])continue;
+            if(t.root||!lost||!up[lost]||refs[lost]>=32767)return corrupt;
+            t.root=i;t.pos=u64(frag)*F;t.parent=parent;t.folder=lost;
+            t.old_links=refs[parent];t.new_links=refs[lost]+1;
+            memcpy(t.first,first,512);
+        }
+        return ok;
+    }
+    Buffer lost_sectors;
+    u32 lost_count=0,lost_changes=0;
+    int reconnect(u32 folder,const u32*ids,u32 count,Buffer&inodes,bool rebuild,const DetachedTree&tree){
+        if(!folder||h.logical_sector_bytes!=512)return corrupt;
+        Node n;TRY(node(folder,"lost+found",n));
+        if(n.type!=dir||!n.size||n.size%512)return corrupt;
+        u32 width=0;
+        for(u32 k=slots();k;k/=10)++width;
+        const u32 minimum=align(10+width,4);
+        Buffer wanted;TRY(wanted.alloc(h,ceildiv(slots(),8)));
+        for(u32 j=0;j<count;j++)mark(wanted.p,ids[j],true);
+        // Never overwrite an existing name, including an alias of a
+        // different inode. Check the entire directory before publishing.
+        TRY(entries(n,[&](u32,const char*name){
+            if(*name!='#'||len(name)!=width+1)return ok;
+            u64 id=0;
+            for(u32 i=1;i<=width;i++){
+                if(name[i]<'0'||name[i]>'9')return ok;
+                id=id*10+name[i]-'0';
+            }
+            return id<slots()&&bit(wanted.p,id)?corrupt:ok;
+        },inodes.p,2));
+        // Use only the preallocated directory slack. A changed sector
+        // contains at least one new entry, so the plan has a tight bound.
+        Buffer rows;TRY(rows.alloc(h,min(count,n.size/512)*sizeof(LinkSector)));
+        auto sectors=(LinkSector*)rows.p;
+        u32 changes=0,next=0;
+        for(u64 off=0;off<n.size&&next<count;off+=512){
+            if(cancelled(h))return busy;
+            u32 frag=0;TRY(pointer(inodes.p+128ull*folder,off/B,frag));
+            if(!frag)return corrupt;
+            auto&row=sectors[changes];row.pos=u64(frag)*F+off%B;
+            TRY(read(row.pos,row.before,512));memcpy(row.after,row.before,512);
+            const auto start=next;
+            for(u32 at=0;at<512&&next<count;){
+                auto p=row.after+at;
+                if(512-at<8)return corrupt;
+                const u32 span=r16(p+4);
+                if(span<8||span%4||span>512-at)return corrupt;
+                u32 used=r32(p)?align(9+r16(p+6),4):0;
+                if(used>span)return corrupt;
+                if(span-used>=minimum&&used)w16(p+4,used);
+                while(span-used>=minimum&&next<count){
+                    u32 id=ids[next++],k=id;
+                    char name[12]={'#'};
+                    for(u32 j=width;j;j--){name[j]=char('0'+k%10);k/=10;}
+                    const u32 bytes=next<count&&span-used>=minimum*2?minimum:span-used;
+                    directory_record(p+used,id,name,bytes,0);used+=bytes;
+                }
+                at+=span;
+            }
+            if(start!=next)++changes;
+        }
+        if(next!=count)return full;
+        if(rebuild){
+            if(lost_count!=count||lost_changes!=changes||!lost_tree.matches(tree)||
+               !same(lost_sectors.p,rows.p,u64(changes)*sizeof(LinkSector)))return corrupt;
+        }else{
+            lost_count=count;lost_changes=changes;lost_tree=tree;
+            lost_sectors.owner=&h;lost_sectors.p=rows.p;lost_sectors.size=rows.size;rows.p=nullptr;
+            verified_inodes.owner=&h;verified_inodes.p=inodes.p;verified_inodes.size=inodes.size;inodes.p=nullptr;
+        }
+        return ok;
+    }
+    int repair_directory_links(u32 ino,u32 links){
+        const auto before=verified_inodes.p+128ull*ino;
+        if(r16(before+2)==links)return ok;
+        u8 inode[128];memcpy(inode,before,128);w16(inode+2,links);
+        TRY(verify(ipos(ino),before,128));TRY(write(ipos(ino),inode,128));
+        return flush();
+    }
+    int publish_links(u64&number){
+        // Retire the old parent's reference before switching "..".
+        // Until the name exists, a retry recognises either parent and
+        // either side of the count update. Once the name is durable,
+        // only an ordinary directory link-count correction can remain.
+        const auto&t=lost_tree;
+        if(t.root&&t.parent!=t.folder){
+            TRY(repair_directory_links(t.parent,t.old_links));
+            u8 page[512];memcpy(page,t.first,512);w32(page+12,t.folder);
+            TRY(verify(t.pos,t.first,512));TRY(write(t.pos,page,512));TRY(flush());
+        }
+        auto rows=(LinkSector*)lost_sectors.p;
+        for(u32 i=0;i<lost_changes;i++){
+            if(cancelled(h))return busy;
+            auto&r=rows[i];TRY(verify(r.pos,r.before,512));TRY(write(r.pos,r.after,512));
+        }
+        TRY(flush());
+        if(t.root)TRY(repair_directory_links(t.folder,t.new_links));
+        TRY(audit(false));
+        number=lost_count;lost_sectors.reset();lost_count=lost_changes=0;
+        verified_inodes.reset();verified_groups.reset();verified_summary.reset();
+        dirty=failed=false;return ok;
+    }

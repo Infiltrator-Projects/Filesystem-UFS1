@@ -5,7 +5,6 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 import pexpect
 
 version = sys.argv[1]
@@ -91,17 +90,21 @@ def boot(first, data):
     child = pexpect.spawn("vax780", ["boot.ini"], echo=False, encoding="latin-1", timeout=90)
     child.delaybeforesend = 0
 
-    def send(command):
-        for ch in command + "\r":
-            child.send(ch)
-            time.sleep(0.012)
-
     def prompt(command):
-        send(command)
+        # SIMH's console can overrun the guest receiver when the host
+        # is busy. The original tty echoes input one byte at a time.
+        # Wait for that acknowledgement before sending the next byte.
+        for ch in command:
+            child.send(ch)
+            child.expect_exact(ch)
+            if child.before:
+                raise RuntimeError(("Unexpected console input", command, child.before))
+        console(command)
+        child.send("\r")
         if child.expect([r"[\r\n]# ", r"sim> "]):
             raise RuntimeError("Unexpected simulator stop")
         console(child.before)
-        return [s.strip() for s in child.before.splitlines() if s.strip() and s.strip() != command]
+        return [s.strip() for s in child.before.splitlines() if s.strip()]
 
     def run(command, expected=()):
         lines = prompt(command)
@@ -150,6 +153,11 @@ def boot(first, data):
         else:
             for name in ("back", "return", "fromguest"):
                 run("cat " + name, ["from-vax", "round-trip"])
+            recovered, tree = Path(data + ".names").read_text().splitlines()
+            assert all(re.fullmatch(r"lost\+found/#[0-9]+", name) for name in (recovered, tree))
+            run("cat " + recovered, ["reconnected"])
+            run("cat " + tree + "/sub/leaf", ["recovered-tree"])
+            run("cat sharedleaf", ["recovered-tree"])
             run("mv back checked")
             run("cat checked", ["from-vax", "round-trip"])
         run("cd /")

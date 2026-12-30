@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Only the first RA81 partition is presented to the Common V2 host.
-#include "host.hpp"
+#include "berkeley-reconnect.hpp"
 
 static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool final_check){
     Disk disk(512,15884u*512);
@@ -96,6 +96,14 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         REQUIRE(count==1&&disk.image==expected);
         std::printf("RA81 %s link, sector and phase 5 repair byte exact PASS\n",path);
         std::printf("RA81 %s interrupted relocation recovered PASS\n",path);
+        OK(c->unmount(v));
+        char recovered[48],tree[48],manifest[64];
+        recover_names(d,disk,rw,false,recovered);
+        recover_tree(d,disk,rw,false,tree);
+        std::snprintf(manifest,sizeof manifest,"%s.names",path);
+        auto names=std::fopen(manifest,"wx");REQUIRE(names);
+        REQUIRE(std::fprintf(names,"%s\n%s\n",recovered+1,tree+1)>0&&!std::fclose(names));
+        OK(c->mount(&rw,&v,&info));
     }
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
     if(prepare)verify("/alias","from-provider\n");

@@ -159,7 +159,10 @@ for so in "$@";do
             $2 == "/lost+found/b/." {b=$1}
             $2 == "/lost+found/b/document" {d=$1}
             $2 == "/lost+found/b/link" {s=$1}
-            END {exit !(a>3 && a==d && b>3 && b!=a && s>3 && s!=a && s!=b)}
+            $2 ~ /^\/lost\+found\/#[0-9]+$/ {recovered++}
+            $2 == "/sharedleaf" {leaf=$1}
+            $2 ~ /^\/lost\+found\/#[0-9]+\/sub\/leaf$/ {nested=$1}
+            END {exit !(recovered==2 && leaf>3 && leaf==nested && a>3 && a==d && b>3 && b!=a && s>3 && s!=a && s!=b)}
         ' "$work/names"
         "$dir/check" "$volume" >"$work/scan"
         cat "$work/scan"
@@ -168,7 +171,7 @@ for so in "$@";do
         test "$(wc -l < "$work/scan")" -eq 8
         grep -q ' (NO WRITE)$' "$work/scan"
         for phase in 1 2 3 4 5;do grep -Fq "** Phase $phase - " "$work/scan";done
-        grep -q '^5 files, .* free (' "$work/scan"
+        grep -q '^10 files, .* free (' "$work/scan"
         rm -f -- "$volume"
     done
 done

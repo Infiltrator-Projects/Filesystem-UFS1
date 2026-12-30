@@ -446,6 +446,8 @@
         // Traverse every directory exactly once. Count each name of a
         // hard-linked inode, but account for its storage just once.
         journal=0;shared_snapshot=false;
+        u32 lost=0,detached=0;
+        DetachedTree tree;
         u32 tail=1;order[0]=2;refs[2]=2;up[2]=2;
         for(u32 head=0;head<tail;head++){
             u32 d=order[head];
@@ -459,6 +461,7 @@
             auto indices=(u32*)buckets.p;
             TRY(entries(folder,[&](u32 i,const char*name){
                 if(d==2&&journalled()&&equal(name,".sujournal"))journal=i;
+                if(observed&&d==2&&equal(name,"lost+found"))lost=i;
                 u32 hash=2166136261u;
                 for(auto p=name;*p;++p)hash=(hash^u8(*p))*16777619u;
                 u32 k=hash&(capacity-1);
@@ -476,6 +479,21 @@
                 }else if(++refs[i]>65500)return corrupt;
                 return ok;
             },inodes.p,up[d]));
+            if(observed&&head+1==tail&&!tree.root){
+                TRY(disconnected_tree(inodes.p,refs,up,lost,tree));
+                if(tree.root){
+                    if(tail>=slots())return corrupt;
+                    up[tree.root]=tree.parent;refs[tree.root]=2;order[tail++]=tree.root;
+                }
+            }
+        }
+        if(tree.root){
+            // Allow only the adjacent count states at a known parent.
+            // The regular inode audit must agree everywhere else.
+            const auto actual=r16(inodes.p+128ull*tree.parent+2);
+            if(actual==tree.old_links+1)++refs[tree.parent];
+            else if(actual!=tree.old_links)return corrupt;
+            order[detached++]=tree.root;
         }
         if(journalled()&&!journal)return corrupt;
         for(u32 off=1116;!classic&&off<1196&&field(off);off+=4)
@@ -500,8 +518,15 @@
         TRY(count_directories(inodes.p));
         for(u32 i=2;i<slots();i++){
             const bool orphan=(replay||soft)&&orphans.p&&bit(orphans.p,i);
-            if(allocated(i)!=bool(refs[i]||orphan))return corrupt;
             u8*p=inodes.p+i*128ull;
+            if(observed&&allocated(i)&&!refs[i]){
+                // Do not infer another parent, expose an unallocated
+                // inode, or combine file and subtree reconnections.
+                const u32 mode=r16(p)&0170000;
+                if(tree.root||!lost||(mode!=0100000&&mode!=0120000)||r16(p+2)!=1||!r64(p+8))return corrupt;
+                order[detached++]=i;refs[i]=1;
+            }
+            if(allocated(i)!=bool(refs[i]||orphan))return corrupt;
             if(!allocated(i)){if(r16(p))return unsupported;continue;}
             if(observed&&r16(p+2)!=refs[i]){
                 if(!refs[i]||refs[i]>32767||r16(p+2)>32767)return corrupt;
@@ -653,7 +678,10 @@
         Buffer summary;TRY(summary.alloc(h,field(156),false));
         TRY(read(u64(dblk)*F,summary.p,summary.size));
         if(observed){
-            TRY(phase5(observed,claims,summary,rebuild,correcting));
+            if(detached&&correcting)return corrupt;
+            TRY(phase5(observed,claims,summary,rebuild,correcting||detached));
+            if(detached)return reconnect(lost,order,detached,inodes,rebuild,tree);
+            if(rebuild&&lost_count)return corrupt;
             if(rebuild){
                 if(correcting!=bool(verified_inodes.p))return corrupt;
                 if(correcting&&(corrections.size!=inodes.size||
@@ -684,6 +712,7 @@
         if(restore_primary.p)return complete_restore(number);
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
         failed=true;
+        if(classic&&lost_count)return publish_links(number);
         if(classic&&verified_inodes.p){
             // Each adjustment is independently retryable. Leave allocation,
             // timestamps, superblocks and unrelated inode bytes untouched.
