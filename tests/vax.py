@@ -4,11 +4,41 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import pexpect
 
 version = sys.argv[1]
 assert version in ("42", "43")
+# Each pair uses the same physical RA81 but a different mkfs geometry.
+# The native formatter discards the trailing incomplete fragment.
+layouts = (
+    (32, 16, 8192, 1024, 16), (32, 16, 4096, 512, 8),
+    (32, 8, 8192, 2048, 16), (32, 16, 4096, 4096, 8),
+    (22, 19, 4096, 1024, 16), (51, 14, 8192, 1024, 16),
+)
+if len(sys.argv) == 2:
+    # Keep system.dsk and the verified boot loader immutable. Each
+    # geometry has its own pair of blank disks and fresh root clones.
+    for number in range(len(layouts)):
+        with tempfile.TemporaryDirectory(dir=".") as tmp:
+            work = Path(tmp)
+            for name in ("exchange", "UFS1.so", "boot42", "system.dsk"):
+                (work / name).symlink_to(Path(name).resolve(strict=True))
+            subprocess.run(
+                [sys.executable, "-u", str(Path(__file__).resolve()), version, str(number)],
+                cwd=work, check=True,
+            )
+    print("Berkeley", version, "six layouts, 24 cold boots and 48 native fsck runs PASS")
+    sys.exit(0)
+layout = int(sys.argv[2])
+assert len(sys.argv) == 3 and 0 <= layout < len(layouts)
+variant = 3 + layout * 2 + int(version == "43")
+geometry = layouts[layout]
+fragment_sectors = geometry[3] // 512
+sectors = 15884 // fragment_sectors * fragment_sectors
+print("Berkeley format variant", variant, "mkfs", *geometry, "usable sectors", sectors, flush=True)
+
 assert Path("system.dsk").is_file() and Path("boot42").is_file()
 assert not Path("native.dsk").exists()
 drive_bytes = 891072 * 512
@@ -40,7 +70,7 @@ run 2
 
 
 def driver(stage):
-    subprocess.run(["./exchange", "./UFS1.so", version, stage], check=True)
+    subprocess.run(["./exchange", "./UFS1.so", version, stage, str(variant)], check=True)
 
 
 def console(text):
@@ -103,8 +133,8 @@ def boot(first, data):
         run("mkdir /exchange")
         raw, dev = "/dev/rra1a", "/dev/ra1a"
         if first and data == "native.dsk":
-            out = prompt("/etc/mkfs " + raw + " 15884 51 14 8192 1024 16")
-            assert any("15884 sectors" in line for line in out), out
+            out = prompt("/etc/mkfs " + raw + " 15884 " + " ".join(map(str, geometry)))
+            assert any(re.search(rf":\s+{sectors} sectors\b", line) for line in out), out
         check(raw)
         run("/etc/mount " + dev + " /exchange")
         run("cd /exchange")
@@ -154,4 +184,5 @@ for stage in (True, False):
         driver("return")
     for medium in ("provider.dsk", "native.dsk"):
         boot(stage, medium)
+driver("verify")
 print("UFS1 VAX 4." + version[1] + "BSD bidirectional exchange and native fsck PASS")

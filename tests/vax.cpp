@@ -2,7 +2,7 @@
 // Only the first RA81 partition is presented to the Common V2 host.
 #include "host.hpp"
 
-static void exchange(Driver&d,const char*path,u32 variant,bool prepare){
+static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool final_check){
     Disk disk(512,15884u*512);
     auto rw=disk.host(),ro=disk.host(true);
     // Keep test metadata older than the clock on either archived system.
@@ -10,19 +10,42 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare){
     auto c=d.c;
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    const u32 fragments[]={1024,512,2048,4096,1024,1024};
+    const u32 fragment=fragments[(variant-3)/2];
+    const auto usable=disk.image.size()/fragment*fragment;
     if(prepare){
+        std::memset(disk.image.data()+usable,0x5a,disk.image.size()-usable);
         OK(d.v->format(&rw,variant,"",0));
     }else{
         auto in=std::fopen(path,"rb");REQUIRE(in);
         REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),in)==disk.image.size());
         REQUIRE(!std::fclose(in));
     }
+    const auto field=[&](u32 offset){
+        u32 value;std::memcpy(&value,disk.image.data()+8192+offset,4);return value;
+    };
+    REQUIRE(field(52)==fragment&&u64(field(36))*fragment==usable);
+    std::vector<u8> tail(disk.image.begin()+usable,disk.image.end());
+    if(!std::strcmp(path,"provider.dsk"))for(auto byte:tail)REQUIRE(byte==0x5a);
     auto verify=[&](const char*file,const char*expected){
         char buf[32]{};Entry e{};e.structure_bytes=sizeof e;
         OK(c->stat(v,file,&e));REQUIRE(e.size_bytes==std::strlen(expected));
         OK(c->read(v,file,0,buf,e.size_bytes));REQUIRE(!std::strcmp(buf,expected));
     };
     u32 rev=0;OK(c->probe(&ro,&rev));REQUIRE(rev==3);
+    if(final_check){
+        // The returning guest renamed one of two links. Reacquire the
+        // partition read-only to verify the name, the surviving link,
+        // contents and all filesystem accounting after the last boot.
+        OK(c->mount(&ro,&v,&info));
+        verify("/checked","from-vax\nround-trip\n");verify("/fromguest","from-vax\nround-trip\n");
+        Entry entry{};entry.structure_bytes=sizeof entry;
+        REQUIRE(c->stat(v,"/back",&entry)==IFS_FS_NOT_FOUND);
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated&&!disk.io.writes);
+        std::printf("RA81 variant %u %s final BSD rename, hard link and ownership PASS\n",variant,path);
+        return;
+    }
     OK(c->mount(&rw,&v,&info));REQUIRE(info.variant==3);
     if(prepare){
         OK(c->create(v,"/host",IFS_FS_ENTRY_DIRECTORY));
@@ -57,6 +80,7 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare){
     else{verify("/back","from-vax\nround-trip\n");verify("/fromguest","from-vax\nround-trip\n");}
     u64 problems=1;OK(d.v->check(v,0,&problems));REQUIRE(!problems);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
+    for(size_t j=0;j<tail.size();++j)REQUIRE(disk.image[usable+j]==tail[j]);
     auto out=std::fopen(path,prepare?"wbx":"r+b");REQUIRE(out);
     REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size());
     REQUIRE(!std::fclose(out));
@@ -112,14 +136,17 @@ static void boot_volume(Driver&driver,int version,bool returned){
                 returned?"reopened":"edited");
 }
 int main(int argc,char**argv){
-    REQUIRE(argc==4);
+    REQUIRE(argc==4||argc==5);
     Driver d(argv[1],"ufs1");
     const auto version=std::atoi(argv[2]);REQUIRE(version==42||version==43);
     if(!std::strcmp(argv[3],"system")||!std::strcmp(argv[3],"reopen")){
         boot_volume(d,version,!std::strcmp(argv[3],"reopen"));return 0;
     }
     const bool prepare=!std::strcmp(argv[3],"prepare");
-    REQUIRE(prepare||!std::strcmp(argv[3],"return"));
-    exchange(d,"provider.dsk",version==42?13:14,prepare);
-    if(!prepare)exchange(d,"native.dsk",0,false);
+    const bool final_check=!std::strcmp(argv[3],"verify");
+    REQUIRE(prepare||final_check||!std::strcmp(argv[3],"return"));
+    const int variant=argc==5?std::atoi(argv[4]):(version==42?13:14);
+    REQUIRE(variant>=3&&variant<=14&&variant%2==(version==42));
+    exchange(d,"provider.dsk",variant,prepare,final_check);
+    if(!prepare)exchange(d,"native.dsk",variant,false,final_check);
 }
