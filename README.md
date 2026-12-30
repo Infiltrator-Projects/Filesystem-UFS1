@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.80
+## C++20 Common V2 provider 1.0.81
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -81,6 +81,14 @@ The writer flushes and verifies the body and the restored alternates before reti
 An open token belongs to one mounted volume. It follows the inode through renames and surviving hard links. Unlinking or replacing the last name sets the native link count to zero. The inode remains allocated and readable or writable through its original handles. The final close truncates it and returns its storage. Reusing the pathname never redirects an existing handle. FreeBSD retains its dirty state while zero-link files are held. Berkeley keeps its original superblock and inode spare fields. The host must close its tokens before unmount, volume resize or snapshot changes. A cancelled final close can be retried.
 
 Directory cursors retain their place on a short name buffer. Removing an empty open directory truncates its entries and retains its zero-link inode. An old cursor sees the end of the directory even after a replacement reuses its name. The final close releases that inode. Berkeley NOFOLLOW rejects symlinks at any position. The provider offers offline handles only. It does not implement text locks, live pipe endpoints or coherent mapped I/O. Abrupt host termination with live zero-link files may require native recovery.
+
+### Berkeley allocation
+
+The Berkeley writer distributes new directories among groups with at least the mean number of free inodes. Within that set it prefers the group with the fewest directories. Regular file inodes start in their parent’s group. The allocator checks the preferred group, uses cumulative powers of two on overflow and finishes with a sequential search. It updates the native block, fragment, inode and group rotors when it publishes the new maps.
+
+For a partial block the allocator searches for the smallest suitable fragment run before splitting a block. Whole blocks use the preferred location, a free position in the requested cylinder or the group rotor. The provider uses the staged bitmap for rotational position calculations. Replacement data stays separate from the old live blocks until publication. An ordinary caller can overwrite or reclaim existing space at the reserved threshold. Growth into the reserve requires a privileged identity.
+
+The optional historical comparison compiles the original `dirpref`, `hashalloc` and `blkpref` from [4.2BSD](https://github.com/dspinellis/unix-history-repo/blob/688d422e29b5a00a8b3112d96fde7e442099d1bd/usr/src/sys/sys/ufs_alloc.c) and [4.3BSD](https://github.com/dspinellis/unix-history-repo/blob/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src/sys/sys/ufs_alloc.c) in temporary test directories. Each build compares six geometries and 2,304 preferred block addresses per release, including holes and discontinuities. Explicit 4.2BSD identity selects its rotating indirect section search. The other Berkeley mounts use the 4.3BSD search. The two releases share a disk signature.
 
 ### Berkeley caller identity
 
@@ -201,7 +209,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.80-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.81-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

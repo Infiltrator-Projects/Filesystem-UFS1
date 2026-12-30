@@ -569,6 +569,7 @@ int main(int argc,char**argv){
     for(u32 variant:{1u,2u,3u,4u}){test_quotas(driver,variant,false);if(variant<3)test_quotas(driver,variant,true);}
     for(u32 variant=3;variant<=14;variant++)berkeley_limits(driver,variant);
     for(u32 variant:{3u,4u})berkeley_links(driver,variant);
+    for(u32 variant:{3u,4u})berkeley_reserve(driver,variant);
     auto meta_group=driver.api->query_group(IFS_FS_GROUP_METADATA,2,2);
     REQUIRE(meta_group&&meta_group->capabilities==(IFS_FS_META_ALL));
     maintenance(driver,512,1);maintenance(driver,4096,1);

@@ -22,7 +22,7 @@ else
 fi
 (
 cd "$dir"
-for path in sys/h/dir.h sys/h/fs.h sys/h/inode.h etc/mkfs.c etc/ncheck.c; do
+for path in sys/h/dir.h sys/h/fs.h sys/h/inode.h sys/sys/ufs_alloc.c etc/mkfs.c etc/ncheck.c; do
     dst="$release-${path##*/}"
     if [[ -n "${BERKELEY_SOURCE:-}" ]]; then
         cp "$BERKELEY_SOURCE/$dst" "$dst"
@@ -36,6 +36,7 @@ sha256sum -c <<'SUM'
 f5799150973027a6dad11c3c363062600e4ccc2bd63dc3e84edcbaa806f0e1b2  42-dir.h
 574ea267d3da558a87e25c04b5c2e900ac09bcba8233b4d2935c2cdc8ceae91a  42-fs.h
 7552cc4df2edf042c211b40d42d3708b2a56803470fcd94503aac68d5069c399  42-inode.h
+1e16cb61efd147a217c132ca17919bc66e674a6a9d3ca97f6b284f9855a19d9e  42-ufs_alloc.c
 d44ecb5f30938690b55b6a1a9b7381caf65cdc3c4a153de43609b26a877e3ccb  42-mkfs.c
 99fc05b4604810cb198f58726471882b219d69fd188a80e956c39715249b396c  42-ncheck.c
 SUM
@@ -44,10 +45,22 @@ sha256sum -c <<'SUM'
 a8b80c4bb8f93a2cb6ac58b1635c9e088193adcd0c09dad167dbc136ccc016e4  43-dir.h
 c159443e3e9b9d8c3ae78df084233f0baacf79df239ceecc691731d935be5091  43-fs.h
 3388ac70024472878783cf1b2b92ac556b09c5d6b2f710b60f8d563fac38d5d1  43-inode.h
+5ec1e3d5b30114e495cb0ad51ddf235b01fff4fa09942e0d3b92a13f5561f262  43-ufs_alloc.c
 c4abf51e48b3680b528078876f4863677687b182865133d53ad90b13155c0d9a  43-mkfs.c
 9517d816c279a93da9a1540bbe675a7e730162ae869dc4c5689560947fc3b8b7  43-ncheck.c
 SUM
 fi
+# Compare policy directly with the original kernel routines.
+python3 - "$release-ufs_alloc.c" <<'PYCODE'
+from pathlib import Path
+import re, sys
+s=Path(sys.argv[1]).read_text()
+bodies=re.findall(r"^(?:ino_t|daddr_t|u_long)\n(?:dirpref|blkpref|hashalloc)\(.*?^}",s,re.M|re.S)
+assert len(bodies)==3
+Path("original-alloc.inc").write_text("\n".join(bodies)+"\n")
+PYCODE
+gcc -std=gnu89 -fwrapv -I. -c "$here/berkeley-placement.c" -o policy.o
+g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -I"$here/../include" -I"$here/../module" "$here/berkeley-placement.cpp" policy.o -ldl -o policy
 for src in dir.h fs.h inode.h mkfs.c ncheck.c;do
     cp "$release-$src" "bsd-$src"
 done
@@ -154,6 +167,7 @@ if [[ $release == 43 ]];then
 fi
 )
 for so in "$@";do
+    "$dir/policy" "$so" "$release"
     "$work/parameters" "$so" "$dir/density.raw" mkfs=32,5,4096,1024,16,3,75,4096 0
     "$work/parameters" "$so" "$dir/cylinder.raw" mkfs=128,1,8192,1024,32,20,90,1024 0
     "$work/parameters" "$so" "$dir/odd.raw" mkfs=25,8,8192,2048,12,0,50,8192 0

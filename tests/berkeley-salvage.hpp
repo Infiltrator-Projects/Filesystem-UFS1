@@ -10,7 +10,7 @@ static void salvage_combined(Driver&d,Disk&disk,Host&rw,bool faults,char(&tree)[
     auto word=[](const u8*p,u32 bytes=4){u32 n=0;std::memcpy(&n,p,bytes);return n;};
     auto base=disk.image.data(),sb=base+8192;
     const u32 F=word(sb+52),B=word(sb+48);
-    auto inode=[&](u32 i){REQUIRE(i<word(sb+184));return base+F*word(sb+16)+128*i;};
+    auto inode=[&](u32 i){return vax_inode(disk,i);};
     auto page=[&](u32 i){return base+word(inode(i)+40)*F;};
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
@@ -125,13 +125,13 @@ static void salvage_combined(Driver&d,Disk&disk,Host&rw,bool faults,char(&tree)[
             OK(c->create(v,occupied,IFS_FS_ENTRY_FILE));OK(c->write(v,occupied,0,"kept",4));
         }
         OK(c->unmount(v));
-        auto base=disk.image.data();u32 offset=0;std::memcpy(&offset,base+8192+16,4);
         for(u32 i=0;i<34;i++){
             u32 id=orphan_name(disk,paths[i]+1,restored[i]);
-            auto p=base+offset*512+128*id;
+            auto p=vax_inode(disk,id);
             p[2]=i&1?0:23;
         }
         if(!missing)std::strcat(restored[0],".1");
+        auto base=disk.image.data();
         const auto broken=disk.image;
         u64 repairs=0,steps=0;
         for(u64 k=0;k<=steps;k++){

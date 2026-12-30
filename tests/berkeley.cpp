@@ -226,7 +226,10 @@ int main(int argc,char**argv){
         OK(c->remove(v,"/lost+found/b/document"));OK(c->remove(v,"/lost+found/b"));
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));
         REQUIRE(!disk.allocated&&get(sb+128)==get(original.data()+8192+128));
-        REQUIRE(!std::memcmp(sb+208,original.data()+8192+208,8192-208));
+        // Only fs_cgrotor may advance in the superblock suffix.
+        REQUIRE(!std::memcmp(sb+208,original.data()+8192+208,724-208));
+        REQUIRE(get(sb+724)<get(sb+44));
+        REQUIRE(!std::memcmp(sb+728,original.data()+8192+728,8192-728));
         std::puts("Berkeley fixed groups, old directories, owners, block symlinks and rotational counts PASS");
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "host.hpp"
+#include "berkeley-orphan.hpp"
 // Exercise Berkeley paths, record reuse, signed-size ceilings and rename
 // semantics independently of the newer FreeBSD layouts.
 static void berkeley_limits(Driver&d,u32 variant){
@@ -118,16 +118,18 @@ static void berkeley_links(Driver&d,u32 variant){
         std::memcpy(p,&id,4);std::memcpy(p+4,&len,2);p[6]=std::strlen(name);
         std::memcpy(p+8,name,p[6]);
     };
-    entry(0,5,12,".");entry(12,2,20,"..");
+    char key[48];
+    const auto packed=orphan_name(disk,"packed",key,2,false);
+    const auto file=orphan_name(disk,"target",key,2,false);
+    const auto data=orphan_name(disk,"slab",key,2,false);
+    entry(0,packed,12,".");entry(12,2,20,"..");
     for(u32 j=0;j<32765;j++){
         char name[8];std::snprintf(name,sizeof name,"%05u",j);
-        entry(32+j*16,4,j==32764?32:16,name);
+        entry(32+j*16,file,j==32764?32:16,name);
     }
     OK(c->write(v,"/slab",0,records.data(),records.size()));OK(c->unmount(v));
-    auto sb=disk.image.data()+8192;
     auto word=[](const u8*p){u32 n;std::memcpy(&n,p,4);return n;};
-    auto table=disk.image.data()+word(sb+16)*word(sb+52);
-    auto inode=table+4*128,folder=table+5*128,slab=table+6*128;
+    auto inode=vax_inode(disk,file),folder=vax_inode(disk,packed),slab=vax_inode(disk,data);
     REQUIRE(word(slab+8)==records.size()&&word(folder+8)==512);
     for(u32 j=8;j<108;j++)if(j<16||j>=40)std::swap(folder[j],slab[j]);
     inode[2]=254;inode[3]=127;
@@ -139,4 +141,36 @@ static void berkeley_links(Driver&d,u32 variant){
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
     u64 errors=0;OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));
     REQUIRE(!disk.allocated);std::printf("Berkeley %u signed link saturation and reuse PASS\n",variant);
+}
+
+// Force the same near-full edit through ordinary and privileged mounts.
+// The new block tree is published only for the privileged writer.
+static void berkeley_reserve(Driver&d,u32 variant){
+    Disk disk(512,15884u*512);auto root=disk.host(),user=root,ro=disk.host(true);
+    const auto c=d.c;auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    OK(d.v->format(&root,variant,"",0));
+    user.options_format_id="ufs1";user.options_data=variant==3?"bsd42=7:7:9":"bsd43=7:7:9";
+    user.options_bytes=11;
+    Info info{sizeof(Info)};void*v=nullptr;
+    OK(c->mount(&root,&v,&info));OK(c->create(v,"/payload",IFS_FS_ENTRY_FILE));
+    IfsFsMetadataV2 owner{sizeof(owner)};owner.mask=IFS_FS_METADATA_OWNER;owner.owner=7;
+    OK(m->set(v,"/payload",&owner));OK(c->unmount(v));
+    OK(c->mount(&user,&v,&info));const u64 available=info.free_bytes;
+    const u32 length=available/100*94;
+    std::vector<u8> source(length,0xb5);
+    REQUIRE(c->write(v,"/payload",0,source.data(),length)==IFS_FS_NO_SPACE);
+    OK(c->unmount(v));OK(c->mount(&root,&v,&info));REQUIRE(info.free_bytes==available);
+    Entry e{sizeof(e)};OK(c->stat(v,"/payload",&e));REQUIRE(!e.size_bytes);
+    OK(c->write(v,"/payload",0,source.data(),length));
+    u64 issues=0;OK(d.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));
+    OK(c->mount(&user,&v,&info));REQUIRE(info.free_bytes<available/10);
+    REQUIRE(c->write(v,"/payload",length+8192,"x",1)==IFS_FS_NO_SPACE);
+    OK(c->write(v,"/payload",0,"Y",1));OK(c->unmount(v));
+    OK(c->mount(&ro,&v,&info));OK(c->stat(v,"/payload",&e));REQUIRE(e.size_bytes==length);
+    u8 end[2]{};OK(c->read(v,"/payload",length-2,end,2));REQUIRE(end[0]==0xb5&&end[1]==0xb5);
+    OK(c->read(v,"/payload",0,end,2));REQUIRE(end[0]=='Y'&&end[1]==0xb5);OK(c->unmount(v));
+    OK(c->mount(&user,&v,&info));OK(c->truncate(v,"/payload",0));OK(c->unmount(v));
+    OK(c->mount(&ro,&v,&info));REQUIRE(info.free_bytes==available);
+    OK(d.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    std::printf("Berkeley %u reserved space, full indirect tree, overwrite and reclamation PASS\n",variant);
 }

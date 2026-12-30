@@ -72,8 +72,7 @@ static void recover_tree(Driver&driver,Disk&disk,Host&rw,bool interrupt,char(&re
         auto base=disk.image.data(),sb=base+8192;
         auto get=[](const u8*p){u32 u;std::memcpy(&u,p,4);return u;};
         auto tab=base+u64(get(sb+16))*get(sb+52);
-        REQUIRE(ino<get(sb+184));
-        auto first=base+u64(get(tab+128*ino+40))*get(sb+52);
+        auto first=base+u64(get(vax_inode(disk,ino)+40))*get(sb+52);
         const auto writes=disk.io.writes;
         std::memcpy(first+12,&ino,4);
         REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==writes);

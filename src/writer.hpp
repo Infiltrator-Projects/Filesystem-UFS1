@@ -832,10 +832,12 @@
     // All edits stage a new inode table and reserve the destination
     // fragments in memory before modifying the live allocation map.
     struct Stage {
-        Buffer table,map,inodes,retire,small_root,snapshot_pages;
+        Buffer table,map,inodes,retire,small_root,snapshot_pages,rotors;
+        u32 group=0,free_blocks=0;
         u32 retain_inode=0,release_inode=0;
         bool quota_edit=false;
     };
+#include "placement.hpp"
 #include "quotas.hpp"
 #include "salvage.hpp"
     int prepare(Stage&s){
@@ -843,6 +845,7 @@
         TRY(s.inodes.alloc(h,slots()/8,false));gather(s.map.p);
         for(u32 g=0;g<groups;g++)
             memcpy(s.inodes.p+g*(ipg/8),used(g),ipg/8);
+        TRY(placement_start(s));
         return s.retire.alloc(h,ceildiv(total,8));
     }
     u8* bitmap(Stage&s)const{return s.map.p;}
@@ -904,7 +907,7 @@
             TRY(count_directories(s.table.p));
         }
         for(u32 j=0;j<ceildiv(total,8);j++)s.map.p[j]|=s.retire.p[j];
-        scatter(s.map.p);
+        placement_save(s);scatter(s.map.p);
         TRY(counts());TRY(flush());
         if(s.retain_inode){
             ++held_unlinked;
@@ -976,7 +979,7 @@
         Buffer data;TRY(data.alloc(h,B));
         // Copy only branches intersecting the change, the old partial tail
         // or the new end. Empty subtrees consume no indirect blocks.
-        auto update=[&](auto&self,u8*ptr,u64 j,u64 span,unsigned level)->int{
+        auto update=[&](auto&self,u8*ptr,u64 j,u64 span,unsigned level,u32 index)->int{
             const u32 f=r32(ptr);
             const u64 start=j*B,stop=start+span*B;
             const u64 lo=max(ch.offset,start),hi=min(ch.offset+ch.count,stop);
@@ -992,18 +995,18 @@
                 bool live=false;
                 const u64 step=span/fan;
                 for(u32 i=0;i<fan&&j+i*step<max(n,old_n);i++){
-                    TRY(self(self,page.p+4*i,j+i*step,step,level-1));
+                    TRY(self(self,page.p+4*i,j+i*step,step,level-1,i));
                     if(r32(page.p+4*i))live=true;
                 }
                 if(!live){w32(ptr,0);return ok;}
-                const u32 dst=take(bitmap(s),R);if(!dst)return full;
+                const u32 dst=placed_block(s,p,j,ptr,0,R);if(!dst)return full;
                 TRY(write(u64(dst)*F,page.p,B));w32(ptr,dst);units+=R;
                 return ok;
             }
             const u32 was=fragments(old,j),need=fragments(bytes,j);
             if(f){retire(s,f,was);units-=was;}
             if(!need){w32(ptr,0);return ok;}
-            u32 dst=take(bitmap(s),need);if(!dst)return full;
+            u32 dst=placed_block(s,p,j,ptr,index,need);if(!dst)return full;
             memset(data.p,0,need*F);
             const u64 preserve=f?min(min(bytes,old)-start,B):0;
             if(f&&was&&(lo>start||hi<start+preserve))TRY(read(u64(f)*F,data.p,preserve));
@@ -1011,10 +1014,10 @@
             TRY(write(u64(dst)*F,data.p,need*F));w32(ptr,dst);units+=need;
             return ok;
         };
-        for(u32 j=0;j<12;j++)TRY(update(update,p+40+j*4,j,1,0));
+        for(u32 j=0;j<12;j++)TRY(update(update,p+40+j*4,j,1,0,j));
         u64 pos=12,span=fan;
         for(u32 level=1;level<=3;level++,pos+=span,span*=fan)
-            TRY(update(update,p+84+4*level,pos,span,level));
+            TRY(update(update,p+84+4*level,pos,span,level,0));
         if(units>UINT32_MAX/(F/512))return full;
         w64(p+8,bytes);w32(p+104,units*(F/512));
         inode_clock(p,24,now(h));return ok;
@@ -1110,7 +1113,7 @@
         }else{
             if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&(classic||n.size>=60)))
                 TRY(resize(s,p,0,{Edit::unlink,nullptr}));
-            mark(s.inodes.p,n.id,false);clear_inode(p);
+            drop_inode(s,n.id);clear_inode(p);
         }
         return ok;
     }
@@ -1123,7 +1126,7 @@
            (!classic&&r32(p+108)!=f.generation))return corrupt;
         if(f.directory&&(r64(p+8)||r32(p+104)))return corrupt;
         TRY(resize(s,p,0,{Edit::unlink,nullptr}));
-        mark(s.inodes.p,f.ino,false);clear_inode(p);
+        drop_inode(s,f.ino);clear_inode(p);
         s.release_inode=f.ino;return commit(s,false);
     }
     int change(const Change&ch,bool internal=false,u32 ino=0){
@@ -1186,8 +1189,7 @@
         Stage s;TRY(prepare(s));
         u8*imap=s.inodes.p;
         if(create){
-            u32 i=3;while(i<slots()&&bit(imap,i))++i;
-            if(i==slots())return full;
+            const u32 i=pick_inode(s,parent,folder);if(!i)return full;
             u8*p=s.table.p+i*128ull;const u32 gen=r32(p+108)+1;
             clear_inode(p);w16(p,mode);w16(p+2,1);
             if(classic){
