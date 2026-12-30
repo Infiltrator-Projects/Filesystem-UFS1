@@ -175,7 +175,10 @@ static void recover_forest(Driver&driver,Disk&disk,Host&rw,bool interrupt,char(&
     }
     OK(c->mount(&ro,&v,&info));
     for(auto&dir:dirs){
-        char leaf[64],data[8]{};std::snprintf(leaf,sizeof leaf,"%s/data",dir);
+        char leaf[sizeof dir+sizeof "/data"],data[8]{};
+        const auto end=static_cast<const char*>(std::memchr(dir,0,sizeof dir));
+        REQUIRE(end&&end!=dir);
+        const auto n=end-dir;std::memcpy(leaf,dir,n);std::memcpy(leaf+n,"/data",sizeof "/data");
         OK(c->read(v,leaf,0,data,7));REQUIRE(!std::memcmp(data,"forest\n",7));
     }
     for(u32 i=0;i<files;i++){
