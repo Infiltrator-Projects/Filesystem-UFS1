@@ -215,8 +215,20 @@ int main(int argc,char**argv){
         put(header+64,6);put(header+68,i);put(header+72,limit);
         put(header+96,trial==2?7:6);put(header+100,i);put(header+104,14*blocksize);
         auto start=disk.io.writes;
+        // An allocation grew from one fragment to a whole block but
+        // the new pointer was never installed. A shorter record must
+        // not authorise reclaiming a neighbouring unrecorded fragment.
+        auto unreferenced=alloc('x');
+        header[16]=4;std::memset(header+128,0,32);
+        put(header+128,3);put(header+132,i);put(header+136,unreferenced);
+        put(header+144,15);put(header+152,3|(1u<<16));
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
+        put(header+152,4|(5u<<16));
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
+        put(header+152,4|(1u<<16));
         OK(c->mount(&h,&v,&info));REQUIRE(disk.io.writes==start);
         OK(drv.v->repair(v,0,&count));REQUIRE(count);
+        for(u32 k=0;k<4;k++)REQUIRE(avail[(unreferenced+k)/8]&(1u<<((unreferenced+k)%8)));
         u32 expected=trial==2?15*blocksize:limit;
         REQUIRE(get(target+8)==expected);
         if(expected<=12*blocksize)REQUIRE(!get(target+88));
@@ -234,7 +246,7 @@ int main(int argc,char**argv){
         for(auto b:buf)REQUIRE(!b);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::puts("Native SUJ truncate, indirect tail, zero-fill and fsync cancellation PASS");
+    std::puts("Native SUJ fragment growth, truncate, indirect tail, zero-fill and fsync cancellation PASS");
     std::puts("Native SUJ orphan chain, last unlink, cycle, duplicate ownership and retry PASS");
     std::puts("Native SUJ, epoch, sequence, malformed record, link replay and idempotent repair PASS");
 }

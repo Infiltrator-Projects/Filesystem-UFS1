@@ -120,11 +120,15 @@
         }
         if(op==3||op==4){
             const u64 block=r64(p+8);
-            const u32 frags=r16(p+24),skip=r16(p+26);
-            if(!block||block>=total||!frags||block%R+skip+frags>R||block+skip+frags>total)return corrupt;
+            // jb_blkno is already the first fragment. jb_frags is
+            // the total extent length, including any previous prefix.
+            // FreeBSD blk_build normalises the offset from jb_blkno.
+            const u32 frags=r16(p+24),old=r16(p+26);
+            if(!block||block>=total||!frags||old>frags||(op==4&&old)||
+               block%R+frags>R||block+frags>total)return corrupt;
             const u32 group=block/fpg,offset=block%fpg;
             if((!group&&offset<first_data())||(group&&offset>=sblk&&offset<dblk))return corrupt;
-            for(u32 j=0;j<frags;j++)mark(proof.blocks.p,block+skip+j,true);
+            for(u32 j=0;j<frags;j++)mark(proof.blocks.p,block+j,true);
             return ok;
         }
         if(op==6||op==7){

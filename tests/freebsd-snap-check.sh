@@ -8,7 +8,11 @@
 set -eu
 dir=$(mktemp -d)
 clone=
+mounted=0
+mkdir "$dir/mount"
 cleanup(){
+    if [ "$mounted" = 1 ];then umount "$dir/mount";fi
+    rmdir "$dir/mount"
     if [ -n "$clone" ]; then mdconfig -d -u "${clone#md}"; fi
     rm -f "$dir/check.img" "$dir/log" "$dir/preen"
     rmdir "$dir"
@@ -37,4 +41,19 @@ fsck_ffs -p -f "/dev/$clone" > "$dir/preen" 2>&1 || rc=$?
 cat "$dir/preen"
 test "$rc" = 0
 if grep -Ei 'UNEXPECTED|INCORRECT|SALVAGE|FAILED|REBUILT|ADJUSTED|CORRECTED|FIXED' "$dir/preen"; then exit 1; fi
+# A second invocation while snapshots exist reads them before clock
+# setup again. Have the real kernel consume the snapshots on this
+# disposable copy, then require a completely clean forced check.
+mount -t ufs "/dev/$clone" "$dir/mount"
+mounted=1
+if [ "$2" = 1 ];then
+    test "$(head -c 6 "$dir/mount/plain")" = 'after!'
+    rm "$dir/mount/point"
+else
+    test "$2" = 2
+    test "$(head -c 6 "$dir/mount/value")" = edited
+    rm "$dir/mount/first" "$dir/mount/later"
+fi
+umount "$dir/mount"
+mounted=0
 verify "$clone" 0
