@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Optional interoperability test only. Use the original Berkeley
+# formatter with 32-bit VAX field widths on a hosted Linux compiler.
+# Run it on temporary, ordinary files. Nothing enters the driver.
+set -euo pipefail
+test "$#" -gt 0
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley.cpp -ldl -o "$work/check"
+(
+cd "$work"
+revision=688d422e29b5a00a8b3112d96fde7e442099d1bd
+for path in sys/h/dir.h sys/h/fs.h sys/h/inode.h etc/mkfs.c; do
+    dst="42-${path##*/}"
+    if [[ -n "${BERKELEY_SOURCE:-}" ]]; then
+        cp "$BERKELEY_SOURCE/$dst" "$dst"
+    else
+        curl --fail --silent --show-error --retry 3 --max-time 60 \
+          "https://raw.githubusercontent.com/dspinellis/unix-history-repo/$revision/usr/src/$path" -o "$dst"
+    fi
+done
+sha256sum -c <<'SUM'
+f5799150973027a6dad11c3c363062600e4ccc2bd63dc3e84edcbaa806f0e1b2  42-dir.h
+574ea267d3da558a87e25c04b5c2e900ac09bcba8233b4d2935c2cdc8ceae91a  42-fs.h
+7552cc4df2edf042c211b40d42d3708b2a56803470fcd94503aac68d5069c399  42-inode.h
+d44ecb5f30938690b55b6a1a9b7381caf65cdc3c4a153de43609b26a877e3ccb  42-mkfs.c
+SUM
+cat >shim.h <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <time.h>
+#define time_t int
+#define time(ptr) (*(ptr)=450000000)
+#define MAXBSIZE 8192
+#define MAXFRAG 8
+#define DEV_BSIZE 512
+#define NBBY 8
+#define vax 1
+#define MAX(a,b) ((a)>(b)?(a):(b))
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define btodb(n) ((n)/512)
+#define tell(fd) lseek(fd,0,SEEK_CUR)
+#define long int
+#define u_long unsigned
+#define ino_t unsigned
+#define quad struct {int val[2];}
+#define howmany(x,y) (((x)+(y)-1)/(y))
+#define roundup(x,y) (howmany(x,y)*(y))
+#define setbit(a,i) ((a)[(i)/8]|=1<<((i)%8))
+#define clrbit(a,i) ((a)[(i)/8]&=~(1<<((i)%8)))
+#define isset(a,i) ((a)[(i)/8]&(1<<((i)%8)))
+#define isclr(a,i) (!isset(a,i))
+#include "42-inode.h"
+#include "fix-fs.h"
+#include "42-dir.h"
+_Static_assert(sizeof(struct direct)==264,"dir");
+_Static_assert(offsetof(struct fs,fs_magic)==1372,"fs");
+_Static_assert(offsetof(struct cg,cg_magic)==980,"cg");
+_Static_assert(sizeof(struct dinode)==128,"inode");
+EOF
+sed -E 's/struct[[:space:]]+(cg|fs|csum)[[:space:]]+\*((fs|cg)_(r?link|csp))/int \2/' 42-fs.h >fix-fs.h
+sed -e '/^#include/d' -e 's/%ld/%d/g' -e 's/%lu/%u/g' 42-mkfs.c >fix-mkfs.c
+gcc -w -std=gnu89 -fwrapv -include shim.h fix-mkfs.c -o mkfs42 2>mk.err || { head -26 mk.err;exit 1; }
+./mkfs42 hist.img 131072 >h.log;./mkfs42 small.img 65536 32 16 4096 512 8 >s.log;./mkfs42 wide.img 131072 32 8 8192 2048 16 >w.log
+)
+for so in "$@";do
+    "$work/check" "$so" "$work/hist.img" "$work/small.img" "$work/wide.img"
+done

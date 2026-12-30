@@ -72,6 +72,7 @@
         w32(p+104,stored);return ok;
     }
     int snapshot_create(const char*label,u64*id){
+        if(classic)return unsupported;
         if(!label||!*label||!id)return invalid;
         u32 slot=1116;
         while(slot<1196&&field(slot))slot+=4;
@@ -244,6 +245,7 @@
         return ok;
     }
     int snapshot_remove(u64 id){
+        if(classic)return unsupported;
         if(!id||id>UINT32_MAX||!has_snapshot(id))return missing;
         TRY(audit(false));
         u32 last=1116;
@@ -286,6 +288,7 @@
     // Resolve the saved and shared parts of a snapshot. Stage
     // and validate its full set of live blocks before the first write.
     int snapshot_revert(u64 id){
+        if(classic)return unsupported;
         if(!id||id>UINT32_MAX||!has_snapshot(id))return missing;
         TRY(audit(false));
         const auto blocks=ceildiv(total,R);

@@ -226,9 +226,36 @@ int main(int argc,char**argv){
         put(header+152,4|(5u<<16));
         REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
         put(header+152,4|(1u<<16));
+        // A single FREEBLK can retire a whole detached indirect
+        // tree. Allocate a separate branch of each native depth.
+        const u32 depth=trial%3+1;
+        u32 pages[4]{};u64 span=blocksize/4,base=12;
+        pages[0]=alloc(0);
+        for(u32 level=1;level<=depth;level++){
+            pages[level]=alloc(level==depth?'t':0);
+            put(img+pages[level-1]*frag+20,pages[level]);
+            if(level<depth){base+=span;span*=blocksize/4;}
+        }
+        header[16]=5;auto tree=header+160;
+        std::memset(tree,0,32);put(tree,4);put(tree+4,i);put(tree+8,pages[0]);
+        const u64 key=0-base-(depth-1);
+        std::memcpy(tree+16,&key,8);put(tree+24,4);
+        // Neither an uninitialised NEWBLK nor a cycle is evidence.
+        put(tree,3);REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
+        put(tree,4);put(img+pages[0]*frag+20,pages[0]);
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
+        put(img+pages[0]*frag+20,pages[1]);
+        // A later allocation prevents the old root from being followed.
+        header[16]=6;std::memcpy(tree+32,tree,32);put(tree+32,3);
+        REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
+        header[16]=5;
         OK(c->mount(&h,&v,&info));REQUIRE(disk.io.writes==start);
         OK(drv.v->repair(v,0,&count));REQUIRE(count);
         for(u32 k=0;k<4;k++)REQUIRE(avail[(unreferenced+k)/8]&(1u<<((unreferenced+k)%8)));
+        for(u32 level=0;level<=depth;level++)for(u32 k=0;k<4;k++){
+            const auto block=pages[level]+k;
+            REQUIRE(avail[block/8]&(1u<<(block%8)));
+        }
         u32 expected=trial==2?15*blocksize:limit;
         REQUIRE(get(target+8)==expected);
         if(expected<=12*blocksize)REQUIRE(!get(target+88));
@@ -246,7 +273,7 @@ int main(int argc,char**argv){
         for(auto b:buf)REQUIRE(!b);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
     }
-    std::puts("Native SUJ fragment growth, truncate, indirect tail, zero-fill and fsync cancellation PASS");
+    std::puts("Native SUJ detached indirect trees, fragment growth, truncate, indirect tail, zero-fill and fsync cancellation PASS");
     std::puts("Native SUJ orphan chain, last unlink, cycle, duplicate ownership and retry PASS");
     std::puts("Native SUJ, epoch, sequence, malformed record, link replay and idempotent repair PASS");
 }

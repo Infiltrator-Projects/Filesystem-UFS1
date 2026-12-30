@@ -21,7 +21,7 @@ struct Volume : Session {
         else return missing;
         return ok;
     }
-    bool be=false;
+    bool be=false,classic=false;
     u32 B=0,F=0,R=0,total=0,ipg=0,fpg=0,groups=0,cgbytes=0,sblk=0,cblk=0,iblk=0,dblk=0;
     Buffer sb,cgs;
     // All numeric fields in UFS metadata use the volume's byte order.
@@ -56,7 +56,9 @@ struct Volume : Session {
            cgbytes<104||cgbytes>B||u64(cgbytes)*groups>h.volume_bytes||dblk>=fpg||iblk>=dblk||
            cblk>=fpg||sblk>=fpg||ipg>u64(dblk-iblk)*F/128)return unsupported;
         dirty=sb.p[209]==0;
-        if(dirty&&readonly(h))return busy;
+        // On an original fixed-group 4.2BSD volume the formatter
+        // leaves fs_clean at zero. Decide only after identifying the
+        // layout. Do not interpret rotational tables as new flags.
         if(sb.p[209]>1)return unsupported;
         TRY(cgs.alloc(h,u64(groups)*cgbytes,false));
         u64 free=0;
@@ -64,15 +66,22 @@ struct Volume : Session {
             if(base(g)+dblk>=total||base(g)+cblk>=total)return corrupt;
             u8*p=cg(g);TRY(read((base(g)+cblk)*F,p,cgbytes));
             bool fixed=fixed_group(p);
+            if(!g)classic=fixed;
+            if(fixed!=classic)return corrupt;
             if(fixed&&(field(1356)!=UINT32_MAX||cgbytes<984||ipg>2048||r32(p+980)!=cg_magic))return corrupt;
             const u32 n=r32(p+20),i=fixed?724:r32(p+92),b=fixed?984:r32(p+96);
             if(r32(p+12)!=g||n!=min(fpg,total-u64(g)*fpg)||
                i<100||b>cgbytes||i+ceildiv(ipg,8)>b||b+ceildiv(n,8)>cgbytes)return corrupt;
             free+=set_bits(p+b,n);
         }
+        const bool original=classic&&original_geometry();
+        if(original)dirty=false;
+        if(dirty&&readonly(h))return busy;
         if(!dirty&&free!=u64(field(196))*R+field(204))return corrupt;
         info={sizeof(Info),be?2u:1u,255,B,u64(total)*F,free*F};
-        memcpy(label,sb.p+680,32);label[32]=0;
+        if(!classic){memcpy(label,sb.p+680,32);label[32]=0;}
+        else label[0]=0;
+        if(original&&readonly(h))TRY(audit(false));
         if(!readonly(h)){
             if(!editable())return denied;
             TRY(audit(dirty));
@@ -96,7 +105,8 @@ struct Volume : Session {
         n.size=get(p+8,8,be);
         // 4.2BSD stores the original 16-bit IDs at the front of
         // each on-disk inode. Later UFS1 uses the 32-bit fields.
-        if(field(1324)==UINT32_MAX){n.uid=r16(p+4);n.gid=r16(p+6);}
+        if(classic)n.attrs=0;
+        if(classic||field(1324)==UINT32_MAX){n.uid=r16(p+4);n.gid=r16(p+6);}
         switch(n.mode&0170000){
         case 0100000:n.type=file;break;
         case 0040000:n.type=dir;break;
@@ -136,12 +146,13 @@ struct Volume : Session {
     }
     static constexpr u32 snapshot_flag=0x00200000;
     bool has_snapshot(u32 id)const{
-        if(!id)return false;
+        if(classic||!id)return false;
         for(unsigned j=0;j<20;++j)if(field(1116+4*j)==id)return true;
         return false;
     }
     int snapshot_at(u32 index,IfsFsSnapshotV2&out)const{
         out={};
+        if(classic)return unsupported;
         if(index>=20)return end;
         const u32 id=field(1116+4*index);if(!id)return end;
         for(u32 j=0;j<index;j++)if(!field(1116+4*j)||field(1116+4*j)==id)return corrupt;
@@ -155,7 +166,7 @@ struct Volume : Session {
     int transfer(const Node&n,u64 off,u8*out,u64 bytes,Page*page)const{
         u8 p[128];TRY(inode(n.id,p));
         if(n.type==IFS_FS_ENTRY_LINK){
-            if(field(1324)==2&&n.size<field(1320)&&n.size<60){
+            if(!classic&&field(1324)==2&&n.size<field(1320)&&n.size<60){
                 if(page)page->add(off,ipos(n.id)+40+off,bytes,false);
                 else memcpy(out,p+40+off,bytes);
                 return ok;
@@ -197,18 +208,21 @@ struct Volume : Session {
     int map(const Node&n,Page&page)const{return transfer(n,0,nullptr,n.size,&page);}
     template<class Visitor>int entries(const Node&n,Visitor visit,const u8*table=nullptr,u32 parent=0)const{
         if(n.type!=dir)return invalid;
-        if(!n.size||n.size%512||n.size>max_directory)return corrupt;
+        if(!n.size||(!classic&&n.size%512)||n.size>max_directory)return corrupt;
+        // Berkeley mkfs reports the used bytes of its last directory
+        // sector. The last d_reclen still runs to the sector boundary.
+        const u64 bytes_on_disk=classic?align(n.size,512):n.size;
         // Read complete directory blocks once, even on 4Kn hosts.
-        Buffer chunk;TRY(chunk.alloc(h,min(B,n.size),false));
-        for(u64 off=0;off<n.size;off+=B){
-            const u32 size=min(B,n.size-off);TRY(data(n,off,chunk.p,size));
+        Buffer chunk;TRY(chunk.alloc(h,min(B,bytes_on_disk),false));
+        for(u64 off=0;off<bytes_on_disk;off+=B){
+            const u32 size=min(B,bytes_on_disk-off);TRY(data(n,off,chunk.p,size));
             for(u32 k=0;k<size;){
                 u8*p=chunk.p+k;u32 ino=r32(p),rec=get(p+4,2,be);
-                u32 bytes=field(1324)==2?p[7]:get(p+6,2,be);
+                u32 bytes=!classic&&field(1324)==2?p[7]:get(p+6,2,be);
                 if(rec<8||rec%4||rec>512-k%512)return corrupt;
                 if(!ino&&table&&off+k<24)return corrupt;
                 if(ino){
-                    if(!bytes||bytes>255||8+bytes>rec||ino/ipg>=groups||!bit(used(ino/ipg),ino%ipg))return corrupt;
+                    if(!bytes||bytes>255||8+bytes>rec||off+k+8+bytes>n.size||ino/ipg>=groups||!bit(used(ino/ipg),ino%ipg))return corrupt;
                     char name[256];
                     for(u32 j=0;j<bytes;j++){
                         if(!p[j+8]||p[j+8]=='/')return corrupt;
@@ -218,10 +232,10 @@ struct Volume : Session {
                     if(table){
                         if(bytes+8>=rec||p[8+bytes]||ino>=slots())return corrupt;
                         if(!off&&!k){
-                            if(ino!=n.id||p[6]!=4||!equal(name,".")||rec!=12)return corrupt;
+                            if(ino!=n.id||(!classic&&p[6]!=4)||!equal(name,".")||rec!=12)return corrupt;
                         }else if(!off&&k==12){
-                            if(ino!=parent||p[6]!=4||!equal(name,".."))return corrupt;
-                        }else if(ino<3||p[6]!=r16(table+128ull*ino)>>12||
+                            if(ino!=parent||(!classic&&p[6]!=4)||!equal(name,".."))return corrupt;
+                        }else if(ino<3||(!classic&&p[6]!=r16(table+128ull*ino)>>12)||
                                  equal(name,".")||equal(name,".."))return corrupt;
                     }
                     if(!equal(name,".")&&!equal(name,".."))TRY(visit(ino,name));

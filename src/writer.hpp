@@ -16,8 +16,10 @@
     }
     u32 journal=0;
     u64 journal_epoch=0;
-    bool journalled()const{return field(1312)&suj;}
+    bool journalled()const{return !classic&&(field(1312)&suj);}
+#include "berkeley.hpp"
     bool editable()const{
+        if(classic)return original_geometry();
         const u32 features=field(1312);
         if(!format_flags(features)||(field(1216)&&!(dirty&&journalled()))||
            ((features&softdep)&&dirty&&!journalled()))return false;
@@ -163,7 +165,9 @@
     }
     void directory_record(u8*p,u32 ino,const char*name,u32 bytes,u8 type){
         auto n=len(name);memset(p,0,bytes);w32(p,ino);w16(p+4,bytes);
-        p[6]=type;p[7]=n;memcpy(p+8,name,n);
+        if(classic)w16(p+6,n);
+        else{p[6]=type;p[7]=n;}
+        memcpy(p+8,name,n);
     }
     // A whole block contributes to nbfree only. Partial fragments also
     // carry a histogram of maximal free runs inside each block.
@@ -201,6 +205,7 @@
     // Free clusters are complete filesystem blocks. The last histogram
     // bucket counts all contiguous runs at least that long.
     int clusters(u32 g,bool update)const{
+        if(classic)return rotations(g,update);
         u32 maximum=field(1316);if(!maximum)return ok;
         u8*p=cg(g),*map=p+r32(p+108),*sums=p+r32(p+104);
         const u32 blocks=limit(g)/R,mask=(1u<<R)-1;
@@ -230,7 +235,7 @@
                 w32(cg(g)+24+j*4,t.numbers[j]);all[j]+=t.numbers[j];
             }
             for(u32 i=1;i<R;i++)w32(cg(g)+52+4*i,t.runs[i]);
-            if(!field(1316)){
+            if(!classic&&!field(1316)){
                 w32(cg(g)+168,t.numbers[1]);w16(cg(g)+172,t.numbers[1]);
             }
             TRY(clusters(g,true));
@@ -238,7 +243,7 @@
             if(!destination)TRY(write((base(g)+cblk)*F,cg(g),cgbytes));
         }
         for(u32 j=0;j<4;j++){
-            w32(sb.p+192+j*4,all[j]);w64(sb.p+1008+j*8,all[j]);
+            w32(sb.p+192+j*4,all[j]);if(!classic)w64(sb.p+1008+j*8,all[j]);
         }
         info.free_bytes=(u64(all[1])*R+all[3])*F;
         return destination?ok:write(u64(dblk)*F,summary.p,summary.size);
@@ -252,6 +257,15 @@
             if(!epoch)epoch=r64(sb.p+1208);
             if(epoch>=INT64_MAX)return unsupported;
             w64(sb.p+1208,epoch+(epoch==journal_epoch));
+        }
+        if(classic){
+            // Preserve the original superblock format, including the
+            // unused clean byte, rotational tables and mount name.
+            if(clean&&primary){
+                if(h.realtime_ns)w32(sb.p+32,now(h)/1000000000);
+                TRY(write(super,sb.p,super));
+            }
+            return flush();
         }
         sb.p[209]=clean;
         for(u32 g=0;g<(primary?1u:groups);g++){
@@ -292,7 +306,7 @@
     template<class Leaf,class Index>
     int allocated_tree(u8*inode,u64 bytes,Leaf leaf,Index index)const{
         const u64 fan=B/4,n=ceildiv(bytes,B);
-        if(bytes>r64(sb.p+1328)||n>12+fan+fan*fan+fan*fan*fan)return corrupt;
+        if(bytes>(classic?u64(INT32_MAX):r64(sb.p+1328))||n>12+fan+fan*fan+fan*fan*fan)return corrupt;
         auto branch=[&](auto&self,u8*ptr,u64 start,u64 span,unsigned level)->int{
             const u32 at=r32(ptr);
             if(!at)return ok;
@@ -326,7 +340,7 @@
         TRY(claims.alloc(h,ceildiv(total,8),false));
         memset(claims.p,255,claims.size);
         for(u32 g=0;g<groups;g++){
-            for(u32 i=g?sblk:0;i<(g?dblk:first_data());i++)mark(claims.p,g*fpg+i,false);
+            for(u32 i=g?sblk:0;i<(g?dblk:first_data());i++)mark(claims.p,base(g)+i,false);
         }
         for(u32 i=total;i<claims.size*8;++i)mark(claims.p,i,false);
         auto claim=[&](u32 f,u32 count){
@@ -372,7 +386,7 @@
             },inodes.p,up[d]));
         }
         if(journalled()&&!journal)return corrupt;
-        for(u32 off=1116;off<1196&&field(off);off+=4)
+        for(u32 off=1116;!classic&&off<1196&&field(off);off+=4)
             if(!allocated(field(off))||refs[field(off)]!=1)return corrupt;
         const bool replay=rebuild&&dirty&&journalled();
         Replay proof;bool correcting=false;
@@ -392,7 +406,9 @@
             }
             const u32 type=r16(p)&0170000;
             const u32 flags=r32(p+100);
-            if((type!=0040000&&!orphan&&r32(p+4))||(flags&~0x37001fu))return unsupported;
+            if(classic){
+                if(flags||r64(p+8)>INT32_MAX||type==0010000||r16(p+2)>32767)return unsupported;
+            }else if((type!=0040000&&!orphan&&r32(p+4))||(flags&~0x37001fu))return unsupported;
             const bool snapshot=flags&snapshot_flag;
             if(snapshot!=has_snapshot(i))return corrupt;
             if(snapshot&&(type!=0100000||r64(p+8)%B||r64(p+8)<(ceildiv(total,R)+1)*B))return corrupt;
@@ -412,7 +428,7 @@
             if(r16(p+2)!=refs[i])return corrupt;
             if(type==0120000){
                 if(!r64(p+8)||r64(p+8)>=1024)return unsupported;
-                if(r64(p+8)<60){
+                if(!classic&&r64(p+8)<60){
                     if(r32(p+104))return corrupt;
                     continue;
                 }
@@ -453,6 +469,13 @@
         for(u32 g=0;g<groups;g++){
             const u64 pos=(base(g)+sblk)*F;
             TRY(read(pos,backup.p,super));
+            if(classic){
+                // Original Berkeley backups describe the mkfs geometry.
+                // Free-space totals and the time on the primary can age.
+                if(!same(sb.p+8,backup.p+8,24)||!same(sb.p+36,backup.p+36,156)||
+                   !same(sb.p+856,backup.p+856,520))return corrupt;
+                continue;
+            }
             // FreeBSD newfs writes one final copy of the primary at
             // SBLOCK_UFS2 for 64 KiB UFS1. It retains the primary's
             // fs_sblockactualloc and may carry an in-core fs_si value.
@@ -475,6 +498,7 @@
         }
         if(rebuild){
             if(replay){
+                TRY(detached_trees(proof,claims.p));
                 TRY(reclaim_orphans(inodes.p,claims.p,proof));
                 if(orphans.p){TRY(count_directories(inodes.p));correcting=true;}
                 for(u32 j=0;j<total;j++)if(isfree(j)!=bit(claims.p,j)){
@@ -503,7 +527,7 @@
             TRY(clusters(g,false));
         }
         for(u32 i=0;i<4;i++)
-            if(all[i]!=field(192+4*i)||all[i]!=r64(sb.p+1008+8*i))return corrupt;
+            if(all[i]!=field(192+4*i)||(!classic&&all[i]!=r64(sb.p+1008+8*i)))return corrupt;
         return ok;
     }
     int check(){
@@ -628,7 +652,7 @@
             }
             if(at+rec>capacity)return full;
             const u32 type=r16(s.table.p+128ull*i)>>12;
-            if(at>=24&&type==4&&++links>65500)return full;
+            if(at>=24&&type==4&&++links>(classic?32767u:65500u))return full;
             directory_record(packed.p+at,i,name,rec,type);
             last=at;at+=rec;return ok;
         };
@@ -647,7 +671,7 @@
     }
     int resize(Stage&s,u8*p,u64 bytes,const Change&ch){
         const u64 old=r64(p+8),n=ceildiv(bytes,B),old_n=ceildiv(old,B),fan=B/4;
-        if(bytes>r64(sb.p+1328)||n>12+fan+fan*fan+fan*fan*fan)return full;
+        if(bytes>(classic?u64(INT32_MAX):r64(sb.p+1328))||n>12+fan+fan*fan+fan*fan*fan)return full;
         u64 units=r32(p+104)/(F/512);
         Buffer data;TRY(data.alloc(h,B));
         // Copy only branches intersecting the change, the old partial tail
@@ -736,7 +760,7 @@
         }
         if(h.realtime_ns){
             const u64 stamp=now(h);
-            for(unsigned k=24;k<=32;k+=8){w32(p+k,stamp/1000000000);w32(p+k+4,stamp%1000000000);}
+            for(unsigned k=24;k<=32;k+=8){w32(p+k,stamp/1000000000);if(!classic)w32(p+k+4,stamp%1000000000);}
             TRY(write(ipos(node.id),p,128));
         }
         TRY(flush());TRY(publish(true,true));failed=false;return ok;
@@ -744,6 +768,7 @@
     // Update the depth hint throughout a moved subtree. A bounded queue
     // avoids recursive calls on the firmware stack.
     int reparent(Stage&s,u32 root,u32 parent){
+        if(classic)return names(s,root,nullptr,0,nullptr,parent);
         Buffer ordered;TRY(ordered.alloc(h,u64(slots())*4));
         auto q=(u32*)ordered.p;u32 tail=1;q[0]=root;
         w32(s.table.p+128ull*root+4,r32(s.table.p+128ull*parent+4)+1);
@@ -763,7 +788,7 @@
     }
 #include "attributes.hpp"
     int change(const Change&ch,bool internal=false){
-        if(!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
+        if(!classic&&!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
         const bool symbolic=ch.op==Edit::symlink;
         const bool create=ch.op==Edit::create||symbolic;
         const bool folder=ch.op==Edit::create&&ch.offset==dir;
@@ -775,7 +800,7 @@
         // permissions and the caller supplies its native number separately.
         case IFS_FS_ENTRY_CHAR_DEVICE:mode=0020000;break;
         case IFS_FS_ENTRY_BLOCK_DEVICE:mode=0060000;break;
-        case IFS_FS_ENTRY_FIFO:mode=0010600;break;
+        case IFS_FS_ENTRY_FIFO:if(classic)return unsupported;mode=0010600;break;
         case IFS_FS_ENTRY_SOCKET:mode=0140600;break;
         default:return unsupported;
         }
@@ -819,17 +844,17 @@
             if(i==slots())return full;
             u8*p=s.table.p+i*128ull;const u32 gen=r32(p+108)+1;
             memset(p,0,128);w16(p,mode);w16(p+2,1);
-            w32(p+16,stamp);w32(p+24,stamp);w32(p+32,stamp);w32(p+108,gen?gen:1);
+            w32(p+16,stamp);w32(p+24,stamp);w32(p+32,stamp);if(!classic)w32(p+108,gen?gen:1);
             mark(imap,i,true);
             if(folder){
-                w32(p+4,r32(s.table.p+parent*128ull+4)+1);
+                if(!classic)w32(p+4,r32(s.table.p+parent*128ull+4)+1);
                 TRY(names(s,i,nullptr,0,nullptr,parent,true));
             }else if(symbolic){
                 const u32 bytes=len(ch.to);
-                if(bytes<60){w64(p+8,bytes);memcpy(p+40,ch.to,bytes);}
+                if(!classic&&bytes<60){w64(p+8,bytes);memcpy(p+40,ch.to,bytes);}
                 else TRY(resize(s,p,bytes,{Edit::write,ch.path,nullptr,0,ch.to,bytes}));
             }
-            if(!internal&&!symbolic){
+            if(!classic&&!internal&&!symbolic){
                 if(field(1312)&acl_flag)TRY(inherit_acl(s,parent,i,folder));
                 if(field(1312)&nfs4_flag)TRY(inherit_nfs4(s,parent,i,folder));
             }
@@ -839,7 +864,7 @@
             if(ch.op==Edit::rename||ch.op==Edit::hardlink){
                 const bool link=ch.op==Edit::hardlink;
                 if(!ch.to||*ch.to!='/'||!ch.to[1])return invalid;
-                if(link&&(n.type==dir||r16(p+2)>=65500))return denied;
+                if(link&&(n.type==dir||r16(p+2)>=(classic?32767u:65500u)))return denied;
                 Node other;u32 dest=0;int rc=find(ch.to,other,&dest);
                 if(!rc)return !link&&other.id==n.id?ok:exists;
                 if(rc!=missing)return rc;
@@ -864,7 +889,7 @@
                 if(n.type!=dir&&r16(p+2)>1){
                     w16(p+2,r16(p+2)-1);w32(p+32,stamp);
                 }else{
-                    if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&n.size>=60))TRY(resize(s,p,0,ch));
+                    if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&(classic||n.size>=60)))TRY(resize(s,p,0,ch));
                     mark(imap,n.id,false);
                     const auto gen=r32(p+108);memset(p,0,128);w32(p+108,gen);
                 }
@@ -878,6 +903,7 @@
         return commit(s,false);
     }
     int set_label(const char*name){
+        if(classic)return unsupported;
         const auto bytes=len(name);
         if(bytes>31)return invalid;
         for(u32 i=0;i<bytes;i++)if(name[i]<32||name[i]>126||name[i]=='/')return invalid;
@@ -895,9 +921,11 @@
         u8 p[128];TRY(inode(n.id,p));
         m={sizeof(Meta),attributes|times|IFS_FS_METADATA_ATTRIBUTES};m.attributes=n.attrs;
         m.mode=n.mode;m.owner=n.uid;m.group=n.gid;
+        if(classic)m.mask&=~IFS_FS_METADATA_ATTRIBUTES;
         int64_t*values[]={&m.accessed_ns,&m.modified_ns,&m.changed_ns};
         for(u32 i=0;i<3;i++){
             auto a=p+16+8*i;
+            if(classic){*values[i]=int64_t(int32_t(r32(a)))*1000000000;continue;}
             if(r32(a+4)>=1000000000)return corrupt;
             *values[i]=int64_t(r32(a))*1000000000+r32(a+4);
         }
@@ -918,11 +946,11 @@
         u8 p[128];TRY(inode(n.id,p));
         if(!set){
             const u32 raw=r32(p+40);
-            if(raw>INT32_MAX)return unsupported;
+            if(raw>INT32_MAX||(classic&&raw>65535))return unsupported;
             number={(raw>>8)&255,raw&0xffff00ffu};return ok;
         }
         if(n.attrs&(immutable|append_only))return denied;
-        if(number.major_number>255||(number.minor_number&0x8000ff00u))return invalid;
+        if((classic&&number.minor_number>255)||number.major_number>255||(number.minor_number&0x8000ff00u))return invalid;
         w32(p+40,(number.major_number<<8)|number.minor_number);
         return store_inode(n,p);
     }
@@ -931,6 +959,9 @@
         if(!m.mask||(m.mask&~(attributes|times|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
         // Only a separate flag operation can remove a user lock.
         if((n.attrs&6)&&m.mask!=IFS_FS_METADATA_ATTRIBUTES)return denied;
+        if(classic&&(m.mask&IFS_FS_METADATA_ATTRIBUTES))return unsupported;
+        if(classic&&(((m.mask&IFS_FS_METADATA_OWNER)&&m.owner>65535)||
+           ((m.mask&IFS_FS_METADATA_GROUP)&&m.group>65535)))return invalid;
         if(m.mask&IFS_FS_METADATA_ATTRIBUTES){
             const u32 delta=n.attrs^m.attributes;
             if((delta&~0x1fu)||((delta&8)&&n.type!=dir))return unsupported;
@@ -942,15 +973,19 @@
             w16(p,(n.mode&0170000)|(m.mode&07777));
         }
         if(m.mask&IFS_FS_METADATA_ATTRIBUTES)w32(p+100,m.attributes);
-        if(m.mask&IFS_FS_METADATA_OWNER)w32(p+112,m.owner);
-        if(m.mask&IFS_FS_METADATA_GROUP)w32(p+116,m.group);
+        if(m.mask&IFS_FS_METADATA_OWNER){if(classic)w16(p+4,m.owner);else w32(p+112,m.owner);}
+        if(m.mask&IFS_FS_METADATA_GROUP){if(classic)w16(p+6,m.group);else w32(p+116,m.group);}
         const int64_t*values[]={&m.accessed_ns,&m.modified_ns,&m.changed_ns};
         for(u32 i=0;i<3;i++)if(m.mask&time_bits[i]){
             const auto ns=*values[i];
+            if(classic){
+                if(ns%1000000000||ns/1000000000>INT32_MAX||ns/1000000000<INT32_MIN)return invalid;
+                w32(p+16+8*i,ns/1000000000);continue;
+            }
             if(ns<0||ns/1000000000>UINT32_MAX)return invalid;
             w32(p+16+8*i,ns/1000000000);w32(p+20+8*i,ns%1000000000);
         }
-        if((m.mask&IFS_FS_METADATA_MODE)&&(field(1312)&nfs4_flag)){
+        if(!classic&&(m.mask&IFS_FS_METADATA_MODE)&&(field(1312)&nfs4_flag)){
             // FreeBSD's default PSARC chmod replaces an extended ACL
             // with the trivial ACL synthesised from the new mode.
             u32 bytes=0;

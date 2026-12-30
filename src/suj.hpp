@@ -9,7 +9,7 @@
         u16 dots,names;
     };
     struct Replay {
-        Buffer refs,blocks;
+        Buffer refs,blocks,latest;
         RefProof&entry(u32 i){return ((RefProof*)refs.p)[i];}
     };
     Buffer corrections,orphans,shrinks;
@@ -128,6 +128,22 @@
                block%R+frags>R||block+frags>total)return corrupt;
             const u32 group=block/fpg,offset=block%fpg;
             if((!group&&offset<first_data())||(group&&offset>=sblk&&offset<dblk))return corrupt;
+            if(!proof.latest.p)TRY(proof.latest.alloc(h,ceildiv(total,R)));
+            // Record the final use of each physical block. A NEWBLK
+            // record never proves the contents of an indirect page.
+            u8&kind=proof.latest.p[block/R];kind=4;
+            const u64 lbn=r64(p+16);
+            if(op==4&&(lbn>>63)&&0-lbn>=12){
+                // A metadata LBN is the negated first reachable data
+                // LBN minus the level (zero for a single indirect).
+                const u64 magnitude=0-lbn,level=magnitude&3,fan=B/4;
+                if(level>2||block%R||frags!=R)return corrupt;
+                u64 base=12,span=fan;
+                for(u32 j=0;j<level;j++){base+=span;span*=fan;}
+                const u64 first=magnitude-level,limit=12+fan+fan*fan+fan*fan*fan;
+                if(first<base||first>=limit||(first-base)%span)return corrupt;
+                kind=1+level;
+            }
             for(u32 j=0;j<frags;j++)mark(proof.blocks.p,block+j,true);
             return ok;
         }
@@ -141,6 +157,47 @@
             return ok;
         }
         return unsupported;
+    }
+    // JOP_FREEBLK can detach a tree with only one journal record.
+    // Never interpret a live, subsequently reused or already free page
+    // as an array of addresses. Claims are independently rebuilt from
+    // every directory, live inode and orphan before reaching this pass.
+    int detached_trees(Replay&proof,const u8*claims){
+        if(!proof.latest.p)return ok;
+        Buffer seen;const auto n=proof.latest.size;
+        auto walk=[&](auto&&self,u32 f,u32 depth)->int{
+            if(cancelled(h))return busy;
+            if(!f||f%R||f>total-R)return corrupt;
+            const u32 g=f/fpg,at=f%fpg;
+            if((!g&&at<first_data())||(g&&at>=sblk&&at<dblk))return corrupt;
+            if(!seen.p)TRY(seen.alloc(h,ceildiv(n,8)));
+            if(bit(seen.p,f/R))return corrupt;
+            mark(seen.p,f/R,true);
+            u32 free=0,live=0;
+            for(u32 j=0;j<R;j++){
+                free+=isfree(f+j);
+                live+=!bit(claims,f+j);
+            }
+            if(live==R||free==R)return ok;
+            if(live||free)return unsupported;
+            for(u32 j=0;j<R;j++)mark(proof.blocks.p,f+j,true);
+            if(!depth)return ok;
+            Buffer page;TRY(page.alloc(h,B,false));TRY(read(u64(f)*F,page.p,B));
+            for(u32 j=0;j<B;j+=4){
+                const u32 child=r32(page.p+j);if(!child)continue;
+                if(child%R||child>total-R||bit(seen.p,child/R))return corrupt;
+                // Explicitly logged children have their own evidence.
+                // A later allocation supersedes the old pointer.
+                if(proof.latest.p[child/R])continue;
+                TRY(self(self,child,depth-1));
+            }
+            return ok;
+        };
+        for(u32 j=0;j<n;j++){
+            const auto kind=proof.latest.p[j];
+            if(kind&&kind<=3)TRY(walk(walk,j*R,kind));
+        }
+        return ok;
     }
     int scan_journal(Replay&proof,const u8*table){
         const u64 epoch=r64(sb.p+1208);

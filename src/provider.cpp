@@ -99,7 +99,7 @@ static int query(void*handle,Info*out){
 }
 static int label(void*handle,char*out,u32 cap,u32*size){
     if(size)*size=0;
-    ACTIVE;return text(out,cap,size,v.label);
+    ACTIVE;return v.classic?unsupported:text(out,cap,size,v.label);
 }
 static int set_label(void*handle,const char*name){
     if(!name)return invalid;
@@ -222,6 +222,7 @@ static int scrub(void*handle,u32 flags,u64*errors){
 static int trim(void*handle,u64 offset,u64 length){
     ACTIVE;
     const auto&h=v.h;
+    if(v.classic)return unsupported;
     if(readonly(h)||v.shared_snapshot)return denied;
     if(!h.discard||!(h.capabilities&IFS_FS_HOST_DISCARD))return unsupported;
     if(!length||offset>h.volume_bytes||length>h.volume_bytes-offset)return invalid;
@@ -282,7 +283,7 @@ static int set_mode(void*handle,const char*path,const Meta*m){
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
-    if(Volume::internal_path(path))return denied;
+    if(!v.classic&&Volume::internal_path(path))return denied;
     Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
 }
 static int symlink(void*h,const char*p,const char*t){return edit(h,{Edit::symlink,p,t});}
@@ -303,6 +304,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     if(!key||(!out&&capacity))return invalid;
     ACTIVE;Node n;TRY(v.find(path,n));
     if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
+        if(v.classic)return unsupported;
         if(equal(key,Volume::access_key)&&!(v.field(1312)&Volume::nfs4_flag))return v.read_acl(n,out,capacity,size);
         return v.fetch_slot(n,key,out,capacity,size);
     }
@@ -313,12 +315,12 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 size,u32 flags){
     if(!key||(!data&&size))return invalid;
     if(flags)return unsupported;
-    if(Volume::internal_path(path))return denied;
     ACTIVE;
+    if(!v.classic&&Volume::internal_path(path))return denied;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
-    if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.put_property(n,key,data,size);
+    if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.classic?unsupported:v.put_property(n,key,data,size);
     if(!data||size!=sizeof(IfsFsDeviceNumberV2))return invalid;
     IfsFsDeviceNumberV2 number;memcpy(&number,data,sizeof number);
     return v.device(n,number,true);
@@ -326,12 +328,13 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
 static int get_acl(void*h,const char*p,void*out,u32 cap,u32*size){
     if(!size||(!out&&cap))return invalid;
     *size=0;auto handle=h;ACTIVE;Node n;TRY(v.find(p,n));
-    return v.read_acl(n,out,cap,size);
+    return v.classic?unsupported:v.read_acl(n,out,cap,size);
 }
 static int set_acl(void*h,const char*p,const void*data,u32 bytes){
     if(!data&&bytes)return invalid;
-    if(Volume::internal_path(p))return denied;
     auto handle=h;ACTIVE;
+    if(v.classic)return unsupported;
+    if(Volume::internal_path(p))return denied;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(p,n));

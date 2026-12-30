@@ -42,6 +42,9 @@ jobs:
             build/test_contract "$so" ufs1
             for sector in 512 4096;do build/test_lifecycle "$so" ufs1 "$sector";done
           done
+      - name: Read and update media created by Berkeley 4.2BSD mkfs
+        run: |
+          bash tests/berkeley.sh "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" "$RUNNER_TEMP/aggressive/System/Filesystems/UFS1.so"
       - name: Prepare native filesystem images
         run: |
           set -euo pipefail
