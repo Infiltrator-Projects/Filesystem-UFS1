@@ -137,6 +137,7 @@ done
 sha256sum -c checker.sha256
 python3 "$here/berkeley-fsck.py" "$release"
 gcc -w -O1 -std=gnu89 -fcommon -fwrapv -fno-strict-aliasing -include check-host.h adapt-*.c -o check
+./mkfs ra81.img 15884 51 14 8192 1024 16 >ra81.log
 ./mkfs tiny.img 256 >tiny.log
 ./mkfs boot.img 4096 >boot.log
 ./mkfs min.img 32768 >min.log

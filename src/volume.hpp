@@ -21,7 +21,7 @@ struct Volume : Session {
     struct BerkeleyLayout {u32 sectors,tracks,block,fragment,cylinders;};
     static constexpr BerkeleyLayout vax_layouts[]={
         {32,16,8192,1024,16},{32,16,4096,512,8},{32,8,8192,2048,16},
-        {32,16,4096,4096,8},{22,19,4096,1024,16}
+        {32,16,4096,4096,8},{22,19,4096,1024,16},{51,14,8192,1024,16}
     };
     static constexpr u32 berkeley_limit=berkeley+2*sizeof(vax_layouts)/sizeof(*vax_layouts);
     // The fixed-group layout uses the last entries of the old

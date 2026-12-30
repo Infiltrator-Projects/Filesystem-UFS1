@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Only the first RA81 partition is presented to the Common V2 host.
+#include "host.hpp"
+
+static void exchange(Driver&d,const char*path,u32 variant,bool prepare){
+    Disk disk(512,15884u*512);
+    auto rw=disk.host(),ro=disk.host(true);
+    // Keep test metadata older than the clock on either archived system.
+    rw.realtime_ns=[](void*)->u64{return 378691200ull*1000000000;};
+    auto c=d.c;
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    if(prepare){
+        OK(d.v->format(&rw,variant,"",0));
+    }else{
+        auto in=std::fopen(path,"rb");REQUIRE(in);
+        REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),in)==disk.image.size());
+        REQUIRE(!std::fclose(in));
+    }
+    auto verify=[&](const char*file,const char*expected){
+        char buf[32]{};Entry e{};e.structure_bytes=sizeof e;
+        OK(c->stat(v,file,&e));REQUIRE(e.size_bytes==std::strlen(expected));
+        OK(c->read(v,file,0,buf,e.size_bytes));REQUIRE(!std::strcmp(buf,expected));
+    };
+    u32 rev=0;OK(c->probe(&ro,&rev));REQUIRE(rev==3);
+    OK(c->mount(&rw,&v,&info));REQUIRE(info.variant==3);
+    if(prepare){
+        OK(c->create(v,"/host",IFS_FS_ENTRY_DIRECTORY));
+        OK(c->create(v,"/host/file",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/host/file",0,"from-provider\n",14));
+        OK(m->hardlink(v,"/host/file","/alias"));
+        OK(m->symlink(v,"/relative","host/file"));
+    }else{
+        verify("/guest/file","from-vax\n");verify("/fromguest","from-vax\n");
+        if(!std::strcmp(path,"provider.dsk")){
+            verify("/host/file","from-provider\nupdated\n");
+            verify("/alias","from-provider\nupdated\n");
+        }
+        OK(c->rename(v,"/guest/file","/back"));
+        OK(c->write(v,"/back",9,"round-trip\n",11));
+        OK(m->symlink(v,"/return","back"));
+    }
+    OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    if(prepare)verify("/alias","from-provider\n");
+    else{verify("/back","from-vax\nround-trip\n");verify("/fromguest","from-vax\nround-trip\n");}
+    u64 problems=1;OK(d.v->check(v,0,&problems));REQUIRE(!problems);
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    auto out=std::fopen(path,prepare?"wbx":"r+b");REQUIRE(out);
+    REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size());
+    REQUIRE(!std::fclose(out));
+    std::printf("RA81 partition %s %s PASS\n",path,prepare?"prepared":"modified and reopened");
+}
+int main(int argc,char**argv){
+    REQUIRE(argc==4);
+    Driver d(argv[1],"ufs1");
+    const auto version=std::atoi(argv[2]);REQUIRE(version==42||version==43);
+    const bool prepare=!std::strcmp(argv[3],"prepare");
+    REQUIRE(prepare||!std::strcmp(argv[3],"return"));
+    exchange(d,"provider.dsk",version==42?13:14,prepare);
+    if(!prepare)exchange(d,"native.dsk",0,false);
+}

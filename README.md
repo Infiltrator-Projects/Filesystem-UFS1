@@ -12,7 +12,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.63
+## C++20 Common V2 provider 1.0.64
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -76,10 +76,11 @@ The following variants select original little-endian VAX formatter settings. Eac
 | 7 | 8 | 8192 | 2048 | 32 | 8 | 16 |
 | 9 | 10 | 4096 | 4096 | 32 | 16 | 8 |
 | 11 | 12 | 4096 | 1024 | 22 | 19 | 16 |
+| 13 | 14 | 8192 | 1024 | 51 | 14 | 16 |
 
 Supply an empty label and zero flags for 4.2BSD. The 4.3BSD formatter records a full 512-byte root directory and accepts the native fs_optim value of 0 (time) or 1 (space) as its format flag. The volume must fit signed 32-bit byte offsets. Small partitions need space for the inode table, summaries and both directories. Each group must have room for its metadata and data. The modern 16 MiB minimum applies only to variants 1 and 2. The VAX layouts have no private markers. Probe reports variant 3 for this family because later edits can make the original releases indistinguishable.
 
-The separate interoperability test builds the original 1983 and 1986 Berkeley mkfs, ncheck and fsck programs with a host compatibility header and checked 32-bit disk layouts. Run it with `bash tests/berkeley.sh build/UFS1.so`. It downloads pinned test sources and checks their digests. With the same clock and blank media it compares every byte of nine 4.2BSD and ten 4.3BSD images, including 128 KiB and 2 MiB partitions, partial cylinders, a multi-cylinder rotation pattern and both optimisation preferences. After edits, ncheck checks names and inode numbers. The read-only fsck harness requires all five phases and rejects extra diagnostics. These tools are only used in tests. The earlier fixed-group test checks both byte orders. Booting the original VAX kernel, other historical formatter settings, vendor variants and interrupted historical updates remain unqualified.
+The separate interoperability test builds the original 1983 and 1986 Berkeley mkfs, ncheck and fsck programs with a host compatibility header and checked 32-bit disk layouts. Run it with `bash tests/berkeley.sh build/UFS1.so`. It downloads pinned test sources and checks their digests. With the same clock and blank media it compares every byte of ten 4.2BSD and eleven 4.3BSD images, including 128 KiB and 2 MiB partitions, the 15,884-sector RA81 root partition, partial cylinders, a multi-cylinder rotation pattern and both optimisation preferences. After edits, ncheck checks names and inode numbers. The read-only fsck harness requires all five phases and rejects extra diagnostics. These tools are only used in tests. The earlier fixed-group test checks both byte orders. The release test also boots archived 4.2BSD and 4.3BSD kernels in SIMH on a VAX-11/780. The archive revisions are pinned in the workflow. Two disposable RA81 drives exercise the provider and the original formatter respectively. The test requires the Berkeley kernels to mount, edit and check both volumes, the provider to remount and edit both, and a second boot to read and check the results. Only the 15,884-sector first partition is presented to the provider. The emulator and guest images are test inputs only. Other historical formatter settings, vendor variants and interrupted historical updates remain unqualified.
 
 ## Volume maintenance
 
@@ -119,7 +120,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.63-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.64-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.

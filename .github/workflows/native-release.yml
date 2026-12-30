@@ -152,6 +152,50 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  vax:
+    name: VAX-11/780 Berkeley 4.${{ matrix.minor }}BSD exchange
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        minor: [2, 3]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build the provider and the RA81 test host
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends simh python3-pexpect bzip2
+          command -v vax780
+          make -j2
+          g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/vax.cpp -ldl -o build/exchange
+      - name: Boot original Berkeley kernels with two disposable data drives
+        env:
+          MINOR: ${{ matrix.minor }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          cp build/UFS1.so build/exchange tests/vax.py "$work/"
+          cd "$work"
+          # Select the initial installed images before subsequent customisations.
+          case "$MINOR" in
+            2) rev=310eae05ef406b5d9467a9dc491c9a3e493edade ;;
+            3) rev=8c5733695428c14c145d2f5744932a04a6f36c73 ;;
+            *) exit 1 ;;
+          esac
+          url="https://raw.githubusercontent.com/larsbrinkhoff/prebuilt-emulator-images-with-interesting-software-installed/$rev/4.${MINOR}bsd"
+          echo "VAX archive $rev"
+          for f in boot42 rq.dsk.bz2;do
+            curl --fail --silent --show-error --location --retry 3 --max-time 180 "$url/$f" -o "$f"
+          done
+          sha256sum boot42 rq.dsk.bz2
+          bzip2 -dc rq.dsk.bz2 >system.dsk
+          env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -u vax.py "4$MINOR"
+
   signed-boot:
     name: Signed UEFI boot on ${{ matrix.sector }}-byte sectors
     needs: qualify
@@ -194,7 +238,7 @@ jobs:
         run: bash tests/uefi.sh .boot .boot-common/include .candidate
 
   publish:
-    needs: [qualify, signed-boot]
+    needs: [qualify, signed-boot, vax]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 40

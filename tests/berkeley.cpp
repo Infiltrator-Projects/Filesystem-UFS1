@@ -37,7 +37,7 @@ int main(int argc,char**argv){
         REQUIRE(get(cg+980)==0x090255&&get(tab+2*128+8)==(newer?512u:44u));
         {
             const auto tracks=get(sb+164);
-            const u32 base=tracks==19?11:tracks==8?7:B==8192?3:F==512?5:9;
+            const u32 base=tracks==14?13:tracks==19?11:tracks==8?7:B==8192?3:F==512?5:9;
             const u32 selector=base+u32(newer);
             Disk fresh(512,bytes);auto host=fresh.host();
             host.realtime_ns=[](void*)->u64{return u64(450000000)*1000000000;};
@@ -51,7 +51,7 @@ int main(int argc,char**argv){
             REQUIRE(d.v->format(&host,4,"Modern",0)==IFS_FS_UNSUPPORTED);
             REQUIRE(d.v->format(&host,3,nullptr,1)==IFS_FS_UNSUPPORTED);
             REQUIRE(d.v->format(&host,4,nullptr,2)==IFS_FS_UNSUPPORTED);
-            REQUIRE(d.v->format(&host,13,nullptr,0)==IFS_FS_UNSUPPORTED);
+            REQUIRE(d.v->format(&host,15,nullptr,0)==IFS_FS_UNSUPPORTED);
             REQUIRE(d.v->format(&host,selector,nullptr,2)==IFS_FS_UNSUPPORTED);
             REQUIRE(!fresh.io.writes);
             OK(d.v->format(&host,selector,nullptr,preference));REQUIRE(!fresh.allocated);
