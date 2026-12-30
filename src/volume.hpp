@@ -123,7 +123,15 @@ struct Volume : Session {
             bool fixed=fixed_group(p);
             if(!g)classic=fixed;
             if(fixed!=classic)return corrupt;
-            if(fixed&&((field(856)?field(1356)!=UINT32_MAX:field(1356)!=0)||cgbytes<984||ipg>2048||r32(p+980)!=cg_magic))return corrupt;
+            // An old fixed cylinder group may still have FS_42POSTBLFMT
+            // (-1) with no rotation cycle. Only the original Berkeley
+            // zero-cycle layout can use zero for the unused table tail.
+            if(fixed){
+                const bool unused=!be&&!field(856)&&!field(1356)&&
+                    early_geometry(sb.p)&&old_positions(sb.p+1320);
+                if((!unused&&field(1356)!=UINT32_MAX)||cgbytes<984||ipg>2048||
+                   r32(p+980)!=cg_magic)return corrupt;
+            }
             const u32 n=r32(p+20),i=fixed?724:r32(p+92),b=fixed?984:r32(p+96);
             if(r32(p+12)!=g||
                i<100||b>cgbytes||i+ceildiv(ipg,8)>b||b+ceildiv(n,8)>cgbytes)return corrupt;

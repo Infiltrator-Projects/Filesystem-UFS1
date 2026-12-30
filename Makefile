@@ -40,6 +40,8 @@ clean:
 .PHONY: benchmark exchange packages run
 $(B)/test_contract: tests/test_contract.cpp tests/flags-time.hpp tests/berkeley-orphan.hpp tests/berkeley-tail.hpp tests/berkeley-salvage.hpp tests/resize.hpp tests/quotas.hpp tests/berkeley-limits.hpp tests/maintenance.hpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
+$(B)/historical: tests/historical.cpp tests/host.hpp $(SO)
+	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/benchmark: tests/benchmark.cpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/abi: tests/common_v2_abi_audit.c $(SO)
@@ -50,12 +52,13 @@ audit: $(B)/abi
 	bash tests/check-single-driver.sh "$(SO)"
 	"$(B)/abi" "$(abspath $(SO))"
 ifeq ($(ID),ufs1)
-MEDIA_TESTS := $(B)/test_format $(B)/test_module
+MEDIA_TESTS := $(B)/test_format $(B)/test_module $(B)/historical
 else
 MEDIA_TESTS := $(B)/test_probe
 endif
 check: audit $(B)/test_contract $(B)/test_lifecycle $(MEDIA_TESTS)
 	bash tests/check.sh "$(B)" "$(NAME)"
+	"$(B)/historical" "$(abspath $(SO))"
 sanitise:
 	bash tests/sanitise.sh "$(NAME)"
 benchmark exchange: $(B)/benchmark
