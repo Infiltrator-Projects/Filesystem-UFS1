@@ -241,3 +241,43 @@ for image in returned/pair-*.img;do
     done
     echo "FreeBSD verified both kernel snapshots after provider and kernel edits on $image"
 done
+
+# Check the live SUJ file and the journal-free saved view separately.
+for image in returned/jpoint-*.img returned/jrestore-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(stat -f '%z' "$mnt/.sujournal")" -eq 4194304
+    case "$image" in
+        *jpoint-*)
+            test "$(head -c 6 "$mnt/value")" = edited
+            test "$(dd if="$mnt/value" bs=1 skip=524288 count=8 2>/dev/null)" = replaced
+            dd if="$mnt/later" of=/tmp/sujview.img bs=1m count=64
+            rm "$mnt/first" "$mnt/later"
+            ;;
+        *jrestore-*)
+            test "$(head -c 6 "$mnt/value")" = stable
+            test "$(dd if="$mnt/value" bs=1 skip=524288 count=8 2>/dev/null)" = indirect
+            ;;
+    esac
+    printf kernel > "$mnt/next"
+    sync
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    case "$image" in
+        *jpoint-*)
+            device=$(mdconfig -a -t vnode -f /tmp/sujview.img -o readonly)
+            mount -t ufs -o ro "/dev/$device" "$mnt"
+            mounted=1
+            test "$(stat -f '%z' "$mnt/.sujournal")" = 0
+            test "$(head -c 6 "$mnt/value")" = second
+            test "$(dd if="$mnt/value" bs=1 skip=524288 count=8 2>/dev/null)" = indirect
+            detach
+            rm /tmp/sujview.img
+            ;;
+    esac
+    echo "FreeBSD verified SUJ journal, snapshot data and native writes on $image"
+done

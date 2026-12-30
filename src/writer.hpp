@@ -24,7 +24,7 @@
         if((r64(sb.p+1104)||field(1112))&&!(dirty&&journalled()))return false;
         for(u32 off=1116;off<1196;off+=4){
             u32 ino=field(off);if(!ino)continue;
-            if(dirty||journalled()||ino<3||ino>=slots())return false;
+            if(dirty||ino<3||ino>=slots())return false;
             for(u32 j=1116;j<off;j+=4)if(!field(j)||field(j)==ino)return false;
         }
         const u32 contig=field(1316);
@@ -317,7 +317,7 @@
     Buffer rebuilt;
     // Reconstruct ownership from the directory, inode allocation and
     // all data and indirect addresses. Never silently resolve duplicates.
-    int audit(bool rebuild){
+    int audit(bool rebuild,bool saved_view=false){
         if(!editable())return unsupported;
         if((*used()&7)!=7)return corrupt;
         Buffer inodes,claims,links,queue,parents,names,buckets;
@@ -397,7 +397,8 @@
             if(snapshot!=has_snapshot(i))return corrupt;
             if(snapshot&&(type!=0100000||r64(p+8)%B||r64(p+8)<(ceildiv(total,R)+1)*B))return corrupt;
             if(i==journal)journal_epoch=r64(p+120);
-            if(i==journal&&(type!=0100000||refs[i]!=1||r64(p+8)<journal_bytes||
+            if(i==journal&&(type!=0100000||refs[i]!=1||
+               (saved_view?r64(p+8)!=0:r64(p+8)<journal_bytes)||
                r64(p+8)%B||(flags&0x120000)!=0x120000))return corrupt;
             // Device nodes store the device number in di_db[0]. It is
             // not a fragment address. FIFOs and sockets have no data.

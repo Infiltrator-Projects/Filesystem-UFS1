@@ -125,6 +125,14 @@ static void run(Driver& mod,u32 s,u32 order){
     }
     d.fail_read=d.io.reads+1;REQUIRE(c->mount(&h,&vol,&info)!=0&&!vol&&!d.allocated);d.fail_read=0;
     OK(c->mount(&h,&vol,&info));REQUIRE(vol);
+    {
+        auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(mod.api,IFS_FS_GROUP_METADATA);
+        u8 value[388]{};u32 len=42;const auto before=d.io.writes;
+        REQUIRE(meta->get_acl(vol,"/",value,sizeof value,&len)==IFS_FS_UNSUPPORTED&&!len);
+        REQUIRE(meta->set_acl(vol,"/",value,sizeof value)==IFS_FS_UNSUPPORTED);
+        REQUIRE(meta->get_xattr(vol,"/","system.posix1e.acl_access",value,sizeof value,&len)==IFS_FS_UNSUPPORTED&&!len);
+        REQUIRE(d.io.writes==before);
+    }
     void* other=nullptr;REQUIRE(c->mount(&ro,&other,&info)!=0&&!other&&v->format(&h,1,"",0)!=0);
     char label[64];u32 size=0;OK(v->label(vol,label,sizeof label,&size));REQUIRE(size==3&&!std::strcmp(label,"Lab"));
     REQUIRE(v->label(vol,label,2,&size)!=0);
@@ -385,6 +393,17 @@ static void run(Driver& mod,u32 s,u32 order){
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
+    // The interface is a menu. Only advertise native operations.
+    const u64 groups=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_SNAPSHOTS);
+    REQUIRE(driver.api->group_mask==groups);
+    REQUIRE(!driver.api->query_group(IFS_FS_GROUP_HANDLES,2,2));
+    REQUIRE(!driver.api->query_group(IFS_FS_GROUP_STREAMS,2,2));
+    REQUIRE(!driver.v->resize&&!(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
+    auto meta_group=driver.api->query_group(IFS_FS_GROUP_METADATA,2,2);
+    REQUIRE(meta_group&&meta_group->capabilities==(IFS_FS_META_ALL));
     maintenance(driver,512,1);maintenance(driver,4096,1);
     for(u32 order:{1u,2u})for(u32 fragments=0;fragments<4;fragments++){
         Disk d(512,(16ull<<20)+fragments*4096+512);auto h=d.host();

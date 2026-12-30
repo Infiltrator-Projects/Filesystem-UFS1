@@ -174,3 +174,20 @@ check
 detach
 gzip -1 returned/snap-group.img
 gzip -1 returned/snap.img
+truncate -s 64m returned/journal-snap.img
+device=$(mdconfig -a -t vnode -f "$PWD/returned/journal-snap.img")
+newfs -j -O 1 -b 16384 -f 4096 "/dev/$device"
+mount -t ufs "/dev/$device" "$mnt"
+attached=1
+printf before > "$mnt/plain"
+printf steady > "$mnt/stable"
+dd if=/dev/zero of="$mnt/shared" bs=1m count=1
+printf olddata | dd of="$mnt/shared" bs=1 seek=524288 conv=notrunc
+mksnap_ffs "$mnt/point"
+printf 'after!' > "$mnt/plain"
+sync
+umount "$mnt"
+attached=0
+check
+detach
+gzip -1 returned/journal-snap.img

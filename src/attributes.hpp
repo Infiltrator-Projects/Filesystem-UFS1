@@ -132,6 +132,8 @@
 #include "nfs4.hpp"
     int read_acl(const Node&n,void*out,u32 cap,u32*size){
         if(field(1312)&nfs4_flag)return read_nfs4(n,out,cap,size);
+        // ufs_getacl refuses a volume with neither ACL policy enabled.
+        if(!(field(1312)&acl_flag))return unsupported;
         u8 a[old_acl_size]{};u32 bytes=0;
         int rc=fetch_slot(n,access_key,a,sizeof a,&bytes);
         if(rc==missing){

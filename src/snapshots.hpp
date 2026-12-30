@@ -73,7 +73,6 @@
     }
     int snapshot_create(const char*label,u64*id){
         if(!label||!*label||!id)return invalid;
-        if(journalled())return unsupported;
         u32 slot=1116;
         while(slot<1196&&field(slot))slot+=4;
         if(slot==1196)return full;
@@ -99,14 +98,17 @@
         // Project their claims out of private cylinder-group copies.
         // Avoid recursively copying snapshots and their indirect trees.
         Volume image(h);Buffer table_copy,summary;
-        const bool older=slot!=1116;
-        if(older){
+        const bool older=slot!=1116,projected=older||journalled();
+        Buffer excluded;
+        if(projected){
             TRY(image.open());TRY(image.table(table_copy));
-            for(u32 pos=1116;pos<slot;pos+=4){
-                auto prior=table_copy.p+128ull*field(pos);
+            if(journalled())TRY(excluded.alloc(h,ceildiv(blocks,8)));
+            auto exclude=[&](u32 id,bool log){
+                auto prior=table_copy.p+128ull*id;
                 auto forget=[&](u32 f){
-                    if(f<=2)return ok;
+                    if(f<=2)return log?corrupt:ok;
                     if(f%R||f>total-R)return corrupt;
+                    if(log)mark(excluded.p,f/R,true);
                     for(u32 j=0;j<R;j++)mark(image.avail((f+j)/fpg),(f+j)%fpg,true);
                     return ok;
                 };
@@ -115,12 +117,19 @@
                 },[&](u8*ptr,u8*){return forget(r32(ptr));}));
                 memset(prior+40,0,60);w64(prior+8,0);w32(prior+104,0);
                 w32(prior+100,r32(prior+100)&~snapshot_flag);
+                return ok;
+            };
+            // FreeBSD expunges the SUJ contents, including indirect blocks.
+            // Keep the empty protected inode and use BLK_NOCOPY for the log.
+            if(journalled())TRY(exclude(journal,true));
+            for(u32 pos=1116;pos<slot;pos+=4){
+                TRY(exclude(field(pos),false));
                 w32(image.sb.p+pos,0);
             }
             TRY(image.count_directories(table_copy.p));TRY(image.counts(&summary));
         }
         auto project=[&](u64 start,u8*out,u32 length){
-            if(!older)return;
+            if(!projected)return;
             auto overlay=[&](u64 offset,const u8*src,u64 n){
                 u64 lo=max(start,offset),hi=min(start+length,offset+n);
                 if(lo<hi)memcpy(out+(lo-start),src+(lo-offset),hi-lo);
@@ -136,7 +145,7 @@
         };
         auto needed=[&](u32 j){
             const u64 start=u64(j)*R;
-            for(u32 k=0;k<R&&start+k<total;k++)if(!(older?image.isfree(start+k):isfree(start+k)))return true;
+            for(u32 k=0;k<R&&start+k<total;k++)if(!(projected?image.isfree(start+k):isfree(start+k)))return true;
             return false;
         };
         u64 stored=0;
@@ -181,7 +190,8 @@
             if(!needed(index)){
                 // A previous snapshot owns BLK_SNAP blocks in the live
                 // volume. BLK_NOCOPY denotes an ordinary free block.
-                w32(ptr,older&&!isfree(index*R)?2:1);return ok;
+                const bool log=excluded.p&&bit(excluded.p,index);
+                w32(ptr,older&&!log&&!isfree(index*R)?2:1);return ok;
             }
             const u32 size=min(B,u64(total)*F-index*B);
             if(size<B)memset(scratch.p+size,0,B-size);
@@ -235,7 +245,6 @@
     }
     int snapshot_remove(u64 id){
         if(!id||id>UINT32_MAX||!has_snapshot(id))return missing;
-        if(journalled())return unsupported;
         TRY(audit(false));
         u32 last=1116;
         while(last<1192&&field(last+4))last+=4;
@@ -278,7 +287,6 @@
     // and validate its full set of live blocks before the first write.
     int snapshot_revert(u64 id){
         if(!id||id>UINT32_MAX||!has_snapshot(id))return missing;
-        if(journalled())return unsupported;
         TRY(audit(false));
         const auto blocks=ceildiv(total,R);
         u8 p[128];TRY(inode(id,p));
@@ -296,6 +304,22 @@
             return ok;
         },[](u8*,u8*){return ok;}));
         if(!amount||!map[super/B])return corrupt;
+        // The snapshot deliberately has no old transactions. Reuse the
+        // live journal's verified allocation only where the saved view
+        // has holes. Keep its pointer pages and zero all payload blocks.
+        Buffer journal_data;u8 current[128]{};
+        if(journalled()){
+            TRY(inode(journal,current));
+            TRY(journal_data.alloc(h,ceildiv(blocks,8)));
+            auto include=[&](u32 f,bool data){
+                if(f%R||f>total-R||map[f/R])return corrupt;
+                map[f/R]=f+1;mark(journal_data.p,f/R,data);++amount;
+                return ok;
+            };
+            TRY(allocated_tree(current,r64(current+8),[&](u8*ptr,u64){
+                return include(r32(ptr),true);
+            },[&](u8*ptr,u8*){return include(r32(ptr),false);}));
+        }
         TRY(contents.alloc(h,amount*B,false));
         u32 position=0;
         for(u64 k=0;k<blocks;k++)if(map[k]){
@@ -305,7 +329,9 @@
             if(source>=u64(total)*F)return corrupt;
             u32 length=min(B,u64(total)*F-source);
             if(length<B)memset(dst+length,0,B-length);
-            TRY(read(source,dst,length));map[k]=++position;
+            if(journal_data.p&&bit(journal_data.p,k))memset(dst,0,length);
+            else TRY(read(source,dst,length));
+            map[k]=++position;
         }
         struct View {const Host*host;u8*data;u32*map;u32 block;u64 size;};
         View view{&h,contents.p,map,B,u64(total)*F};
@@ -332,8 +358,48 @@
         memset(restored.sb.p+848,0,8);
         if(restored.be!=be||restored.F!=F||restored.B!=B||restored.total!=total||
            restored.groups!=groups||restored.ipg!=ipg||restored.fpg!=fpg||
-           restored.field(1116)||restored.journalled()||!same(restored.sb.p+144,sb.p+144,8))return corrupt;
-        TRY(restored.audit(false));
+           restored.field(1116)||restored.journalled()!=journalled()||
+           !same(restored.sb.p+144,sb.p+144,8))return corrupt;
+        TRY(restored.audit(false,journalled()));
+        if(journalled()){
+            if(restored.journal!=journal||journal_epoch>=INT64_MAX)return corrupt;
+            u8 prior[128];TRY(restored.inode(journal,prior));
+            if(r32(prior+108)!=r32(current+108))return corrupt;
+            auto replace=[&](u64 off,const u8*src,u64 n){
+                if(off>view.size||n>view.size-off)return corrupt;
+                while(n){
+                    const u32 page=map[off/B],pos=off%B;
+                    if(!page||page>amount)return corrupt;
+                    const u32 chunk=min(n,B-pos);
+                    memcpy(contents.p+u64(page-1)*B+pos,src,chunk);
+                    off+=chunk;src+=chunk;n-=chunk;
+                }
+                return ok;
+            };
+            auto reserve=[&](u32 f){
+                for(u32 k=0;k<R;k++){
+                    if(!restored.isfree(f+k))return corrupt;
+                    mark(restored.avail((f+k)/fpg),(f+k)%fpg,false);
+                }
+                return ok;
+            };
+            TRY(allocated_tree(current,r64(current+8),[&](u8*ptr,u64){
+                return reserve(r32(ptr));
+            },[&](u8*ptr,u8*){return reserve(r32(ptr));}));
+            w64(current+120,journal_epoch+1);
+            TRY(replace(restored.ipos(journal),current,128));
+            w64(restored.sb.p+1208,journal_epoch+1);
+            Buffer summary;TRY(restored.counts(&summary));
+            TRY(replace(u64(dblk)*F,summary.p,summary.size));
+            for(u32 g=0;g<groups;g++){
+                TRY(replace((base(g)+cblk)*F,restored.cg(g),cgbytes));
+                const u64 backup=(base(g)+sblk)*F;
+                w64(restored.sb.p+992,backup);
+                TRY(replace(backup,restored.sb.p,super));
+            }
+            w64(restored.sb.p+992,super);TRY(replace(super,restored.sb.p,super));
+            Volume checked(ro);TRY(checked.open());TRY(checked.audit(false));
+        }
         for(u64 k=0;k<blocks;k++)if(!map[k]){
             for(u64 j=k*R;j<min(total,(k+1)*R);j++)if(!restored.isfree(j))return corrupt;
         }
