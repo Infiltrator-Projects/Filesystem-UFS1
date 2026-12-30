@@ -28,7 +28,7 @@ for profile in portable aggressive;do
     echo "FreeBSD checked $profile multi-group writes and triple-indirect data"
     detach
 done
-for image in returned/edited-*.img; do
+for image in returned/edited-*.img returned/replayed-*.img; do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
     check_clean(){
         fsck_ffs -f -n "/dev/$device" > /tmp/check.log 2>&1 || { cat /tmp/check.log; exit 1; }
@@ -38,6 +38,22 @@ for image in returned/edited-*.img; do
     check_clean
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
+    case "$image" in
+        *replayed-*)
+            test -f "$mnt/frombsd"
+            test "$(stat -f '%l' "$mnt/frombsd")" = 1
+            test -f "$mnt/.sujournal"
+            printf 'post-replay' > "$mnt/frombsd"
+            umount "$mnt"
+            mounted=0
+            check_clean
+            mount -t ufs -o ro "/dev/$device" "$mnt"
+            mounted=1
+            test "$(cat "$mnt/frombsd")" = post-replay
+            detach
+            echo "FreeBSD verified SUJ repair, fsck and remount on $image"
+            continue ;;
+    esac
     test "$(cat "$mnt/edited")" = checked
     test "$(cat "$mnt/frombsd")" = FreeBSD
     test "$(cat "$mnt/locked")" = keep

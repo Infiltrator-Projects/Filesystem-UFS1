@@ -46,6 +46,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir format-oracle soft-input attributes
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/historical.cpp -ldl -o build/historical
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/limits.cpp -ldl -o build/limits
+          build/limits "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so"
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/attributes.cpp -ldl -o build/attributes
           for profile in portable aggressive;do
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
@@ -83,12 +86,15 @@ jobs:
         run: |
           set -euo pipefail
           gzip -d returned/*.img.gz
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/journal.cpp -ldl -o build/journal
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot.cpp -ldl -o build/snapshot
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/newfs-edit.cpp -ldl -o build/newfs-edit
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/freebsd-return.cpp -ldl -o build/freebsd-return
           for profile in portable aggressive;do
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            build/historical "$so"
             build/snapshot "$so" returned/snap.img
+            build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img"
             build/freebsd-return "$so" returned/native.img /native/text
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
             build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"

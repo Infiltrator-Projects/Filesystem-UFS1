@@ -68,12 +68,12 @@
     int put_slot(Stage&s,u32 id,const Store&b,const void*value,u32 bytes,bool clear=false){
         if(id==b.node.id)return denied;
         if(bytes>b.width)return full;
-        u8*p=s.table.p+128*b.node.id;
+        u8*p=s.table.p+128ull*b.node.id;
         u64 off=12+u64(id)*(12+b.width);
         Buffer payload;TRY(payload.alloc(h,12+b.width));
         if(!clear){
             w32(payload.p,1);w32(payload.p+4,bytes);
-            w32(payload.p+8,r32(s.table.p+128*id+108));
+            w32(payload.p+8,r32(s.table.p+128ull*id+108));
             if(bytes)memcpy(payload.p+12,value,bytes);
         }
         if(b.fresh){
@@ -164,7 +164,7 @@
         }
         TRY(backing(key,stride,b,true));
         Stage s;TRY(prepare(s));TRY(put_slot(s,n.id,b,value,bytes));
-        auto p=s.table.p+128*n.id;
+        auto p=s.table.p+128ull*n.id;
         if(access)w16(p,mode);
         w32(p+32,now(h)/1000000000);w32(p+36,0);
         return commit(s,false);
@@ -175,7 +175,7 @@
         int rc=fetch_slot(src,default_key,original,sizeof original,&bytes);
         if(rc==missing)return ok;
         if(rc||bytes!=sizeof original)return rc&&rc!=full?rc:corrupt;
-        u8*p=s.table.p+128*child;
+        u8*p=s.table.p+128ull*child;
         u32 rights=0;TRY(acl_mode(original,rights,false));
         const u32 mode=r16(p)&(~0777u|rights);w16(p,mode);
         if(folder){

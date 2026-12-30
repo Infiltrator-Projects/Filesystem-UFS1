@@ -7,7 +7,7 @@ struct Volume : Session {
     using Session::Session;
     static constexpr char id[]="ufs1";
     static constexpr Profile defaults{sizeof(Profile),IFS_FS_FORMAT_ACCEPTS_LABEL,1,1,0,
-        IFS_FS_LAYOUT_MULTI_EXTENT,16*MiB,2048*MiB,4*1024*1024*MiB,0};
+        IFS_FS_LAYOUT_MULTI_EXTENT,16*MiB,2048*MiB,u64(INT32_MAX)*8192,0};
     static bool fits(u64 bytes,u32 s){
         return s>=512 && power(s) && bytes>=defaults.minimum_bytes && bytes<=defaults.maximum_bytes &&
             s<=(bytes>128*MiB?8192u:4096u)&&bytes%s==0;
@@ -32,14 +32,18 @@ struct Volume : Session {
     void w16(u8*p,u16 n)const{fs::w16(p,be?__builtin_bswap16(n):n);}
     void w32(u8*p,u32 n)const{fs::w32(p,be?__builtin_bswap32(n):n);}
     void w64(u8*p,u64 n)const{fs::w64(p,be?__builtin_bswap64(n):n);}
-    static constexpr u64 max_directory=64*MiB;
+    // FreeBSD MAXDIRSIZE rounded down to a whole DIRBLKSIZ.
+    static constexpr u64 max_directory=INT32_MAX&~u64(511);
     u32 field(u32 off)const{return r32(sb.p+off);}
     u64 base(u32 g)const{return u64(g)*fpg+u64(field(24))*(g&~field(28));}
     u8* cg(u32 g=0)const{return cgs.p+u64(g)*cgbytes;}
-    u8* used(u32 g=0)const{return cg(g)+r32(cg(g)+92);}
-    u8* avail(u32 g=0)const{return cg(g)+r32(cg(g)+96);}
+    // 4.2BSD has fixed rotational tables followed by a 2048-bit
+    // inode map, CG_MAGIC and the fragment map. Later CGs use offsets.
+    bool fixed_group(const u8*p)const{return r32(p+4)!=cg_magic;}
+    u8* used(u32 g=0)const{auto p=cg(g);return p+(fixed_group(p)?724:r32(p+92));}
+    u8* avail(u32 g=0)const{auto p=cg(g);return p+(fixed_group(p)?984:r32(p+96));}
     bool isfree(u32 f)const{return bit(avail(f/fpg),f%fpg);}
-    u64 ipos(u32 number)const{return (base(number/ipg)+iblk)*F+u64(number%ipg)*128;}
+    u64 ipos(u32 number)const{return (base(number/ipg)+iblk)*F+u64(number%ipg)*128ull;}
     int open(){
         TRY(sb.alloc(h,super,false));TRY(read(super,sb.p,super));
         if(fs::r32(sb.p+1372)!=magic){if(get(sb.p+1372,4,true)!=magic)return missing;be=true;}
@@ -49,7 +53,7 @@ struct Volume : Session {
         if(!power(B)||B<4096||B>65536||!power(F)||F<512||F>B||R!=B/F||R>8||
            field(116)!=B/4||field(120)!=B/128||!total||!groups||!ipg||!fpg||
            u64(total)*F>h.volume_bytes||ceildiv(total,fpg)!=groups||u64(ipg)*groups>UINT32_MAX||
-           cgbytes<104||cgbytes>B||u64(cgbytes)*groups>128*MiB||dblk>=fpg||iblk>=dblk||
+           cgbytes<104||cgbytes>B||u64(cgbytes)*groups>h.volume_bytes||dblk>=fpg||iblk>=dblk||
            cblk>=fpg||sblk>=fpg||ipg>u64(dblk-iblk)*F/128)return unsupported;
         dirty=sb.p[209]==0;
         if(dirty&&readonly(h))return busy;
@@ -59,8 +63,10 @@ struct Volume : Session {
         for(u32 g=0;g<groups;g++){
             if(base(g)+dblk>=total||base(g)+cblk>=total)return corrupt;
             u8*p=cg(g);TRY(read((base(g)+cblk)*F,p,cgbytes));
-            const u32 n=r32(p+20),i=r32(p+92),b=r32(p+96);
-            if(r32(p+4)!=cg_magic||r32(p+12)!=g||n!=min(fpg,total-u64(g)*fpg)||
+            bool fixed=fixed_group(p);
+            if(fixed&&(field(1356)!=UINT32_MAX||cgbytes<984||ipg>2048||r32(p+980)!=cg_magic))return corrupt;
+            const u32 n=r32(p+20),i=fixed?724:r32(p+92),b=fixed?984:r32(p+96);
+            if(r32(p+12)!=g||n!=min(fpg,total-u64(g)*fpg)||
                i<100||b>cgbytes||i+ceildiv(ipg,8)>b||b+ceildiv(n,8)>cgbytes)return corrupt;
             free+=set_bits(p+b,n);
         }
@@ -215,7 +221,7 @@ struct Volume : Session {
                             if(ino!=n.id||p[6]!=4||!equal(name,".")||rec!=12)return corrupt;
                         }else if(!off&&k==12){
                             if(ino!=parent||p[6]!=4||!equal(name,".."))return corrupt;
-                        }else if(ino<3||p[6]!=r16(table+128*ino)>>12||
+                        }else if(ino<3||p[6]!=r16(table+128ull*ino)>>12||
                                  equal(name,".")||equal(name,".."))return corrupt;
                     }
                     if(!equal(name,".")&&!equal(name,".."))TRY(visit(ino,name));

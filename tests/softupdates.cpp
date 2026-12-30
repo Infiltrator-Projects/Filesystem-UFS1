@@ -35,9 +35,11 @@ int main(int argc,char**argv){
     if(trim)REQUIRE(sb[1313]&4);
     void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
     auto before=disk.io.writes;
+    // Without an eligible mount epoch, a dirty journal cannot be replayed.
+    u8 epoch[8];std::memcpy(epoch,sb+1208,8);std::memset(sb+1208,0,8);
     sb[209]=0;
     REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==before);
-    sb[209]=1;
+    sb[209]=1;std::memcpy(sb+1208,epoch,8);
     sb[1216]=1;
     REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==before);
     sb[1216]=0;
