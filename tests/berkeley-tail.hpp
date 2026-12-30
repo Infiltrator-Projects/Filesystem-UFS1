@@ -10,12 +10,18 @@ static void berkeley_tail(Driver&d,u32 variant){
     // Repack lost+found to a single DIRBLKSIZ with room in its fragment.
     OK(c->create(v,"/lost+found/marker",IFS_FS_ENTRY_FILE));
     OK(c->remove(v,"/lost+found/marker"));
-    constexpr u32 count=35;
+    constexpr u32 count=38;
+    const u32 types[]={IFS_FS_ENTRY_BLOCK_DEVICE,IFS_FS_ENTRY_CHAR_DEVICE,IFS_FS_ENTRY_SOCKET};
+    auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     char names[count][12],restored[count][48];
     for(u32 i=0;i<count;i++){
         std::snprintf(names[i],sizeof names[i],"/x%u",i);
-        OK(c->create(v,names[i],IFS_FS_ENTRY_FILE));
-        if(i+1<count)OK(c->write(v,names[i],0,&i,sizeof i));
+        OK(c->create(v,names[i],i<3?types[i]:u32(IFS_FS_ENTRY_FILE)));
+        if(i<2){
+            IfsFsDeviceNumberV2 device{5,9+i};
+            OK(meta->set_xattr(v,names[i],IFS_FS_DEVICE_PROPERTY,&device,sizeof device,0));
+        }
+        if(i>=3&&i+1<count)OK(c->write(v,names[i],0,&i,sizeof i));
     }
     OK(c->unmount(v));
     auto get=[&](u64 off){u32 r;std::memcpy(&r,disk.image.data()+off,4);return r;};
@@ -53,7 +59,13 @@ static void berkeley_tail(Driver&d,u32 variant){
     OK(c->mount(&h,&v,&info));
     for(u32 i=0;i<count;i++){
         Entry e{sizeof e};OK(c->stat(v,restored[i],&e));
-        REQUIRE(e.size_bytes==(i+1<count?sizeof i:0));
+        REQUIRE(e.type==(i<3?types[i]:u32(IFS_FS_ENTRY_FILE)));
+        REQUIRE(e.size_bytes==(i>=3&&i+1<count?sizeof i:0));
+        if(i<2){
+            IfsFsDeviceNumberV2 device{};u32 n=0;
+            OK(meta->get_xattr(v,restored[i],IFS_FS_DEVICE_PROPERTY,&device,sizeof device,&n));
+            REQUIRE(n==sizeof device&&device.major_number==5&&device.minor_number==9+i);
+        }
         if(e.size_bytes){u32 got=count;OK(c->read(v,restored[i],0,&got,sizeof got));REQUIRE(got==i);}
     }
     OK(c->unmount(v));

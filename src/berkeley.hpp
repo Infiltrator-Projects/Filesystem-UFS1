@@ -25,7 +25,7 @@
     // At format time both Berkeley releases write the first alternate
     // at 16 KB. Never follow offsets supplied by a damaged primary.
     Buffer damaged_header;
-    u32 damaged_word=0;
+    u32 damaged_words=0;
     int try_alternates(){
         if(readonly(h)||h.logical_sector_bytes!=512||h.volume_bytes<3*super)return missing;
         Buffer candidate,first;
@@ -34,39 +34,46 @@
         auto alt=first.p;
         if(fs::r32(alt+1372)!=magic||!old_positions(alt+1320)||!early_geometry(alt)||
            fs::r32(alt+44)<2||u64(fs::r32(alt+8))*fs::r32(alt+52)!=2*super)return missing;
-        // Only repair a single 32-bit word. Preserve all time, count,
-        // mount, policy and other dynamic state in the original primary.
-        // All remaining fixed bytes must agree, including rotational data.
-        u32 word=0;
+        // Keep the primary time, counts, mount and policy. Only these
+        // geometry words can be reconstructed from a format-time copy.
+        // Retain the exact prior bytes until the user requests repair.
+        TRY(damaged_header.alloc(h,super,false));
+        memcpy(damaged_header.p,candidate.p,super);
+        u32 words=0;
         for(u32 off=8;off<1376;off+=4){
             if(off==32||(off>=192&&off<856)||same(candidate.p+off,alt+off,4))continue;
-            if(word||!(off<=28||off==36||off==40||off==44||off==48||off==52||off==56||
+            if(!(off<=28||off==36||off==40||off==44||off==48||off==52||off==56||
                        off==116||off==120||off==124||off==152||off==156||
                        (off>=160&&off<=188)||off==1372))return missing;
-            word=off;
+            memcpy(candidate.p+off,alt+off,4);++words;
         }
-        if(!word)return missing;
-        TRY(damaged_header.alloc(h,super,false));
-        memcpy(damaged_header.p,candidate.p,super);memcpy(candidate.p+word,alt+word,4);
+        if(!words)return missing;
         // Reconstruct the entire volume from this candidate and require
         // every cylinder group's own backup to corroborate it.
         TRY(open(candidate.p));
         if(!original_geometry()||be||groups<2||dirty||base(1)<=base(0))return corrupt;
         TRY(audit(false));
-        damaged_word=word;dirty=true;return ok;
+        damaged_words=words;dirty=true;return ok;
     }
     int restore_geometry(u64&number){
-        if(!damaged_word||!damaged_header.p||!classic||groups<2)return corrupt;
+        if(!damaged_words||!damaged_header.p||!classic||groups<2)return corrupt;
         TRY(verify(super,damaged_header.p,super));
         for(u32 i=0;i<groups;i++)TRY(verify((base(i)+cblk)*F,cg(i),cgbytes));
         TRY(audit(false));
         if(cancelled(h))return busy;
         TRY(verify(super,damaged_header.p,super));
         failed=true;
-        TRY(write(super+damaged_word,sb.p+damaged_word,4));TRY(flush());
-        TRY(verify(super,sb.p,super));TRY(check());
-        damaged_header.reset();damaged_word=0;
-        number=1;dirty=false;failed=false;return ok;
+        // Each completed sector is a subset of the original damage.
+        // A cold retry can reconstruct the remaining words independently.
+        for(u32 off=0;off<1376;off+=512){
+            if(same(damaged_header.p+off,sb.p+off,512))continue;
+            if(cancelled(h))return busy;
+            TRY(verify(super+off,damaged_header.p+off,512));
+            TRY(write(super+off,sb.p+off,512));
+        }
+        TRY(flush());TRY(verify(super,sb.p,super));TRY(check());
+        number=damaged_words;damaged_header.reset();damaged_words=0;
+        dirty=false;failed=false;return ok;
     }
     // cbtocylno and cbtorpos use the sector within the *group*.
     // Regenerate both native tables from the free-fragment bitmap.

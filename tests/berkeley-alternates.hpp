@@ -14,7 +14,25 @@ static void recover_geometry(Driver&driver,Disk&disk,Host&rw,bool extensive){
     u64 number=0;
     const auto start=disk.io.writes;
     header[48]^=1;header[52]^=1;
-    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==start);
+    if(eligible){
+        // Exercise a whole-sector publication followed by a power boundary
+        // before the separate magic sector. No rewritten primary counters.
+        header[1372]^=1;
+        OK(c->mount(&rw,&v,&info));
+        REQUIRE(driver.df->recover(v,0,&number)==IFS_FS_UNSUPPORTED&&!number);
+        other[52]^=1;
+        REQUIRE(driver.v->repair(v,0,&number)!=0&&!number&&disk.io.writes==start);
+        other[52]^=1;
+        disk.fail_write=start+2;
+        REQUIRE(driver.v->repair(v,0,&number)==IFS_FS_IO_ERROR&&!number);
+        REQUIRE(c->unmount(v)!=0&&!disk.allocated);disk.fail_write=0;
+        OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&number));
+        REQUIRE(number==1&&disk.image==saved);OK(c->unmount(v));
+        header[48]^=1;header[52]^=1;header[116]^=1;header[1372]^=1;
+        OK(c->mount(&rw,&v,&info));OK(driver.v->repair(v,0,&number));
+        REQUIRE(number==4&&disk.image==saved);OK(c->unmount(v));
+        header[48]^=1;header[52]^=1;
+    }else REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==start);
     header[52]^=1;
     if(!eligible){
         REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==start);
@@ -22,8 +40,9 @@ static void recover_geometry(Driver&driver,Disk&disk,Host&rw,bool extensive){
     }
     // A first alternate matching neither the primary nor the next
     // backup cannot be used, even when it is otherwise plausible.
+    const auto saved_writes=disk.io.writes;
     other[48]^=2;
-    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==start);
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&disk.io.writes==saved_writes);
     other[48]^=2;header[48]^=1;
     for(u32 word:{48u,52u,8u,44u,116u,184u,1372u}){
         if(!extensive&&word!=48)continue;

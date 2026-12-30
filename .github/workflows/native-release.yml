@@ -316,7 +316,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 UFS1 driver and offline source installer. Recover single-link empty files on explicit repair, use the remaining space of the last lost+found fragment and verify cold retries. Test native local socket creation on both VAX releases. See the specification audit for remaining limitations."
+              --notes "Freestanding Common V2 UFS1 driver and offline source installer. Recover single-link empty files and special inodes, restore multiple corroborated geometry fields, use the last lost+found fragment and verify cold retries. Test native local socket creation on both VAX releases. See the specification audit for remaining limitations."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
