@@ -58,7 +58,15 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         REQUIRE(c->stat(v,"/back",&entry)==IFS_FS_NOT_FOUND);
         verify("/sparse","truncated-bsd\n");
         verify("/second","guest-copy\n");
-        verify("/jump/through","resolved\nnative\n");
+        // Entry inspection reports the final link. Reads follow it.
+        verify("/resolved","resolved\nnative\n");
+        OK(c->stat(v,"/jump/through",&entry));
+        REQUIRE(entry.type==IFS_FS_ENTRY_LINK&&entry.size_bytes==std::strlen("../resolved"));
+        char resolved[32]{};u32 length=0;
+        OK(m->readlink(v,"/jump/through",resolved,sizeof resolved,&length));
+        REQUIRE(length==entry.size_bytes&&!std::strcmp(resolved,"../resolved"));
+        OK(c->read(v,"/jump/through",0,resolved,16));
+        REQUIRE(!std::memcmp(resolved,"resolved\nnative\n",16));
         verify("/charged","quota-data\n");
         IfsFsMetadataV2 owner{};owner.structure_bytes=sizeof owner;
         OK(m->get(v,"/charged",&owner));REQUIRE(owner.owner==7);
