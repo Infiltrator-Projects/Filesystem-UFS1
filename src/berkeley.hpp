@@ -26,6 +26,8 @@
     // at 16 KB. Never follow offsets supplied by a damaged primary.
     Buffer damaged_header;
     u32 damaged_words=0;
+#include "tunefs.hpp"
+#include "alternate.hpp"
     int try_alternates(){
         if(readonly(h)||h.logical_sector_bytes!=512||h.volume_bytes<3*super)return missing;
         Buffer candidate,first;
@@ -42,6 +44,7 @@
         u32 words=0;
         for(u32 off=8;off<1376;off+=4){
             if(off==32||(off>=192&&off<856)||same(candidate.p+off,alt+off,4))continue;
+            if(tunable(off)&&tune_value(off,fs::r32(candidate.p+off))&&tune_value(off,fs::r32(alt+off)))continue;
             if(!(off<=28||off==36||off==40||off==44||off==48||off==52||off==56||
                        off==116||off==120||off==124||off==152||off==156||
                        (off>=160&&off<=188)||off==1372))return missing;

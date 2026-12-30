@@ -2,6 +2,7 @@
 // Only the first RA81 partition is presented to the Common V2 host.
 #include "berkeley-reconnect.hpp"
 #include "berkeley-alternates.hpp"
+#include "selected-super.hpp"
 #include "berkeley-salvage.hpp"
 
 static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool final_check){
@@ -292,7 +293,9 @@ char **argv;
         OK(m->set_xattr(v,"/quotas","system.ufs1.dowarn.7",nullptr,0,0));
         OK(m->set_xattr(v,"/quotas","system.ufs1.quota.4096",rows+7*20,20,0));
     }
-    OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    OK(c->unmount(v));
+    rebuild_for_exchange(d,disk,rw);
+    OK(c->mount(&ro,&v,&info));
     if(prepare)verify("/alias","from-provider\n");
     else{verify("/back","from-vax\nround-trip\n");verify("/fromguest","from-vax\nround-trip\n");}
     u64 problems=1;OK(d.v->check(v,0,&problems));REQUIRE(!problems);

@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.81
+## C++20 Common V2 provider 1.0.82
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -89,6 +89,20 @@ The Berkeley writer distributes new directories among groups with at least the m
 For a partial block the allocator searches for the smallest suitable fragment run before splitting a block. Whole blocks use the preferred location, a free position in the requested cylinder or the group rotor. The provider uses the staged bitmap for rotational position calculations. Replacement data stays separate from the old live blocks until publication. An ordinary caller can overwrite or reclaim existing space at the reserved threshold. Growth into the reserve requires a privileged identity.
 
 The optional historical comparison compiles the original `dirpref`, `hashalloc` and `blkpref` from [4.2BSD](https://github.com/dspinellis/unix-history-repo/blob/688d422e29b5a00a8b3112d96fde7e442099d1bd/usr/src/sys/sys/ufs_alloc.c) and [4.3BSD](https://github.com/dspinellis/unix-history-repo/blob/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src/sys/sys/ufs_alloc.c) in temporary test directories. Each build compares six geometries and 2,304 preferred block addresses per release, including holes and discontinuities. Explicit 4.2BSD identity selects its rotating indirect section search. The other Berkeley mounts use the 4.3BSD search. The two releases share a disk signature.
+
+### Berkeley tuning
+
+On the root directory use the METADATA property `system.ufs1.tunefs` for the primary superblock or `system.ufs1.tunefs_all` for the behaviour of `tunefs -A`. Only an exclusive, unrestricted caller with no open handles can write these fields. Values are 32-bit little-endian integers.
+
+| Offset in value | Berkeley option | Meaning | Accepted values |
+|---:|---|---|---|
+| 0 | -m | Minimum free percentage | 0 to 99 |
+| 4 | -d | Rotational delay in milliseconds | 0 through INT32_MAX |
+| 8 | -a | Maximum contiguous blocks | 1 through INT32_MAX |
+| 12 | -e | Maximum blocks per file per cylinder group | 1 through INT32_MAX |
+| 16 | -o | Optimisation on 4.3BSD | 0 for time, 1 for space |
+
+A 4.3BSD credential mount takes twenty bytes. All other Berkeley mounts take sixteen, preserving the reserved word used by 4.2BSD. Primary-only tuning deliberately allows a different prior policy on the alternates. Updating every copy also refreshes its summary and mount fields. [The independent comparison](tests/berkeley.sh) builds the two original utilities using fixed-width VAX structures for tests on disposable regular files. It compares whole images for both modes.
 
 ### Berkeley caller identity
 
@@ -165,6 +179,12 @@ For 512-byte Berkeley media with two or more groups, an explicit exclusive mount
 
 Recovery rechecks the evidence before writing and audits the result. The original clean byte and boot area are preserved. The Berkeley tests check twelve damage cases on each of 21 original images, including interruptions and changed media. Those twelve repairs must match every byte of the originals. The separate backup tests exercise seven damaged primary fields on multi-group volumes, including a write failure and a flush failure. A single group cannot establish agreement between backups. Separate reconnection tests check the new names and shared inode numbers with ncheck and the whole volume with native fsck. Both RA81 variants exercise a single subtree with eight interruptions and a mixed group of four trees, a shared file and 35 separate files across two directory sectors. Each of nine write failures and eight flush failures must converge on the uninterrupted image. On return boots both VAX guests read the shared data through all four trees. The contract tests interrupt all eight relocation barriers on both RA81 variants. Ordinary mounts refuse duplicate claims, disconnected cycles and conflicting ownership. Other historical settings and vendor variants remain unqualified.
 
+### Explicit alternate superblock
+
+For a Berkeley volume on 512-byte sectors, set the UFS1 mount option `sb=N` to the decimal sector number of a native backup. This corresponds to the Berkeley checker’s alternate superblock argument. The first alternate on the historical layouts is at sector 32. The selected sector must match a real group address derived from the copy itself. The provider checks the geometry, other copies, directory tree, links, allocation maps and summaries. A single-group layout can use its sole alternate.
+
+A read-only mount can use the backup even if every read of the primary fails. An exclusive mount can restore an erased primary only when every differing sector is readable and all zero. Normal operations stay blocked until explicit repair. The provider derives live counts from the cylinder groups, repeats the checks from disk, then writes and verifies each changed sector with the magic sector last. It preserves all boot bytes. Header fields lost with the primary, including the mount name and timestamp, come from the chosen backup. Conflicting layouts and indeterminate nonzero contents stop recovery. Automatic selection still requires more than one group and handles only the narrower geometry repairs described above.
+
 ### Explicit Berkeley salvage
 
 The separate `salvage` option on an exclusive 512-byte Berkeley mount builds a repair plan in host memory. It uses the forward directory names to reconstruct parentage and dots, identifies disconnected cycles and selects the lowest inode in each cycle for reconnection. It creates or expands lost+found when required. Existing names survive collisions. An added numeric suffix distinguishes the recovered entry. It preserves observed data by making independent copies of shared file fragments and indirect blocks. If earlier damage replaced a pointer, its previous contents cannot be inferred.
@@ -209,7 +229,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.81-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.82-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

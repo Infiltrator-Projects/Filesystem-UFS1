@@ -642,8 +642,7 @@
             if(classic){
                 // Original Berkeley backups describe the mkfs geometry.
                 // Free-space totals and the time on the primary can age.
-                if(!same(sb.p+8,backup.p+8,24)||!same(sb.p+36,backup.p+36,156)||
-                   !same(sb.p+856,backup.p+856,520))return corrupt;
+                if(!agrees(backup.p,!be&&early_geometry(sb.p)&&old_positions(sb.p+1320)))return corrupt;
                 continue;
             }
             // FreeBSD newfs writes one final copy of the primary at
@@ -732,7 +731,8 @@
         if(held_unlinked)return audit(false);
         Host ro=h;ro.capabilities=(h.capabilities&~(IFS_FS_HOST_DURABLE|IFS_FS_HOST_DISCARD))|IFS_FS_HOST_READ_ONLY;
         ro.write_at=nullptr;ro.flush=nullptr;ro.discard=nullptr;
-        Volume image(ro);TRY(image.open());return image.audit(false);
+        Volume image(ro);if(alternate_view)return image.open_alternate();
+        TRY(image.open());return image.audit(false);
     }
     // FreeBSD 14.5 ffs_oldfscompat_inode_read treats unsigned UFS1
     // seconds beyond the current time as possible signed legacy dates.
@@ -770,6 +770,7 @@
         if(trial.writes)return explicit_repair?apply_salvage(number):unsupported;
         // Preen cannot decide whether to preserve an empty orphan.
         if(classic&&lost_empty&&!explicit_repair)return unsupported;
+        if(replace_primary)return explicit_repair?restore_primary_copy(number):unsupported;
         if(damaged_words){
             if(!explicit_repair&&damaged_words>1)return unsupported;
             return restore_geometry(number);

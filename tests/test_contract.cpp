@@ -541,6 +541,8 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
 #include "flags-time.hpp"
 #include "berkeley-tail.hpp"
 #include "berkeley-salvage.hpp"
+#include "selected-super.hpp"
+#include "tunefs.hpp"
 #include "berkeley-limits.hpp"
 #include "handles.hpp"
 int main(int argc,char**argv){
@@ -561,6 +563,8 @@ int main(int argc,char**argv){
     for(u32 variant=3;variant<=14;variant++){
         Disk disk(512,15884u*512);auto h=disk.host();
         OK(driver.v->format(&h,variant,"",0));char file[48];
+        select_backup(driver,disk,h,true);
+        if(variant<=4)tune_berkeley(driver,disk,variant==4);
         salvage_combined(driver,disk,h,variant<=4,file);
         if(variant<=4){
             // Two prior directories on the same small geometry force
@@ -574,6 +578,11 @@ int main(int argc,char**argv){
             salvage_combined(driver,disk,h,true,file);
             REQUIRE(!std::strstr(file,"/down"));
         }
+    }
+    for(u32 variant:{3u,4u}){
+        Disk disk(512,1024u*1024);auto h=disk.host();
+        OK(driver.v->format(&h,variant,"",0));
+        REQUIRE(get(disk.image.data()+8192+44,4)==1);select_backup(driver,disk,h,true);
     }
     salvage_destination(driver);
     for(u32 variant:{1u,2u,3u,4u})inode_limits(driver,variant);

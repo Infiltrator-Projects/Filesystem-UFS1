@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "host.hpp"
+// When the two reference images are available, compare the entire
+// partition against each original utility, including every alternate.
+static void tune_berkeley(Driver&d,Disk&disk,bool newer,const u8*primary=nullptr,const u8*all=nullptr){
+    auto c=d.c;auto rw=disk.host(),ro=disk.host(true);
+    const char*root=newer?"bsd43=0:0:0":"bsd42=0:0:0";
+    for(auto h:{&rw,&ro}){h->options_format_id="ufs1";h->options_data=root;h->options_bytes=std::strlen(root);}
+    const auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    const char*one="system.ufs1.tunefs",*every="system.ufs1.tunefs_all";
+    u32 bytes=newer?20:16,needed=0,values[]={7,3,2,32,1},out[5]{};
+    auto tune=[&](const char*key){return m->set_xattr(v,"/",key,values,bytes,0);};
+    auto check=[&](){
+        OK(c->mount(&ro,&v,&info));
+        REQUIRE(m->get_xattr(v,"/",one,nullptr,0,&needed)==IFS_FS_NO_SPACE&&needed==bytes);
+        OK(m->get_xattr(v,"/",one,out,bytes,&needed));REQUIRE(!std::memcmp(out,values,bytes));
+        REQUIRE(tune(one)==IFS_FS_ACCESS);u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    };
+    const auto initial=disk.image;
+    auto user=rw;user.options_data=newer?"bsd43=1:1:1":"bsd42=1:1:1";
+    OK(c->mount(&user,&v,&info));REQUIRE(tune(one)==IFS_FS_ACCESS);OK(c->unmount(v));
+    OK(c->mount(&rw,&v,&info));
+    REQUIRE(m->set_xattr(v,"/",one,values,bytes==16?20:16,0)==IFS_FS_INVALID);
+    for(u32 i=0;i<bytes/4;i++){
+        u32 saved=values[i];values[i]=i==0?100:i==1?UINT32_MAX:i==4?2:0;
+        REQUIRE(tune(one)==IFS_FS_INVALID);values[i]=saved;
+    }
+    REQUIRE(disk.image==initial);
+    const auto writes=disk.io.writes;
+    OK(tune(one));OK(tune(one));OK(c->unmount(v));REQUIRE(disk.io.writes==writes+1);
+    if(primary)REQUIRE(!std::memcmp(disk.image.data(),primary,disk.image.size()));
+    REQUIRE(!std::memcmp(disk.image.data()+16384,initial.data()+16384,disk.image.size()-16384));
+    check();
+    OK(c->mount(&rw,&v,&info));OK(tune(every));OK(c->unmount(v));
+    const auto expected=disk.image;
+    if(all)REQUIRE(!std::memcmp(expected.data(),all,expected.size()));
+    check();
+    const u64 changed=disk.io.writes-writes;
+    REQUIRE(changed>=2);
+    for(u64 i=1;i<=2*changed;i++){
+        std::memcpy(disk.image.data(),initial.data(),initial.size());
+        OK(c->mount(&rw,&v,&info));
+        if(i<=changed)disk.fail_write=disk.io.writes+i;
+        else disk.fail_flush=disk.io.flushes+i-changed;
+        REQUIRE(tune(every)==IFS_FS_IO_ERROR);
+        REQUIRE(c->unmount(v)==IFS_FS_IO_ERROR&&!disk.allocated);disk.fail_write=disk.fail_flush=0;
+        OK(c->mount(&rw,&v,&info));OK(tune(every));OK(c->unmount(v));
+        REQUIRE(disk.image==expected);check();
+    }
+    std::memcpy(disk.image.data(),initial.data(),initial.size());
+    std::printf("Berkeley %u tunefs primary and -A %s, %llu interrupted writes and flushes PASS\n",
+        newer?43:42,all?"byte identical to original":"standalone",(unsigned long long)(changed*2));
+}

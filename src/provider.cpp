@@ -46,8 +46,9 @@ static int mount(const Host*h,void**out,Info*info){
     if(!empty||next_id==UINTPTR_MAX)return busy;
     void*p=h->allocate(h->context,sizeof(Volume));if(!p)return nomem;
     auto*v=new(p)Volume(*h);
-    int rc=v->open();
-    if(!readonly(*h)&&(rc==missing||rc==unsupported||rc==corrupt||rc==denied)){
+    const bool selection=Volume::mount_options(*h)==32;
+    int rc=selection?v->open_alternate():v->open();
+    if(!selection&&!readonly(*h)&&(rc==missing||rc==unsupported||rc==corrupt||rc==denied)){
         v->~Volume();v=new(p)Volume(*h);
         const int alt=v->try_alternates();
         if(alt!=missing)rc=alt;
@@ -350,6 +351,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     *size=0;
     if(!key||(!out&&capacity))return invalid;
     ACTIVE;Node n;TRY(v.find(path,n));
+    if(v.classic&&Volume::tuning_key(key))return v.read_tuning(n,out,capacity,size);
     if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
         if(v.classic&&v.restricted()){
             Volume::QuotaOp operation;u32 uid=0;
@@ -372,6 +374,7 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
+    if(v.classic&&Volume::tuning_key(key))return v.write_tuning(n,key,data,size);
     if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.classic?v.set_quota(n,key,data,size):v.put_property(n,key,data,size);
     if(!data||size!=sizeof(IfsFsDeviceNumberV2))return invalid;
     IfsFsDeviceNumberV2 number;memcpy(&number,data,sizeof number);

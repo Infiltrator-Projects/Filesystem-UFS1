@@ -4,6 +4,7 @@
     static u32 mount_options(const Host&host,Credentials*out=nullptr){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return 0;
         if(!ifs_fs_format_id_equal(host.options_format_id,id))return UINT32_MAX;
+        if(backup_sector(host))return 32;
         if(host.options_bytes==7&&same(host.options_data,"salvage",7))return 8;
         const auto p=(const char*)host.options_data;
         const u32 start=host.options_bytes>=10&&same(p,"userquota,",10)?10:0;

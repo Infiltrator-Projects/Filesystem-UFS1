@@ -10,6 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley.cpp -ldl -o "$work/check"
 g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley-parameters.cpp -ldl -o "$work/parameters"
+g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/tunefs.cpp -ldl -o "$work/tune"
 for release in 42 43;do
 dir="$work/$release"
 mkdir "$dir"
@@ -22,7 +23,7 @@ else
 fi
 (
 cd "$dir"
-for path in sys/h/dir.h sys/h/fs.h sys/h/inode.h sys/sys/ufs_alloc.c etc/mkfs.c etc/ncheck.c; do
+for path in sys/h/dir.h sys/h/fs.h sys/h/inode.h sys/sys/ufs_alloc.c etc/mkfs.c etc/ncheck.c etc/tunefs.c; do
     dst="$release-${path##*/}"
     if [[ -n "${BERKELEY_SOURCE:-}" ]]; then
         cp "$BERKELEY_SOURCE/$dst" "$dst"
@@ -34,6 +35,7 @@ done
 if [[ $release == 42 ]];then
 sha256sum -c <<'SUM'
 f5799150973027a6dad11c3c363062600e4ccc2bd63dc3e84edcbaa806f0e1b2  42-dir.h
+f688f3e327ef89334269a4cc202a89889cb25072382bd7b68ede8817690bcb48  42-tunefs.c
 574ea267d3da558a87e25c04b5c2e900ac09bcba8233b4d2935c2cdc8ceae91a  42-fs.h
 7552cc4df2edf042c211b40d42d3708b2a56803470fcd94503aac68d5069c399  42-inode.h
 1e16cb61efd147a217c132ca17919bc66e674a6a9d3ca97f6b284f9855a19d9e  42-ufs_alloc.c
@@ -43,6 +45,7 @@ SUM
 else
 sha256sum -c <<'SUM'
 a8b80c4bb8f93a2cb6ac58b1635c9e088193adcd0c09dad167dbc136ccc016e4  43-dir.h
+bf9fd8ee4c7bb41be02a6a127e9bbc9d22e4d846263e1eabca138f472b9732e5  43-tunefs.c
 c159443e3e9b9d8c3ae78df084233f0baacf79df239ceecc691731d935be5091  43-fs.h
 3388ac70024472878783cf1b2b92ac556b09c5d6b2f710b60f8d563fac38d5d1  43-inode.h
 5ec1e3d5b30114e495cb0ad51ddf235b01fff4fa09942e0d3b92a13f5561f262  43-ufs_alloc.c
@@ -112,6 +115,12 @@ gcc -w -std=gnu89 -fwrapv -include shim.h fix-mkfs.c -o mkfs 2>mk.err || { head 
 # No global sync is required when inspecting a private, closed file.
 sed -e '/^#include/d' -e '/^long.*atol();/d' -e '/^[[:space:]]*sync();/d' bsd-ncheck.c >fix-ncheck.c
 gcc -w -std=gnu89 -fwrapv -include shim.h fix-ncheck.c -o ncheck
+# Keep the original option handling and writes. Admit only existing
+# private regular files and do not consult the host's mount database.
+sed -e '/^#include/d' -e '/extern char .*sprintf/d' -e 's/fs = getfsfile(special);/fs = NULL;/' \
+    -e '/if ((st.st_mode .*S_IFBLK/,/S_IFCHR)/c\    if (!S_ISREG(st.st_mode))' \
+    "$release-tunefs.c" >fix-tune.c
+gcc -w -std=gnu89 -fwrapv -DMAXPATHLEN=1024 -include sys/stat.h -include fstab.h -include shim.h fix-tune.c -o tunefs
 if [[ $release == 42 ]];then
     files="fsck.c ufs_subr.c ufs_tables.c"
     cat >checker.sha256 <<'SUM'
@@ -155,6 +164,12 @@ gcc -w -O1 -std=gnu89 -fcommon -fwrapv -fno-strict-aliasing -include check-host.
 ./mkfs cylinder.raw 65536 128 1 8192 1024 32 20 90 1024 >cylinder.log
 ./mkfs odd.raw 65536 25 8 8192 2048 12 0 50 8192 >odd.log
 ./mkfs ra81.img 15884 51 14 8192 1024 16 >ra81.log
+cp ra81.img primary.raw
+cp ra81.img every.raw
+args=(-m 7 -d 3 -a 2 -e 32)
+if [[ $release == 43 ]];then args+=(-o space);fi
+./tunefs "${args[@]}" "$dir/primary.raw"
+./tunefs -A "${args[@]}" "$dir/every.raw"
 ./mkfs tiny.img 256 >tiny.log
 ./mkfs boot.img 4096 >boot.log
 ./mkfs min.img 32768 >min.log
@@ -168,6 +183,7 @@ fi
 )
 for so in "$@";do
     "$dir/policy" "$so" "$release"
+    "$work/tune" "$so" "$dir/ra81.img" "$dir/primary.raw" "$dir/every.raw"
     "$work/parameters" "$so" "$dir/density.raw" mkfs=32,5,4096,1024,16,3,75,4096 0
     "$work/parameters" "$so" "$dir/cylinder.raw" mkfs=128,1,8192,1024,32,20,90,1024 0
     "$work/parameters" "$so" "$dir/odd.raw" mkfs=25,8,8192,2048,12,0,50,8192 0
