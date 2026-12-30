@@ -1,5 +1,7 @@
 # Filesystem-UFS1
 
+[Specification audit and open work](docs/SPECIFICATION-AUDIT.md)
+
 ## Mandatory original operating-system compatibility
 
 **Modern implementation; original filesystem behaviour; complete native compatibility.** This is a binding engineering requirement for this provider, not a claim that qualification is already complete.
@@ -12,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.71
+## C++20 Common V2 provider 1.0.72
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -94,9 +96,9 @@ On fixed-group Berkeley volumes, repair reconstructs the inode map from inode mo
 - If ownership and the maps agree, repair can regenerate the primary totals, group totals, summary area, fragment histograms, cylinder counts and rotational positions.
 - Repair restores missing or incorrect allocation bits only when the independent summaries confirm the reconstructed maps. A staged relocation is handled separately. Both locations must be reserved, all group accounting must describe the reservations and the primary must account for exactly one copy. A partial-block move may change how free space divides into complete blocks and fragments.
 - When the maps, sector counts and summaries agree, repair can reconnect allocated, nonempty regular files or block-backed symlinks with a single missing name. It uses the existing directory space in `/lost+found`. The name is `#` followed by the inode number padded to the decimal width of the inode table size in entries. A name collision, insufficient space or a second kind of damage stops the repair.
-- A separate repair can recover one disconnected directory tree whose `..` still points to a reachable directory. It walks the whole tree, including hard links shared with reachable files. It checks the former parent’s link count, redirects `..` to lost+found, publishes the name and updates the destination link count. Each change is flushed separately so a cold retry can finish a partial repair without a private marker.
+- The same pass can recover several disconnected directory trees whose roots still point back to reachable parents. It audits every subtree and shared hard link, checks each former parent’s link count, reserves the destination link count, redirects the roots’ `..` entries and publishes names in existing lost+found sectors. Durable intermediate states permit cold retry without a private marker.
 
-Recovery rechecks the evidence before writing and audits the result. The original clean byte and boot area are preserved. The Berkeley tests check twelve damage cases on each of 21 original images, including interruptions and changed media. Those twelve repairs must match every byte of the originals. Separate reconnection tests check the new names and shared inode numbers with ncheck and the whole volume with native fsck. Both RA81 variants exercise 35 detached files across two sectors and compare eight cold retries of a subtree repair with its uninterrupted result. On their return boots both VAX guests must read the recovered file and the shared leaf under both names. The contract tests interrupt all eight relocation barriers on both RA81 variants. Duplicate claims, disconnected cycles, multiple detached subtrees, ambiguous mixed damage and torn structures still require native checks. Other historical settings and vendor variants remain unqualified.
+Recovery rechecks the evidence before writing and audits the result. The original clean byte and boot area are preserved. The Berkeley tests check twelve damage cases on each of 21 original images, including interruptions and changed media. Those twelve repairs must match every byte of the originals. Separate reconnection tests check the new names and shared inode numbers with ncheck and the whole volume with native fsck. Both RA81 variants exercise a single subtree with eight interruptions and a mixed group of four trees, a shared file and 35 separate files across two directory sectors. Each of nine write failures and eight flush failures must converge on the uninterrupted image. On return boots both VAX guests read the shared data through all four trees. The contract tests interrupt all eight relocation barriers on both RA81 variants. Duplicate claims, disconnected cycles, ambiguous mixed damage and torn structures still require native checks. Other historical settings and vendor variants remain unqualified.
 
 ## Volume maintenance
 
@@ -133,13 +135,13 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 
 ### GitHub releases
 
-A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer fetches the exact Git revision, builds the package and uses dpkg to install and verify it. Use the following command to build without installing.
+A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.71-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.72-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
-The release installer requires Git, the build tools listed above and a writable /Temporary directory. The offline runner is available separately through make run. Neither installer runs filesystem operations.
+The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.
 
 ## Signed UEFI boot tests
 

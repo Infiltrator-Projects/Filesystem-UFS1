@@ -45,6 +45,7 @@ $(B)/benchmark: tests/benchmark.cpp tests/host.hpp $(SO)
 $(B)/abi: tests/common_v2_abi_audit.c $(SO)
 	$(CC) -std=c11 -O2 $(INCLUDES) "$<" -ldl -o "$@"
 audit: $(B)/abi
+	bash tests/check-audit.sh
 	sha256sum -c tools/contracts.sha256
 	bash tests/check-single-driver.sh "$(SO)"
 	"$(B)/abi" "$(abspath $(SO))"

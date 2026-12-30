@@ -1,0 +1,200 @@
+# UFS1 specification audit
+
+Reviewed 30 December 2026. **Full original-system compatibility remains open.** Common V2 is the interface. The format, its native implementations and their recovery behaviour determine these requirements.
+
+| Evidence | Rows | Interpretation |
+|---|---:|---|
+| Native | 33 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
+| Tested | 39 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
+| Partial | 37 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Open | 6 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
+| Total | 115 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
+
+Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
+
+### Reference set and evidence
+
+The original targets are Berkeley FFS as shipped in 4.2BSD on the VAX in 1983 and 4.3BSD in 1986. Read [4.2BSD](https://github.com/dspinellis/unix-history-repo/tree/688d422e29b5a00a8b3112d96fde7e442099d1bd/usr/src) and [4.3BSD](https://github.com/dspinellis/unix-history-repo/tree/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src) separately. [Source and hash pins](../tests/berkeley.sh) identify the actual mkfs, ncheck, fsck and headers. The original sources run with a host compatibility layer. The [VAX procedure](../tests/vax.py) boots original kernels, checks and edits the system and exchange partitions, and returns them to the provider.
+
+For later UFS1 use the [FreeBSD 14.5 FFS and UFS code](https://github.com/freebsd/freebsd-src/tree/releng/14.5/sys/ufs), [newfs](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+14.5-RELEASE&query=newfs&sektion=8), [fsck_ffs](https://github.com/freebsd/freebsd-src/tree/releng/14.5/sbin/fsck_ffs), [tunefs](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+14.5-RELEASE&query=tunefs&sektion=8) and [mksnap_ffs](https://man.freebsd.org/cgi/man.cgi?manpath=FreeBSD+14.5-RELEASE&query=mksnap_ffs&sektion=8). The FreeBSD guest selector is major release 14. Use the job log to identify the actual point release. FreeBSD optional features do not apply to VAX media.
+
+[Baseline run 52745606132](https://github.com/Infiltrator-Projects/Filesystem-UFS1/actions/runs/52745606132) used revision [9c6822e](https://github.com/Infiltrator-Projects/Filesystem-UFS1/commit/9c6822ef070104c8da1f1f3208ec9801edf3e73b). New mixed reconnection cases are tracked separately. The host comparisons span ten 4.2BSD images and eleven 4.3BSD images. The guest matrix pairs six layouts per release with two partition origins, each with an outward and return boot. Running under SIMH does not verify physical controllers. The [format table](../README.md) describes exact parameters.
+
+## Berkeley disk geometry and formatting
+
+Compare sys/h/fs.h structures fs, cg and csum, etc/mkfs.c routines mkfs, initcg and fsinit, and the block and fragment accounting in ufs_subr.c and ufs_tables.c. Each paired selector below lists 4.2BSD first. Sizes are bytes followed by sectors per track, tracks and cylinders per group.
+
+| ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
+|---|---|---|---|---|
+| B-01 | Native | 4.2BSD initial namespace | Root has 44 logical bytes. The kernel traverses the directory, creates files and returns the image. | [berkeley.cpp](../tests/berkeley.cpp), [vax.py](../tests/vax.py) |
+| B-02 | Native | 4.3BSD initial namespace | Root spans a full 512-byte directory sector. Kernel writes and native fsck exercise the 1986 layout. | [berkeley.cpp](../tests/berkeley.cpp), [vax.py](../tests/vax.py) |
+| B-03 | Native | Selectors 3 and 4 | 8192/1024, 32 × 16 × 16. Exchange the RA81 data partition in both directions. | [vax.py](../tests/vax.py) |
+| B-04 | Native | Selectors 5 and 6 | 4096/512, 32 × 16 × 8. Exercise eight fragments per block. | [vax.py](../tests/vax.py) |
+| B-05 | Native | Selectors 7 and 8 | 8192/2048, 32 × 8 × 16. Check the changed group boundary. | [vax.py](../tests/vax.py) |
+| B-06 | Native | Selectors 9 and 10 | 4096/4096, 32 × 16 × 8. One fragment per block. | [vax.py](../tests/vax.py) |
+| B-07 | Native | Selectors 11 and 12 | 4096/1024, 22 × 19 × 16. Preserve track skew and rotations. | [vax.py](../tests/vax.py) |
+| B-08 | Native | Selectors 13 and 14 | 8192/1024, 51 × 14 × 16. Exercise partial cylinders. | [vax.py](../tests/vax.py) |
+| B-09 | Tested | Sector and group conversion | Verify shifts, masks, block to sector conversion and cylinder bounds in the historical formatter comparison. | [berkeley.hpp](../src/berkeley.hpp), [berkeley.sh](../tests/berkeley.sh) |
+| B-10 | Tested | Reserved boot prefix | Check every byte of the first 8192 bytes with nonzero input during format. | [berkeley.cpp](../tests/berkeley.cpp) |
+| B-11 | Native | System partition bootability | Compare the complete vmunix and boot area on the original RA81 image before and after the write and return boot. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| B-12 | Tested | Primary and redundant superblocks | Write each copy at its skewed location and compare the entire image at fixed time. | [berkeley.hpp](../src/berkeley.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
+| B-13 | Tested | Fixed cylinder group | Validate magic at byte 980 and the fixed inode and fragment tables. Reject inconsistent boundaries. | [berkeley.cpp](../tests/berkeley.cpp), [berkeley.hpp](../src/berkeley.hpp) |
+| B-14 | Tested | Free runs and rotation counts | Recompute cylinder totals, eight rotational positions and fragment summaries against mkfs and fsck. | [berkeley.hpp](../src/berkeley.hpp), [berkeley.sh](../tests/berkeley.sh) |
+| B-15 | Tested | Reserved inodes and root allocation | Reserve inode zero and one. Populate inode two and lost+found with the expected modes and counts. | [berkeley.hpp](../src/berkeley.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
+| B-16 | Tested | Small and final partial groups | Original mkfs comparisons include 128 KB, 2 MB and 15,884 sectors. Reject groups that cannot contain required metadata. | [berkeley.cpp](../tests/berkeley.cpp), [berkeley.sh](../tests/berkeley.sh) |
+| B-17 | Tested | Time and space preference | Accept 4.3 fs_optim values 0 and 1 when formatting. Reject modern flags, labels and foreign 4.2 settings. | [berkeley.cpp](../tests/berkeley.cpp) |
+| B-18 | Partial | Allocation policy | Maintain free maps and fragment accounting. Equivalent rotational placement, minfree privilege, user quotas and workload-dependent placement choices remain unproved. | [writer.hpp](../src/writer.hpp) |
+| B-19 | Partial | Other original mkfs inputs | The six geometries do not cover arbitrary disk tables, sector interleave, inode densities, reserved percentages or every geometry accepted by mkfs. | [berkeley.hpp](../src/berkeley.hpp) |
+| B-20 | Partial | Historical upper limits | The writer applies signed 32-bit byte bounds. Near-limit native file, group and full-disk tests remain open. | [writer.hpp](../src/writer.hpp), [berkeley.hpp](../src/berkeley.hpp) |
+| B-21 | Open | Alternate architecture qualification | No native big-endian Berkeley kernel round trip for the historical fixed-group writer. | [vax.py](../tests/vax.py) |
+
+## Berkeley inodes, data and directory rules
+
+Use sys/h/inode.h (icommon, dinode and IFMT), sys/h/dir.h (direct, DIRSIZ, DIRBLKSIZ and MAXNAMLEN), ncheck and the VAX kernel. Legacy and modern fields that share offsets have different meanings.
+
+| ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
+|---|---|---|---|---|
+| I-01 | Tested | Dinode interpretation | Check 128-byte inode locations, sector counts and file type bits independently of later dynamic groups. | [historical.cpp](../tests/historical.cpp), [berkeley.cpp](../tests/berkeley.cpp) |
+| I-02 | Tested | Old UID and GID | Read 16-bit identities. The setter refuses out-of-range values without narrowing. | [historical.cpp](../tests/historical.cpp), [writer.hpp](../src/writer.hpp) |
+| I-03 | Partial | Modes and privileged changes | Read and change mode bits. Native effective identity, set-ID transitions and sticky-directory enforcement need host credentials and native comparisons. | [writer.hpp](../src/writer.hpp) |
+| I-04 | Partial | Time representation | Preserve legacy whole seconds. Complete negative-time, rollover and automatic update semantics are unqualified. | [writer.hpp](../src/writer.hpp) |
+| I-05 | Partial | Generation and spare words | Preserve unrelated data during edits. Reuse across every generation wrap and old kernel combination lacks a native fixture. | [writer.hpp](../src/writer.hpp) |
+| I-06 | Native | Regular files and sharing | Native and provider appends are visible through both hard-link names after a cold restart. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| I-07 | Tested | Direct addresses and fragment tails | Check direct claims and sector totals against original fsck. Every possible end-fragment transition has not been replayed on VAX. | [berkeley.cpp](../tests/berkeley.cpp), [writer.hpp](../src/writer.hpp) |
+| I-08 | Native | Single indirect addressing | Read and compare the complete original multi-block kernel across reboots. | [vax.cpp](../tests/vax.cpp) |
+| I-09 | Partial | Double and triple indirection | The tree walker handles three levels subject to file-size bounds. Native near-boundary historical exchanges remain open. | [volume.hpp](../src/volume.hpp), [writer.hpp](../src/writer.hpp) |
+| I-10 | Partial | Sparse growth and truncate | Implemented for the compatible layouts. VAX qualification does not cover every indirect hole, ENOSPC and re-extension boundary. | [writer.hpp](../src/writer.hpp) |
+| I-11 | Native | Historical directory entries | The native kernel reads old 16-bit name lengths, traverses dot entries and edits variable records on 512-byte boundaries. | [vax.py](../tests/vax.py), [vax.cpp](../tests/vax.cpp) |
+| I-12 | Partial | Names and path traversal | 255-byte components are the on-disk target. Arbitrary non-text bytes and all host path resolution cases have not been qualified. | [volume.hpp](../src/volume.hpp) |
+| I-13 | Native | Directory creation and moves | Move a file from a native-created subdirectory and verify a second rename under the guest kernel. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| I-14 | Partial | Directory deletion and rename conflicts | The checked writer enforces topology. Full historical overwrite, open-unlink and concurrent lookup semantics are unverified. | [writer.hpp](../src/writer.hpp) |
+| I-15 | Native | Long-form symbolic links | The VAX resolves a block-backed provider link. No modern inline link encoding is used. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| I-16 | Partial | Hard-link ceiling | Refuse directory links and bound the old signed field to 32767. The native kernel limit and saturation cases need separate tests. | [writer.hpp](../src/writer.hpp) |
+| I-17 | Partial | Block and character devices | Preserve old device records and restrict device encoding to 16 bits. Native major/minor creation and reuse are unqualified. | [writer.hpp](../src/writer.hpp) |
+| I-18 | Partial | Socket inodes | Special entries are recognised. Guest creation, removal and link limits have not been compared systematically. | [writer.hpp](../src/writer.hpp) |
+| I-19 | Tested | Later features on original media | Reject FIFO creation, modern ACLs, xattrs, volume labels and snapshots without writes. | [berkeley.cpp](../tests/berkeley.cpp) |
+| I-20 | Open | Historical disk quotas | No native per-user quota database accounting, grace-period management or enforcement during offline edits. | [writer.hpp](../src/writer.hpp) |
+
+## Original fsck phases and recovery
+
+Compare 4.2BSD etc/fsck.c and 4.3BSD etc/fsck/setup.c, pass1.c, pass1b.c, pass2.c, pass3.c, dir.c, pass4.c and pass5.c. Clean mount, refusal and successful repair are distinct outcomes.
+
+| ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
+|---|---|---|---|---|
+| R-01 | Tested | Preflight consistency | The historical clean byte may be zero. Require matching geometry and cross-check the complete allocation and namespace before ordinary use. | [writer.hpp](../src/writer.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
+| R-02 | Partial | Setup and backup selection | Validate alternate layouts. Recovery from an unreadable primary and ambiguous copies cannot select an authoritative replacement. | [berkeley.hpp](../src/berkeley.hpp), [volume.hpp](../src/volume.hpp) |
+| R-03 | Native | Pass 1 sector counts | Reconstruct di_blocks from the inode tree and check the repaired partition on a guest return boot. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| R-04 | Partial | Pass 1 invalid inodes | Detect illegal ownership and invalid ranges. No general salvage of partially initialised or structurally torn inodes. | [writer.hpp](../src/writer.hpp) |
+| R-05 | Partial | Pass 1b duplicate blocks | Refuse duplicate ownership. No policy for clearing claimants or allocating independent replacement data. | [writer.hpp](../src/writer.hpp) |
+| R-06 | Partial | Pass 2 directory structure | Check parents, entries and references. No general reconstruction of broken records, missing dots or contradictory parent names. | [writer.hpp](../src/writer.hpp) |
+| R-07 | Native | Pass 3 single detached tree | Reconnect an intact subtree to lost+found and read the same leaf through a surviving outside hard link. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [vax.py](../tests/vax.py) |
+| R-08 | Tested | Pass 3 multiple detached roots | Reconnect four intact trees from two parents and preserve a shared inode across all four names in the same operation as 35 detached files. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [vax.py](../tests/vax.py) |
+| R-09 | Tested | Pass 3 retry after interruption | Nine write and eight flush failures on both RA81 selectors must each converge byte-for-byte on the uninterrupted repair. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
+| R-10 | Partial | Pass 3 disconnected cycles | Only recover roots with an unambiguous reachable old parent. Cycles and contradictory dot entries still stop repair. | [berkeley.hpp](../src/berkeley.hpp) |
+| R-11 | Partial | Lost+found space and naming | Use padded inode names and existing slack over multiple sectors. Refuse collisions and insufficient space. Missing directory creation and expansion remain open. | [berkeley.hpp](../src/berkeley.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
+| R-12 | Native | Pass 4 single missing name | Read recovered nonempty file bytes in the original guests after reconnection. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| R-13 | Tested | Pass 4 multiple orphans | Exercise 35 detached files, collisions, media changes, a failed publication and a cold retry with intact data. | [berkeley.cpp](../tests/berkeley.cpp) |
+| R-14 | Partial | Pass 4 orphan eligibility | Nonempty regular files and block-backed symlinks need unambiguous claims. Empty, unusual or multiply damaged orphan cases remain open. | [berkeley.hpp](../src/berkeley.hpp) |
+| R-15 | Native | Pass 4 link counts | Recount names and parent references and have the guests check the corrections. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| R-16 | Native | Pass 5 allocation summaries | Rebuild maps and totals and return the repaired volume for native verification. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| R-17 | Tested | Pass 5 byte comparison | Twelve independent damage cases on each of 21 images must restore every byte. Recheck the media before publishing repairs. | [berkeley.cpp](../tests/berkeley.cpp), [berkeley.sh](../tests/berkeley.sh) |
+| R-18 | Partial | Multi-fault recovery | Some count and summary faults can be combined. Unproven mixtures with ownership loss and torn writes still require native recovery. | [writer.hpp](../src/writer.hpp), [berkeley.hpp](../src/berkeley.hpp) |
+
+## Later FreeBSD UFS1 disk and file behaviour
+
+Compare ffs/fs.h, ufs/dinode.h, ufs/dir.h, ffs_alloc.c, ffs_balloc.c, ufs_bmap.c and newfs. The following rows are independent of fixed Berkeley groups.
+
+| ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
+|---|---|---|---|---|
+| F-01 | Native | Little-endian format and exchange | FreeBSD checks, mounts and edits provider media. A native newfs -O 1 volume is read, changed and returned. | [freebsd-vm.sh](../tests/freebsd-vm.sh), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| F-02 | Tested | Big-endian format and exchange | Tests exercise both byte orders and use an independent reader. No matching big-endian original kernel return boot. | [test_contract.cpp](../tests/test_contract.cpp), [native-release.yml](../.github/workflows/native-release.yml) |
+| F-03 | Tested | UFS1 identity | Distinguish magic and byte order and reject UFS2 as a different format. | [volume.hpp](../src/volume.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
+| F-04 | Native | Multiple groups and summaries | Check newfs maps and native cluster summaries and publish consistent alternate copies after edits. | [newfs-edit.cpp](../tests/newfs-edit.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| F-05 | Tested | Format size boundary | Use anonymous sparse space at 2147483647 × 8192 bytes. The next fragment must be refused before writing. | [limits.cpp](../tests/limits.cpp) |
+| F-06 | Partial | Arbitrary newfs geometry | Editing requires recognised offsets, modern entries, 60-byte short links and compatible flags. Unsupported skew and other layouts are outside the write profile. | [volume.hpp](../src/volume.hpp), [writer.hpp](../src/writer.hpp) |
+| F-07 | Partial | Space and placement policy | Group maps, cluster accounting and fragment tails are updated. Full policy equivalence for reserve, optimisation, clustering and inode exhaustion remains open. | [writer.hpp](../src/writer.hpp) |
+| F-08 | Native | Directory records and hard links | The FreeBSD reader verifies nested data, symbolic targets and two names for the same inode. | [freebsd-vm.sh](../tests/freebsd-vm.sh) |
+| F-09 | Native | Inline and external symlinks | Resolve both short and long links through the FreeBSD kernel. The provider exposes their bytes through readlink. | [freebsd-vm.sh](../tests/freebsd-vm.sh) |
+| F-10 | Native | Indirect and sparse files | Native recheck reads provider changes on multi-group media through triple indirection and holes. | [newfs-edit.cpp](../tests/newfs-edit.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| F-11 | Partial | Capacity and truncation | Bound directories at 2147483136 bytes and links at 65500. Full native saturation and every short write case remain unqualified. | [writer.hpp](../src/writer.hpp), [limits.cpp](../tests/limits.cpp) |
+| F-12 | Tested | Metadata update | Exchange owner, group, modes and access, modification and change times with selected-field masks. | [test_contract.cpp](../tests/test_contract.cpp), [writer.hpp](../src/writer.hpp) |
+| F-13 | Partial | Timestamp extremes | Unsigned seconds and nanoseconds do not establish native equivalence for pre-epoch values or time overflow. | [writer.hpp](../src/writer.hpp) |
+| F-14 | Partial | Inode flags | Protect recognised reserved files and snapshot inodes. General chflags, immutability and append-only semantics need qualification. | [writer.hpp](../src/writer.hpp) |
+| F-15 | Tested | Special file identity | Create FIFO, socket and device records. Preserve device number bits within the checked encoding. | [attributes.cpp](../tests/attributes.cpp), [writer.hpp](../src/writer.hpp) |
+| F-16 | Partial | Tuning and labels | Support labels and selected format flags. No complete in-place equivalent of tunefs for changing all superblock options. | [provider.cpp](../src/provider.cpp) |
+| F-17 | Open | Quota files and limits | User and group quota updates, transfer accounting and grace enforcement are missing. | [writer.hpp](../src/writer.hpp) |
+| F-18 | Open | Growth in place | No growfs equivalent for safely extending the group set on existing UFS1 media. | [provider.cpp](../src/provider.cpp) |
+| F-19 | Open | Other vendor variants | No separate OS qualification for SunOS, NetBSD, OpenBSD or other vendor-specific UFS1 layouts. | [volume.hpp](../src/volume.hpp) |
+
+## FreeBSD metadata and access control
+
+Compare ufs_extattr.c, ufs_acl.c and the native ACL and extattr interfaces. Data interchange and authorisation are distinct.
+
+| ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
+|---|---|---|---|---|
+| A-01 | Tested | Version 3 attribute storage | Read and update per-inode user and system slots with generation checking. Protect the backing namespace. | [attributes.cpp](../tests/attributes.cpp), [attributes.hpp](../src/attributes.hpp) |
+| A-02 | Partial | Attribute management | Slot capacity is fixed at creation. Kernel enablement, arbitrary backing sizes and all extattr administration modes need qualification. | [attributes.hpp](../src/attributes.hpp) |
+| A-03 | Tested | POSIX access ACLs | Use the oldacl layout. Validate mask, named principals and permission bits and keep mode consistent. | [attributes.cpp](../tests/attributes.cpp) |
+| A-04 | Tested | POSIX default ACLs | Inherit directory defaults and distinguish disabled and conflicting ACL feature bits. | [attributes.cpp](../tests/attributes.cpp) |
+| A-05 | Native | NFSv4 ACL interchange | Guest checks ordered access entries, mode synthesis and child inheritance on enabled media. | [freebsd-nfs4.c](../tests/freebsd-nfs4.c), [freebsd-vm.sh](../tests/freebsd-vm.sh) |
+| A-06 | Partial | NFSv4 limits and policy | Read up to 254 entries and set up to 124. Alternative inheritance policies and all access decisions remain unverified. | [nfs4.hpp](../src/nfs4.hpp), [nfs4.cpp](../tests/nfs4.cpp) |
+| A-07 | Partial | Host identity and authorisation | Persisted ACLs and IDs do not provide the running kernel credential model or a complete access check for arbitrary users. | [provider.cpp](../src/provider.cpp) |
+
+## Soft updates, journal and maintenance
+
+Compare ffs_softdep.c, the journal structures in fs.h, sbin/fsck_ffs/suj.c and the native checker phases. A successful offline repair does not establish online ordering under a running kernel.
+
+| ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
+|---|---|---|---|---|
+| J-01 | Native | Soft updates format | FreeBSD exercises enabled images. Preserve the feature bit when editing a clean unmounted volume. | [freebsd-vm.sh](../tests/freebsd-vm.sh), [softupdates.cpp](../tests/softupdates.cpp) |
+| J-02 | Native | SUJ format | Preserve the hidden journal file and allow kernel activation on the next clean mount. | [freebsd-vm.sh](../tests/freebsd-vm.sh), [journal.cpp](../tests/journal.cpp) |
+| J-03 | Tested | Journal identification | Validate the journal inode, mount epoch and protected allocation before accepting repair. | [journal.cpp](../tests/journal.cpp), [suj.hpp](../src/suj.hpp) |
+| J-04 | Tested | Segment sequence | Scan complete sectors through physical wrap. Stop on a gap and reject duplicated or conflicting active segments. | [journal.cpp](../tests/journal.cpp), [suj.hpp](../src/suj.hpp) |
+| J-05 | Tested | Block and fragment records | Recover bounded sector count errors and unreferenced fragments. Later allocations override stale release records. | [suj.hpp](../src/suj.hpp), [journal.cpp](../tests/journal.cpp) |
+| J-06 | Tested | Detached indirect trees | Follow final FREEBLK pointers after range and ownership checks. Avoid treating an unwritten allocation as an indirect tree. | [journal.cpp](../tests/journal.cpp) |
+| J-07 | Tested | Link removal and unreferenced inodes | Use orphan evidence or a final reference record. Protect remaining hard links, inline links and encoded devices. | [suj.hpp](../src/suj.hpp), [journal.cpp](../tests/journal.cpp) |
+| J-08 | Tested | Directory removal | Require unambiguous parent, dot and dotdot evidence. Match remaining children to their own records. | [suj.hpp](../src/suj.hpp), [journal.cpp](../tests/journal.cpp) |
+| J-09 | Tested | Truncate after a crash | Bound replay at the smallest outstanding target and stage pointer changes. Check zero fill after re-extension. | [journal.cpp](../tests/journal.cpp) |
+| J-10 | Partial | Incomplete and conflicting logs | No general repair when the oldest live segment has disappeared, ownership cannot be established or a directory cycle remains. | [suj.hpp](../src/suj.hpp) |
+| J-11 | Partial | Unjournalled soft updates recovery | Decrement links and reconcile exactly accounted pending frees. Link deficits and unexplained allocations remain locked. | [softupdates.cpp](../tests/softupdates.cpp) |
+| J-12 | Partial | Full native crash matrix | Native clean exchange and simulated interruptions do not cover every crash of the running FreeBSD dependency queue. | [journal.cpp](../tests/journal.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| J-13 | Partial | Non-SUJ dirty media | Repair covers known interrupted operations. The full FreeBSD checker, including general duplicate and directory salvage, is absent. | [writer.hpp](../src/writer.hpp) |
+| J-14 | Tested | Scrub and free-range discard | Scan the partition for I/O failures. Validate free extents and honour explicit discard requests. No file payload checksum is implied. | [maintenance.hpp](../tests/maintenance.hpp) |
+| J-15 | Tested | Relocation and retry | Verify the replacement data before retiring old blocks. Test both policies, sparse ownership and interrupted barriers. | [test_contract.cpp](../tests/test_contract.cpp) |
+
+## FreeBSD snapshots
+
+Compare ffs_snapshot.c, the on-disk snapshot list and mksnap_ffs. Physical saved blocks, shared live blocks and holes are distinct.
+
+| ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
+|---|---|---|---|---|
+| S-01 | Native | Discover and read kernel snapshots | Read the unchanged and overwritten portions of FreeBSD-created snapshots and return the images. | [snapshot.cpp](../tests/snapshot.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| S-02 | Native | Produce kernel-readable snapshots | Store the native list, indirect pages, allocation maps and saved blocks. Check the saved view in FreeBSD. | [snapshot-cycle.cpp](../tests/snapshot-cycle.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| S-03 | Tested | Twenty slots and removals | Exercise the slot limit and non-creation-order deletion. Earlier views exclude older snapshot storage. | [snapshot-many.cpp](../tests/snapshot-many.cpp) |
+| S-04 | Native | Shared data across generations | Preserve an older and a newer native view across live edits. Verify the data from the guest. | [snapshot-group.cpp](../tests/snapshot-group.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| S-05 | Native | Explicit restore | Restore a selected kernel snapshot and recheck the resulting live filesystem with FreeBSD. | [kernel-restore.cpp](../tests/kernel-restore.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| S-06 | Native | Journal and snapshot | Rebuild the protected empty journal when restoring a saved SUJ view and return it for a native mount. | [suj-snapshot.cpp](../tests/suj-snapshot.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
+| S-07 | Tested | Interrupted restore | Retain source pages through publication and retry the same selection after six barriers and five transfer failures on kernel snapshots. | [kernel-restore.cpp](../tests/kernel-restore.cpp) |
+| S-08 | Tested | Final superblock recovery | Revalidate copies and rebuilt state after retiring the retained sector. Require an explicit repair for this state. | [test_contract.cpp](../tests/test_contract.cpp) |
+| S-09 | Partial | Allocation and low-space behaviour | Eager copies can require more space than kernel copy-on-write. Near-full creation, arbitrary locations and lazy sharing parity remain open. | [snapshots.hpp](../src/snapshots.hpp) |
+| S-10 | Partial | Live snapshot concurrency | Offline exclusive operations cannot demonstrate native concurrent writer and unlink semantics. | [snapshots.hpp](../src/snapshots.hpp) |
+
+## Boot and limits of operating-system qualification
+
+The VAX disklabel and host GPT are outside the UFS1 partition. Retaining them, booting an existing root, and initialising a new bootable operating system are separate tests.
+
+| ID | Evidence | Required behaviour | Audit result and remaining boundary | Code or test |
+|---|---|---|---|---|
+| H-01 | Native | VAX boot path | Boot original 4.2BSD and 4.3BSD roots, verify their contents after provider changes and require native checks on both partitions. | [vax.py](../tests/vax.py), [vax.cpp](../tests/vax.cpp) |
+| H-02 | Tested | EFI file access | Boot the EFI test payload and kernel through the same module in QEMU and OVMF. | [uefi.sh](../tests/uefi.sh) |
+| H-03 | Open | Physical firmware and installed root | No physical firmware qualification or complete new native root installation through this driver. | [uefi.sh](../tests/uefi.sh) |
+| H-04 | Tested | Partition isolation | Test partition bounds and GPT publication separately from the original filesystem layout. | [gpt.hpp](../src/gpt.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
+| H-05 | Partial | Open files and kernel services | The offline host has no process file table, text-busy state, live pipe endpoints, mmap coherence or kernel locking model. Kernel API parity is unverified. | [provider.cpp](../src/provider.cpp) |
+
+## Reproducing the assessment
+
+Run `make check` and `make PROFILE=aggressive check` in separate build trees. The [release workflow](../.github/workflows/native-release.yml) records the guest jobs, input production, return checks and package comparison. Use its checkout SHA and job logs together. The [ledger check](../tests/check-audit.sh) verifies unique IDs, row counts, classifications and local evidence paths. It cannot establish semantic conformance.
+
+The production [Makefile](../Makefile) compiles freestanding C++20 using repository headers and compiler intrinsics. The [ELF check](../tests/check-single-driver.sh) inspects the single provider. [Package checks](../tests/packages.sh) exercise both profiles. The [release installer](../packaging/bootstrap.in) carries source and a digest. Its build is compared byte-for-byte with the native DEB while Git and download commands are blocked. These checks are outside the feature counts. Building needs the toolchain. Packaging and installation need the local shell and packaging utilities. Emulators, guest systems and reference tools are test equipment only.
+
+For each unresolved row retain the native input, expected bytes or behaviour, the observed failure and a minimal reproducer. Promote it only after both media origins, clean reopen and the applicable native consistency check succeed. A supported refusal protects the disk but does not implement the missing operation.

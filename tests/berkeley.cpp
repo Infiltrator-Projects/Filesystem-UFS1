@@ -184,6 +184,8 @@ int main(int argc,char**argv){
         tab[2*128+2]^=1;cg[212]^=1;
         std::puts("Berkeley link and sector counts, phase 5 maps, summaries, rotations and retry byte exact PASS");
         if(bytes==15884*512){
+            char dirs[4][48]{};recover_forest(d,disk,h,true,dirs);
+            std::memcpy(img,original.data(),original.size());
             recover_batch(d,disk,h);
             std::memcpy(img,original.data(),original.size());
         }

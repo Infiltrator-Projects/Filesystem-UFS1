@@ -447,7 +447,7 @@
         // hard-linked inode, but account for its storage just once.
         journal=0;shared_snapshot=false;
         u32 lost=0,detached=0;
-        DetachedTree tree;
+        Forest tree;
         u32 tail=1;order[0]=2;refs[2]=2;up[2]=2;
         for(u32 head=0;head<tail;head++){
             u32 d=order[head];
@@ -479,22 +479,10 @@
                 }else if(++refs[i]>65500)return corrupt;
                 return ok;
             },inodes.p,up[d]));
-            if(observed&&head+1==tail&&!tree.root){
-                TRY(disconnected_tree(inodes.p,refs,up,lost,tree));
-                if(tree.root){
-                    if(tail>=slots())return corrupt;
-                    up[tree.root]=tree.parent;refs[tree.root]=2;order[tail++]=tree.root;
-                }
-            }
+            if(observed&&head+1==tail&&!tree.count)
+                TRY(disconnected_trees(inodes.p,refs,up,lost,tree,order,tail));
         }
-        if(tree.root){
-            // Allow only the adjacent count states at a known parent.
-            // The regular inode audit must agree everywhere else.
-            const auto actual=r16(inodes.p+128ull*tree.parent+2);
-            if(actual==tree.old_links+1)++refs[tree.parent];
-            else if(actual!=tree.old_links)return corrupt;
-            order[detached++]=tree.root;
-        }
+        for(u32 k=0;k<tree.count;k++)order[detached++]=tree.trees()[k].root;
         if(journalled()&&!journal)return corrupt;
         for(u32 off=1116;!classic&&off<1196&&field(off);off+=4)
             if(!allocated(field(off))||refs[field(off)]!=1)return corrupt;
@@ -520,10 +508,10 @@
             const bool orphan=(replay||soft)&&orphans.p&&bit(orphans.p,i);
             u8*p=inodes.p+i*128ull;
             if(observed&&allocated(i)&&!refs[i]){
-                // Do not infer another parent, expose an unallocated
-                // inode, or combine file and subtree reconnections.
+                // Examine files only after accounting for all names in
+                // all detached subtrees, including cross-tree hard links.
                 const u32 mode=r16(p)&0170000;
-                if(tree.root||!lost||(mode!=0100000&&mode!=0120000)||r16(p+2)!=1||!r64(p+8))return corrupt;
+                if(!lost||(mode!=0100000&&mode!=0120000)||r16(p+2)!=1||!r64(p+8))return corrupt;
                 order[detached++]=i;refs[i]=1;
             }
             if(allocated(i)!=bool(refs[i]||orphan))return corrupt;

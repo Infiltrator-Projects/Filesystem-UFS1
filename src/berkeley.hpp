@@ -160,37 +160,82 @@
     // number, padded to the decimal width of fs_ncg * fs_ipg.
     struct LinkSector {u64 pos;u8 before[512],after[512];};
     struct DetachedTree {
-        u64 pos=0;
-        u32 root=0,parent=0,folder=0,old_links=0,new_links=0;
-        u8 first[512]{};
-        bool matches(const DetachedTree&b)const{
-            return pos==b.pos&&root==b.root&&parent==b.parent&&folder==b.folder&&
-                old_links==b.old_links&&new_links==b.new_links&&same(first,b.first,512);
+        u64 pos;
+        u32 root,parent;
+        u8 first[512];
+    };
+    struct Forest {
+        Buffer pages,links;
+        u32 count=0;
+        DetachedTree*trees()const{return (DetachedTree*)pages.p;}
+        u32*targets()const{return (u32*)links.p;}
+        bool matches(const Forest&b)const{
+            if(count!=b.count)return false;
+            return !count||(links.size==b.links.size&&same(links.p,b.links.p,links.size)&&
+                           same(pages.p,b.pages.p,u64(count)*sizeof(DetachedTree)));
         }
-    } lost_tree;
-    // Find one unreachable subtree whose ".." still leads to a live
-    // directory. Its entire interior must then pass the usual breadth
-    // first walk, including names, parentage and hard links to live files.
-    int disconnected_tree(const u8*table,const u32*refs,const u32*up,u32 lost,DetachedTree&t)const{
+        void take(Forest&b){
+            auto move=[](Buffer&dst,Buffer&src){
+                dst.reset();dst.owner=src.owner;dst.p=src.p;dst.size=src.size;
+                src.p=nullptr;src.size=0;
+            };
+            count=b.count;move(pages,b.pages);move(links,b.links);
+        }
+    } lost_trees;
+    // Find all roots against the SAME reachable set. Arriving at a
+    // disconnected child through its ".." alone cannot prove its name.
+    // Queue only roots whose parent is live, then walk every interior
+    // with the normal cycle, name, inode and shared-file checks.
+    int disconnected_trees(const u8*table,u32*refs,u32*up,u32 lost,Forest&t,u32*order,u32&tail)const{
+        const u32 start=tail;
         for(u32 i=3;i<slots();i++){
             const auto p=table+128ull*i;
             if(refs[i]||(r16(p)&0170000)!=0040000)continue;
+            if(cancelled(h))return busy;
             u32 frag=0;TRY(pointer(p,0,frag));
             if(!frag||r64(p+8)<24)return corrupt;
-            u8 first[512];TRY(read(u64(frag)*F,first,512));
-            const auto parent=r32(first+12);
+            TRY(valid(frag,1));
+            u8 header[24];TRY(read(u64(frag)*F,header,sizeof header));
+            const auto parent=r32(header+12);
             if(parent<2||parent>=slots())return corrupt;
             if(!up[parent])continue;
-            if(t.root||!lost||!up[lost]||refs[lost]>=32767)return corrupt;
-            t.root=i;t.pos=u64(frag)*F;t.parent=parent;t.folder=lost;
-            t.old_links=refs[parent];t.new_links=refs[lost]+1;
-            memcpy(t.first,first,512);
+            if(!lost||!up[lost]||tail>=slots())return corrupt;
+            order[tail++]=i;
+        }
+        t.count=tail-start;
+        if(!t.count)return ok;
+        if(refs[lost]>32767||t.count>32767-refs[lost])return corrupt;
+        TRY(t.pages.alloc(h,u64(t.count)*sizeof(DetachedTree)));
+        TRY(t.links.alloc(h,u64(slots())*sizeof(u32)));
+        for(u32 k=0;k<t.count;k++){
+            auto&row=t.trees()[k];
+            row.root=order[start+k];
+            const auto p=table+128ull*row.root;
+            row.pos=u64(r32(p+40))*F;
+            TRY(read(row.pos,row.first,512));row.parent=r32(row.first+12);
+            if(row.parent<2||row.parent>=slots()||!up[row.parent])return corrupt;
+            ++t.targets()[row.parent];
+        }
+        // For each old parent allow only the original count or its
+        // final value. The destination may already count all the trees
+        // when a previous pass stopped before publishing their names.
+        for(u32 i=2;i<slots();i++){
+            u32&pending=t.targets()[i];
+            if(!pending&&i!=lost)continue;
+            const auto actual=r16(table+128ull*i+2);
+            if(refs[i]>32767||pending>32767-refs[i])return corrupt;
+            const u32 target=refs[i]+(i==lost?t.count:0);
+            if(actual!=refs[i]+pending&&actual!=target&&!(i==lost&&actual==refs[i]))return corrupt;
+            pending=target;refs[i]=actual;
+        }
+        for(u32 k=0;k<t.count;k++){
+            const auto&r=t.trees()[k];up[r.root]=r.parent;refs[r.root]=2;
         }
         return ok;
     }
     Buffer lost_sectors;
-    u32 lost_count=0,lost_changes=0;
-    int reconnect(u32 folder,const u32*ids,u32 count,Buffer&inodes,bool rebuild,const DetachedTree&tree){
+    u32 lost_count=0,lost_changes=0,lost_folder=0;
+    int reconnect(u32 folder,const u32*ids,u32 count,Buffer&inodes,bool rebuild,Forest&tree){
         if(!folder||h.logical_sector_bytes!=512)return corrupt;
         Node n;TRY(node(folder,"lost+found",n));
         if(n.type!=dir||!n.size||n.size%512)return corrupt;
@@ -243,10 +288,10 @@
         }
         if(next!=count)return full;
         if(rebuild){
-            if(lost_count!=count||lost_changes!=changes||!lost_tree.matches(tree)||
+            if(lost_count!=count||lost_changes!=changes||!lost_trees.matches(tree)||
                !same(lost_sectors.p,rows.p,u64(changes)*sizeof(LinkSector)))return corrupt;
         }else{
-            lost_count=count;lost_changes=changes;lost_tree=tree;
+            lost_count=count;lost_changes=changes;lost_trees.take(tree);lost_folder=folder;
             lost_sectors.owner=&h;lost_sectors.p=rows.p;lost_sectors.size=rows.size;rows.p=nullptr;
             verified_inodes.owner=&h;verified_inodes.p=inodes.p;verified_inodes.size=inodes.size;inodes.p=nullptr;
         }
@@ -260,15 +305,24 @@
         return flush();
     }
     int publish_links(u64&number){
-        // Retire the old parent's reference before switching "..".
-        // Until the name exists, a retry recognises either parent and
-        // either side of the count update. Once the name is durable,
-        // only an ordinary directory link-count correction can remain.
-        const auto&t=lost_tree;
-        if(t.root&&t.parent!=t.folder){
-            TRY(repair_directory_links(t.parent,t.old_links));
-            u8 page[512];memcpy(page,t.first,512);w32(page+12,t.folder);
-            TRY(verify(t.pos,t.first,512));TRY(write(t.pos,page,512));TRY(flush());
+        // Publish final parent counts before changing "..". If only
+        // some name sectors reach disk, their subtrees are now live.
+        // The destination still counts exactly those plus the remainder.
+        // With no surviving detached trees, a cold retry is ordinary fsck.
+        auto&t=lost_trees;
+        if(t.count){
+            for(u32 i=2;i<slots();i++)if(i!=lost_folder&&t.targets()[i]){
+                if(cancelled(h))return busy;
+                TRY(repair_directory_links(i,t.targets()[i]));
+            }
+            TRY(repair_directory_links(lost_folder,t.targets()[lost_folder]));
+            for(u32 k=0;k<t.count;k++){
+                if(cancelled(h))return busy;
+                const auto&r=t.trees()[k];
+                if(r.parent==lost_folder)continue;
+                u8 page[512];memcpy(page,r.first,512);w32(page+12,lost_folder);
+                TRY(verify(r.pos,r.first,512));TRY(write(r.pos,page,512));TRY(flush());
+            }
         }
         auto rows=(LinkSector*)lost_sectors.p;
         for(u32 i=0;i<lost_changes;i++){
@@ -276,9 +330,9 @@
             auto&r=rows[i];TRY(verify(r.pos,r.before,512));TRY(write(r.pos,r.after,512));
         }
         TRY(flush());
-        if(t.root)TRY(repair_directory_links(t.folder,t.new_links));
         TRY(audit(false));
-        number=lost_count;lost_sectors.reset();lost_count=lost_changes=0;
+        number=lost_count;lost_sectors.reset();lost_count=lost_changes=lost_folder=0;
+        t.pages.reset();t.links.reset();t.count=0;
         verified_inodes.reset();verified_groups.reset();verified_summary.reset();
         dirty=failed=false;return ok;
     }

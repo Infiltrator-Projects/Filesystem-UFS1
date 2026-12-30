@@ -100,9 +100,12 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         char recovered[48],tree[48],manifest[64];
         recover_names(d,disk,rw,false,recovered);
         recover_tree(d,disk,rw,false,tree);
+        char dirs[4][48]{};recover_forest(d,disk,rw,false,dirs);
         std::snprintf(manifest,sizeof manifest,"%s.names",path);
         auto names=std::fopen(manifest,"wx");REQUIRE(names);
-        REQUIRE(std::fprintf(names,"%s\n%s\n",recovered+1,tree+1)>0&&!std::fclose(names));
+        REQUIRE(std::fprintf(names,"%s\n%s\n",recovered+1,tree+1)>0);
+        for(auto&folder:dirs)REQUIRE(std::fprintf(names,"%s\n",folder+1)>0);
+        REQUIRE(!std::fclose(names));
         OK(c->mount(&rw,&v,&info));
     }
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
