@@ -456,35 +456,74 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
     };
     const u64 backup=u64(field(8))*field(52);
     REQUIRE(backup>=16384&&backup+8192<=d.image.size());
-    for(u32 stop=1;stop<=5;stop++){
+    const u64 source=u64(field(16))*field(52)+id*128;
+    const u64 sector_start=source/sector*sector;
+    REQUIRE(source+128<=before.size());
+    OK(c->mount(&rw,&v,&info));const auto start=d.io.writes;
+    OK(s->revert(v,id,0));OK(c->unmount(v));
+    const auto transfers=d.io.writes-start;REQUIRE(transfers>=8);
+    const auto expected=d.image;
+    // Interrupt the six barriers and individual data writes, including
+    // interruption just before retirement of the preserved inode sector.
+    for(u32 stop=1;stop<=9;stop++){
         d.image=before;OK(c->mount(&rw,&v,&info));
-        d.fail_flush=d.io.flushes+stop;
-        REQUIRE(s->revert(v,id,0)!=0);d.fail_flush=0;
+        if(stop<=6)d.fail_flush=d.io.flushes+stop;
+        else d.fail_write=d.io.writes+(stop==7?4:stop==8?transfers/2:transfers-1);
+        REQUIRE(s->revert(v,id,0)!=0);d.fail_flush=d.fail_write=0;
         REQUIRE(c->unmount(v)!=0&&!d.allocated);
         auto writes=d.io.writes;
-        if(stop<5)REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
-        if(stop<=3){
-            REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==d.io.writes&&!d.allocated);
-            continue;
-        }
-        if(stop==4){
-            // A foreign volume identity must not authorise publication.
+        const bool partial=stop<5||stop>6;
+        if(stop!=6)REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+        if(stop!=6){
             d.image[backup+144]^=1;
             REQUIRE(c->mount(&rw,&v,&info)!=0&&!v&&writes==d.io.writes);
             d.image[backup+144]^=1;
         }
+        if(stop==3){
+            // A missing direct pointer could be mistaken for a shared
+            // block. A duplicate or metadata address is never a source.
+            for(int kind=0;kind<3;kind++){
+                u8 saved[4];auto q=d.image.data()+source+40;
+                std::memcpy(saved,q,4);
+                if(kind==0)std::memset(q,0,4);
+                if(kind==1)std::memcpy(q,q+4,4);
+                if(kind==2)std::memcpy(q,before.data()+8192+16,4);
+                OK(c->mount(&rw,&v,&info));
+                REQUIRE(s->revert(v,id,0)!=0&&writes==d.io.writes);
+                OK(c->unmount(v));std::memcpy(q,saved,4);
+            }
+        }
         OK(c->mount(&rw,&v,&info));u64 repairs=7;
         char data[8]{};
-        if(stop==4){
+        if(partial){
+            REQUIRE(!std::memcmp(before.data()+sector_start,d.image.data()+sector_start,sector));
             REQUIRE(c->read(v,"/value",0,data,6)==IFS_FS_BUSY);
+            REQUIRE(driver.v->repair(v,0,&repairs)==IFS_FS_BUSY&&!repairs);
+            REQUIRE(driver.df->recover(v,0,&repairs)==IFS_FS_BUSY&&!repairs);
+            REQUIRE(s->revert(v,id+1,0)!=0&&writes==d.io.writes);
+            d.image[source+108]^=1;
+            REQUIRE(s->revert(v,id,0)!=0&&writes==d.io.writes);
+            d.image[source+108]^=1;
             d.image[backup+680]^=1;
-            REQUIRE(driver.v->repair(v,0,&repairs)!=0&&!repairs&&writes==d.io.writes);
+            REQUIRE(s->revert(v,id,0)!=0&&writes==d.io.writes);
             d.image[backup+680]^=1;
             d.cancelled=true;
-            REQUIRE(driver.v->repair(v,0,&repairs)==IFS_FS_BUSY&&writes==d.io.writes);
+            REQUIRE(s->revert(v,id,0)==IFS_FS_BUSY&&writes==d.io.writes);
             d.cancelled=false;
+            OK(s->revert(v,id,0));
+        }else{
+            if(stop==5){
+                REQUIRE(c->read(v,"/value",0,data,6)==IFS_FS_BUSY);
+                d.image[backup+680]^=1;
+                REQUIRE(driver.v->repair(v,0,&repairs)!=0&&!repairs&&writes==d.io.writes);
+                d.image[backup+680]^=1;
+                d.cancelled=true;
+                REQUIRE(driver.v->repair(v,0,&repairs)==IFS_FS_BUSY&&writes==d.io.writes);
+                d.cancelled=false;
+            }
+            OK(driver.v->repair(v,0,&repairs));REQUIRE(repairs==(stop==5));
         }
-        OK(driver.v->repair(v,0,&repairs));REQUIRE(repairs==(stop==4));
+        REQUIRE(expected==d.image);
         writes=d.io.writes;OK(driver.v->repair(v,0,&repairs));REQUIRE(!repairs&&d.io.writes==writes);
         OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
         OK(c->read(v,"/value",0,data,6));REQUIRE(!std::memcmp(data,"before",6));
@@ -494,7 +533,7 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
         u64 errors=1;OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!d.allocated&&!std::memcmp(before.data(),d.image.data(),8192));
     }
-    std::printf("UFS1 snapshot restore five flush boundaries, order %u sectors %u flags %u PASS\n",variant,sector,flags);
+    std::printf("UFS1 snapshot restore six barriers and three interrupted writes, order %u sectors %u flags %u PASS\n",variant,sector,flags);
 }
 int main(int argc,char**argv){
     REQUIRE(argc==3);

@@ -29,6 +29,14 @@ int main(int argc,char**argv){
         for(int j:{0,9,19}){
             disk.image=saved;
             OK(c->mount(&h,&v,&info));OK(snap->revert(v,ids[j],0));
+            OK(c->unmount(v));const auto clean=disk.image;
+            disk.image=saved;
+            OK(c->mount(&h,&v,&info));disk.fail_flush=disk.io.flushes+3;
+            REQUIRE(snap->revert(v,ids[j],0)!=0&&c->unmount(v)!=0);disk.fail_flush=0;
+            OK(c->mount(&h,&v,&info));writes=disk.io.writes;
+            u64 fixed=1;
+            REQUIRE(d.v->repair(v,0,&fixed)==IFS_FS_BUSY&&!fixed&&writes==disk.io.writes);
+            OK(snap->revert(v,ids[j],0));REQUIRE(clean==disk.image);
             OK(c->read(v,"/value",0,&data,1));REQUIRE(data=='A'+j);
             REQUIRE(snap->list(v,0,&entry)==IFS_FS_END);
             if(j){

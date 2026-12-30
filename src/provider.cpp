@@ -372,7 +372,9 @@ static int snapshot_remove(void*handle,u64 id){
 }
 static int snapshot_revert(void*handle,u64 id,u32 flags){
     if(flags)return unsupported;
-    ACTIVE;
+    LEASE;
+    if(v.failed)return io;
+    if(!v.retry_rows.p)TRY(v.available());
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     return v.snapshot_revert(id);

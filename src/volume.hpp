@@ -110,8 +110,12 @@ struct Volume : Session {
         else label[0]=0;
         if(original&&readonly(h))TRY(audit(false));
         if(!readonly(h)){
-            if(!classic&&dirty&&field(1116)&&!validated_copy)
-                return restored_header(restore_primary);
+            if(!classic&&dirty&&field(1116)&&!validated_copy){
+                const int rc=restored_header(restore_primary);
+                if(rc!=corrupt&&rc!=unsupported&&rc!=missing)return rc;
+                restore_primary.reset();
+                return open_restore_source();
+            }
             if(!editable())return denied;
             TRY(audit(dirty,false,original));
         }

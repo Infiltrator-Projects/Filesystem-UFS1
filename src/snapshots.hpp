@@ -288,7 +288,67 @@
     // The primary can still name the old snapshots when a cold restart
     // follows publication of every restored alternate. Never infer the
     // saved view from a dirty copy or from a partially populated tree.
-    Buffer restore_primary;
+    // A dirty primary is never by itself a request to roll back.
+    // Keep the session locked and require an explicit revert by inode.
+    Buffer retry_rows,retry_headers,restore_primary;
+    bool restore_layout(const u8*p)const{
+        // Counts, times, names, snapshot list and epoch may go backwards.
+        for(u32 k=0;k<1376;k++){
+            auto in=[&](u32 lo,u32 end){return k>=lo&&k<end;};
+            if(in(32,36)||in(192,208)||k==209||in(212,712)||in(848,856)||
+               in(888,896)||in(992,1000)||in(1008,1040)||in(1072,1080)||
+               in(1116,1196)||in(1208,1216)||in(1352,1356))continue;
+            if(sb.p[k]!=p[k])return false;
+        }
+        return true;
+    }
+    bool saved_inode(const u8*p)const{
+        return (r16(p)&0170000)==0100000&&r16(p+2)==1&&
+            (r32(p+100)&snapshot_flag)&&!(r32(p+100)&~0x37001fu)&&
+            !r32(p+4)&&r64(p+8)%B==0&&r64(p+8)>=(ceildiv(total,R)+1)*B;
+    }
+    int open_restore_source(){
+        if(!editable(true)||r64(sb.p+1104)||field(1112)||field(1216))return corrupt;
+        TRY(retry_headers.alloc(h,u64(super)*groups,false));
+        for(u32 g=0;g<groups;g++){
+            if(cancelled(h))return busy;
+            const u64 pos=(base(g)+sblk)*F;
+            auto a=retry_headers.p+u64(g)*super;
+            TRY(read(pos,a,super));
+            if(!restore_layout(a)||r64(a+992)!=pos||a[209]>1)return corrupt;
+            // Every copy is either an earlier header with the same
+            // snapshot roster or a completed copy of the restored view.
+            if(r32(a+1116)){
+                if(!same(a+1116,sb.p+1116,80))return corrupt;
+            }else if(!a[209])return corrupt;
+        }
+        TRY(retry_rows.alloc(h,20*128));
+        bool source=false;
+        for(u32 j=0;j<20&&field(1116+4*j);j++){
+            auto p=retry_rows.p+j*128;
+            TRY(read(ipos(field(1116+4*j)),p,128));
+            source|=saved_inode(p);
+        }
+        if(!source)return corrupt;
+        if(journalled()){
+            // The root directory can be between versions. Locate the
+            // protected inode, then require the saved namespace to bind
+            // exactly that inode and generation to .sujournal.
+            Buffer rows;TRY(table(rows));
+            journal=0;
+            for(u32 i=3;i<slots();i++){
+                const auto p=rows.p+u64(i)*128;
+                if((r16(p)&0170000)!=0100000||(r32(p+100)&0x120000)!=0x120000||
+                   r64(p+8)<journal_bytes||r64(p+8)%B)continue;
+                if(journal||r16(p+2)!=1||r32(p+100)&snapshot_flag)return corrupt;
+                journal=i;journal_epoch=r64(p+120);
+            }
+            const u64 epoch=r64(sb.p+1208);
+            if(!journal||!epoch||epoch>INT64_MAX||
+               (epoch!=journal_epoch&&epoch-1!=journal_epoch))return corrupt;
+        }
+        return ok;
+    }
     int restored_header(Buffer&candidate){
         if(classic||!dirty||!field(1116)||readonly(h)||field(24)||
            u64(sblk)*F<2*super||u64(cblk)*F<u64(sblk)*F+super)return corrupt;
@@ -309,18 +369,8 @@
             if(g&&!same(p,candidate.p,super))return corrupt;
         }
         auto p=candidate.p;
-        // Require the same format, ID, group layout, feature set and
-        // permanent superblock fields. Counts, times, mount/volume name,
-        // snapshot list and journal epoch can legitimately go backwards.
         for(u32 off=1116;off<1196;off+=4)if(r32(p+off))return corrupt;
-        for(u32 k=0;k<1376;k++){
-            auto in=[&](u32 lo,u32 end){return k>=lo&&k<end;};
-            if(in(32,36)||in(192,208)||k==209||in(212,712)||in(848,856)||
-               in(888,896)||in(1008,1040)||in(1072,1080)||in(1116,1196)||
-               in(1208,1216)||in(1352,1356))continue;
-            if(sb.p[k]!=p[k])return corrupt;
-        }
-        if(r64(p+848))return corrupt;
+        if(!restore_layout(p)||r64(p+848))return corrupt;
         // Check the primary we would publish against the physical maps,
         // namespace, link counts, journal, block claims and all summaries.
         Volume checked(h);TRY(checked.open(p));
@@ -342,29 +392,60 @@
     int snapshot_revert(u64 id){
         if(classic)return unsupported;
         if(!id||id>UINT32_MAX||!has_snapshot(id))return missing;
-        TRY(audit(false));
+        const bool retry=retry_rows.p!=nullptr;
         const auto blocks=ceildiv(total,R);
-        u8 p[128];TRY(inode(id,p));
+        u8 p[128];
+        if(retry){
+            TRY(verify(super,sb.p,super));
+            for(u32 g=0;g<groups;g++){
+                TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
+                TRY(verify((base(g)+sblk)*F,retry_headers.p+u64(g)*super,super));
+            }
+            u32 j=0;while(j<20&&field(1116+4*j)!=id)++j;
+            if(j==20)return missing;
+            memcpy(p,retry_rows.p+j*128,128);
+            if(!saved_inode(p))return corrupt;
+            TRY(verify(ipos(id),p,128));
+        }else{
+            TRY(audit(false));TRY(inode(id,p));
+        }
         Buffer indices,contents;TRY(indices.alloc(h,blocks*4));
         auto map=(u32*)indices.p;
         // Zero in the map means a hole. Store a one-based fragment
         // number so that a shared logical block zero is representable.
-        u64 amount=blocks;
+        u64 amount=blocks,leaves=0,owned=0;
+        Buffer sources;TRY(sources.alloc(h,ceildiv(blocks,8)));
+        auto claim_source=[&](u32 f){
+            if(!f||f%R||f>total-R||bit(sources.p,f/R))return corrupt;
+            mark(sources.p,f/R,true);++owned;return ok;
+        };
         for(u64 j=0;j<blocks;j++)map[j]=j*R+1;
         TRY(allocated_tree(p,r64(p+8),[&](u8*ptr,u64 index){
+            const u32 f=r32(ptr);++leaves;
+            if(f>2)TRY(claim_source(f));
             if(index<blocks){
-                if(r32(ptr)>2)map[index]=r32(ptr)+1;
+                if(f>2)map[index]=f+1;
                 else {map[index]=0;--amount;}
+            }else{
+                if(f<=2)return corrupt;
+                if(index==blocks){
+                    u8 head[8];TRY(read(u64(f)*F,head,8));
+                    if(!r64(head)||r64(head)>(r64(p+8)-blocks*B)/8)return corrupt;
+                }
             }
             return ok;
-        },[](u8*,u8*){return ok;}));
-        if(!amount||!map[super/B])return corrupt;
+        },[&](u8*ptr,u8*){return claim_source(r32(ptr));},retry));
+        const bool complete=leaves==r64(p+8)/B;
+        if(!amount||!map[super/B]||owned*(B/512)!=r32(p+104)||(retry&&!complete))return corrupt;
         // The snapshot deliberately has no old transactions. Reuse the
         // live journal's verified allocation only where the saved view
         // has holes. Keep its pointer pages and zero all payload blocks.
         Buffer journal_data;u8 current[128]{};
         if(journalled()){
-            TRY(inode(journal,current));
+            if(retry){
+                TRY(read(ipos(journal),current,128));
+                if(r64(current+120)!=journal_epoch)return corrupt;
+            }else TRY(inode(journal,current));
             TRY(journal_data.alloc(h,ceildiv(blocks,8)));
             auto include=[&](u32 f,bool data){
                 if(f%R||f>total-R||map[f/R])return corrupt;
@@ -373,8 +454,13 @@
             };
             TRY(allocated_tree(current,r64(current+8),[&](u8*ptr,u64){
                 return include(r32(ptr),true);
-            },[&](u8*ptr,u8*){return include(r32(ptr),false);}));
+            },[&](u8*ptr,u8*){return include(r32(ptr),false);},retry));
         }
+        // A complete snapshot can survive the entire data phase when
+        // its payload and all its index pages occupy destination holes.
+        bool retain=complete;
+        for(u64 j=0;j<blocks;j++)if(map[j]&&bit(sources.p,j))retain=false;
+        if(retry&&!retain)return corrupt;
         TRY(contents.alloc(h,amount*B,false));
         u32 position=0;
         for(u64 k=0;k<blocks;k++)if(map[k]){
@@ -415,9 +501,11 @@
            restored.groups!=groups||restored.ipg!=ipg||restored.fpg!=fpg||
            restored.field(1116)||restored.journalled()!=journalled()||
            !same(restored.sb.p+144,sb.p+144,8))return corrupt;
+        if(retry&&!restore_layout(restored.sb.p))return corrupt;
         TRY(restored.audit(false,journalled()));
+        const u64 target_epoch=retry?r64(sb.p+1208):journal_epoch+1;
         if(journalled()){
-            if(restored.journal!=journal||journal_epoch>=INT64_MAX)return corrupt;
+            if(restored.journal!=journal||target_epoch>INT64_MAX||!target_epoch)return corrupt;
             u8 prior[128];TRY(restored.inode(journal,prior));
             if(r32(prior+108)!=r32(current+108))return corrupt;
             auto replace=[&](u64 off,const u8*src,u64 n){
@@ -441,9 +529,9 @@
             TRY(allocated_tree(current,r64(current+8),[&](u8*ptr,u64){
                 return reserve(r32(ptr));
             },[&](u8*ptr,u8*){return reserve(r32(ptr));}));
-            w64(current+120,journal_epoch+1);
+            w64(current+120,target_epoch);
             TRY(replace(restored.ipos(journal),current,128));
-            w64(restored.sb.p+1208,journal_epoch+1);
+            w64(restored.sb.p+1208,target_epoch);
             Buffer summary;TRY(restored.counts(&summary));
             TRY(replace(u64(dblk)*F,summary.p,summary.size));
             for(u32 g=0;g<groups;g++){
@@ -458,9 +546,23 @@
         for(u64 k=0;k<blocks;k++)if(!map[k]){
             for(u64 j=k*R;j<min(total,(k+1)*R);j++)if(!restored.isfree(j))return corrupt;
         }
+        if(retry){
+            // Any new alternate is an independent copy of the exact
+            // destination header. Do not overwrite conflicting evidence.
+            for(u32 g=0;g<groups;g++){
+                const auto a=retry_headers.p+u64(g)*super;
+                if(r32(a+1116))continue;
+                w64(restored.sb.p+992,(base(g)+sblk)*F);
+                if(!same(a,restored.sb.p,super))return corrupt;
+            }
+            w64(restored.sb.p+992,super);
+        }
+        const u64 sector=h.logical_sector_bytes;
+        const u64 hold=retain?ipos(id)/sector*sector:view.size;
+        if(retain&&(!map[hold/B]||hold+sector>view.size))return corrupt;
         if(cancelled(h))return busy;
         recent.ino=0;failed=true;
-        TRY(publish(false,true));TRY(publish(false,false));
+        TRY(publish(false,true,target_epoch));TRY(publish(false,false));
         for(u64 k=0;k<blocks;k++)if(map[k]){
             // Keep every alternate dirty while any data or metadata is
             // still in flight. A 4 KiB layout spans two blocks per copy.
@@ -472,8 +574,12 @@
                 auto data=contents.p+u64(map[k]-1)*B+(from-start);
                 TRY(write(from,data,until-from));return verify(from,data,until-from);
             };
-            TRY(save(lo,min(hi,backup)));
-            TRY(save(max(lo,backup+super),hi));
+            auto body=[&](u64 from,u64 until){
+                if(hold>=until||hold<from)return save(from,until);
+                TRY(save(from,hold));return save(hold+sector,until);
+            };
+            TRY(body(lo,min(hi,backup)));
+            TRY(body(max(lo,backup+super),hi));
         }
         TRY(flush());
         // The fully verified saved view, with its native address adjusted
@@ -484,7 +590,15 @@
             TRY(write(pos,restored.sb.p,super));TRY(verify(pos,restored.sb.p,super));
         }
         w64(restored.sb.p+992,super);
-        TRY(flush());TRY(write(super,restored.sb.p,super));TRY(flush());
+        TRY(flush());
+        // Retire the only remaining source reference after the verified
+        // alternate copies are durable. Until then the original inode
+        // and its complete private block tree can be read after restart.
+        if(retain){
+            const auto q=contents.p+u64(map[hold/B]-1)*B+hold%B;
+            TRY(write(hold,q,sector));TRY(flush());TRY(verify(hold,q,sector));
+        }
+        TRY(write(super,restored.sb.p,super));TRY(flush());
         TRY(verify(super,restored.sb.p,super));
-        TRY(open());failed=false;return ok;
+        retry_rows.reset();retry_headers.reset();TRY(open());failed=false;return ok;
     }

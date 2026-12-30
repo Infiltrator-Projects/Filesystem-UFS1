@@ -18,7 +18,7 @@
     u64 journal_epoch=0;
     bool journalled()const{return !classic&&(field(1312)&suj);}
 #include "berkeley.hpp"
-    bool editable()const{
+    bool editable(bool retry=false)const{
         if(classic)return original_geometry();
         const u32 features=field(1312);
         if(!format_flags(features)||(field(1216)&&!(dirty&&journalled())))return false;
@@ -27,7 +27,7 @@
         if((r64(sb.p+1104)||field(1112))&&!(dirty&&(features&softdep)))return false;
         for(u32 off=1116;off<1196;off+=4){
             u32 ino=field(off);if(!ino)continue;
-            if(dirty||ino<3||ino>=slots())return false;
+            if((dirty&&!retry)||ino<3||ino>=slots())return false;
             for(u32 j=1116;j<off;j+=4)if(!field(j)||field(j)==ino)return false;
         }
         const u32 contig=field(1316);
@@ -249,15 +249,15 @@
         info.free_bytes=(u64(all[1])*R+all[3])*F;
         return destination?ok:write(u64(dblk)*F,summary.p,summary.size);
     }
-    int publish(bool clean,bool primary){
+    int publish(bool clean,bool primary,u64 restore_epoch=0){
         // The clean, offline writer has no kernel dependency queue.
         // Invalidate the previous mount epoch before changing references.
         // FreeBSD will activate its journal again on the next clean mount.
         if(!clean&&primary&&journalled()){
-            u64 epoch=now(h)/1000000000;
+            u64 epoch=restore_epoch?restore_epoch:now(h)/1000000000;
             if(!epoch)epoch=r64(sb.p+1208);
-            if(epoch>=INT64_MAX)return unsupported;
-            w64(sb.p+1208,epoch+(epoch==journal_epoch));
+            if(epoch>INT64_MAX||(!restore_epoch&&epoch==INT64_MAX))return unsupported;
+            w64(sb.p+1208,epoch+(!restore_epoch&&epoch==journal_epoch));
         }
         if(classic){
             // Preserve the original superblock format, including the
@@ -305,7 +305,7 @@
     // One leaf callback for allocated ranges, one postorder callback for
     // each indirect block. Missing subtrees cost a single pointer lookup.
     template<class Leaf,class Index>
-    int allocated_tree(u8*inode,u64 bytes,Leaf leaf,Index index)const{
+    int allocated_tree(u8*inode,u64 bytes,Leaf leaf,Index index,bool retry=false)const{
         const u64 fan=B/4,n=ceildiv(bytes,B);
         if(bytes>(classic?u64(INT32_MAX):r64(sb.p+1328))||n>12+fan+fan*fan+fan*fan*fan)return corrupt;
         auto branch=[&](auto&self,u8*ptr,u64 start,u64 span,unsigned level)->int{
@@ -313,7 +313,12 @@
             if(!at)return ok;
             if(start>=n)return corrupt;
             if(!level)return leaf(ptr,start);
-            TRY(valid(at,R));
+            // During a cold restore the new maps can already mark the
+            // saved image free. In that one case require an aligned,
+            // bounded address here and prove disjoint ownership in the
+            // caller against the fully reconstructed destination.
+            if(retry){if(at%R||at>total-R)return corrupt;}
+            else TRY(valid(at,R));
             Buffer block;TRY(block.alloc(h,B,false));TRY(read(u64(at)*F,block.p,B));
             const u64 step=span/fan;
             for(u32 i=0;i<fan;i++){
@@ -599,6 +604,7 @@
         // superblock or cylinder group. Re-read the inode trees below.
         TRY(verify(super,sb.p,super));
         for(u32 g=0;g<groups;g++)TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
+        if(retry_rows.p)return busy;
         if(restore_primary.p)return complete_restore(number);
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
         failed=true;
