@@ -16,6 +16,10 @@ static void inode_limits(Driver&d,u32 variant){
     const auto expected=old?1000000000000000000LL:1000000000123456789LL;
     REQUIRE(out.modified_ns==expected&&out.changed_ns==expected&&out.accessed_ns==expected);
     if(!old){
+        auto writes=disk.io.writes;
+        REQUIRE(c->rename(v,"/new","/old")==IFS_FS_EXISTS&&disk.io.writes==writes);
+        OK(c->unmount(v));h.options_format_id="ufs1";h.options_data="rename_replace";
+        h.options_bytes=sizeof("rename_replace")-1;OK(c->mount(&h,&v,&info));
         auto set=[&](const char*name,u32 f){
             meta.mask=IFS_FS_METADATA_ATTRIBUTES;meta.attributes=f;return m->set(v,name,&meta);
         };

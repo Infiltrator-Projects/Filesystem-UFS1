@@ -22,7 +22,7 @@ static Slot*find(void*handle){
 static bool unsupported_target(const Host&h){
     // Only the provider interprets the optional mount policy.
     return ifs_fs_host_legacy_codepage_v2(&h) || (h.capabilities&IFS_FS_HOST_MEMBERS) ||
-        Volume::quota_options(h)==UINT32_MAX;
+        Volume::mount_options(h)==UINT32_MAX;
 }
 static int probe(const Host*h,u32*variant){
     if(!variant)return invalid;
@@ -143,7 +143,7 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(readonly(*h))return denied;
     LOCK;
     for(auto&s:slots)if(s.v)return busy;
-    if(unsupported_target(*h)||Volume::quota_options(*h))return unsupported;
+    if(unsupported_target(*h)||Volume::mount_options(*h))return unsupported;
     if(variant>=Volume::berkeley&&variant<Volume::berkeley_limit){
         const auto layout=(variant-Volume::berkeley)/2;
         const bool bsd43=variant==Volume::berkeley43+layout*2;

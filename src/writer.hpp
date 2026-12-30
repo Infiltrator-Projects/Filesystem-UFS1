@@ -1107,6 +1107,7 @@
                 if(replace){
                     if(link)return exists;
                     if(other.id==n.id)return ok;
+                    if(!replace_allowed)return exists;
                     if(other.id==journal||other.attrs&(immutable|append_only|no_unlink|snapshot_flag))return denied;
                     if(other.id==2||quota_inode(other.id)||(other.type==dir)!=(n.type==dir))return denied;
                 }else if(rc!=missing)return rc;

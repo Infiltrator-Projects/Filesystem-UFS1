@@ -31,6 +31,10 @@ int main(int argc,char**argv){
         OK(drv.v->format(&h,1,"SOFT",flags|(trim?0x400:0)));
     }else image_io(argv[5],disk,false);
     std::vector<u8> saved(disk.image.end()-512,disk.image.end());
+    if(!create){
+        h.options_format_id="ufs1";h.options_data="rename_replace";
+        h.options_bytes=sizeof("rename_replace")-1;
+    }
     auto sb=disk.image.data()+8192;REQUIRE((sb[1312]&10)==flags&&sb[209]==1);
     if(trim)REQUIRE(sb[1313]&4);
     void*v=nullptr;Info info{};info.structure_bytes=sizeof info;

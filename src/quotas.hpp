@@ -1,11 +1,13 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
     // Quotas are a mount policy. A regular file with a conventional name
     // is never interpreted as a database without an explicit host option.
-    static u32 quota_options(const Host&host){
+    static u32 mount_options(const Host&host){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return 0;
         if(!ifs_fs_format_id_equal(host.options_format_id,id))return UINT32_MAX;
-        const char*options[]={"","userquota","groupquota","userquota,groupquota"};
-        for(u32 i=1;i<=3;i++)
+        const char*options[]={"","userquota","groupquota","userquota,groupquota",
+            "rename_replace","userquota,rename_replace","groupquota,rename_replace",
+            "userquota,groupquota,rename_replace"};
+        for(u32 i=1;i<8;i++)
             if(host.options_bytes==len(options[i])&&same(host.options_data,options[i],host.options_bytes))return i;
         return UINT32_MAX;
     }
@@ -15,9 +17,12 @@
     } quotas[2];
     bool accounting_enabled()const{return quotas[0].ino||quotas[1].ino;}
     bool quota_inode(u64 ino)const{return ino&&(ino==quotas[0].ino||ino==quotas[1].ino);}
+    bool replace_allowed=false;
     int configure_quotas(){
-        const auto options=quota_options(h);if(!options)return ok;
-        if(options>3||dirty||(classic?(options!=1):field(1116)!=0))return unsupported;
+        const auto policy=mount_options(h);if(policy==UINT32_MAX)return unsupported;
+        replace_allowed=classic||(policy&4);
+        const u32 options=policy&3;if(!options)return ok;
+        if(dirty||(classic?(options!=1):field(1116)!=0))return unsupported;
         for(u32 kind=0;kind<2;kind++){
             if(!(options&(1u<<kind)))continue;
             Node n;TRY(find(classic?"/quotas":kind?"/quota.group":"/quota.user",n));
