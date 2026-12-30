@@ -130,6 +130,21 @@ for image in attributes/*.img; do
     detach
     echo "FreeBSD verified v3 user attributes, POSIX ACL storage and mode on $image"
 done
+cc -Wall -Wextra -Werror -o /tmp/check-nfs4 tests/freebsd-nfs4.c
+for image in nfs4-images/*.img; do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image" -o readonly)
+    check
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    attached=1
+    ino=$(stat -f '%i' "$mnt/alias")
+    test "$(stat -f '%Lp' "$mnt/share")" = 757
+    test "$(stat -f '%Lp' "$mnt/share/direct")" = 600
+    acl="$mnt/.attribute/system/nfs4.acl"
+    extattrctl showattr "$acl" | grep 'version 3, size 4088'
+    /tmp/check-nfs4 "$acl" "$ino"
+    detach
+    echo "FreeBSD libc decoded inherited NFSv4 ACL from $image"
+done
 truncate -s 64m returned/snap.img
 device=$(mdconfig -a -t vnode -f "$PWD/returned/snap.img")
 newfs -O 1 -b 16384 -f 4096 "/dev/$device"

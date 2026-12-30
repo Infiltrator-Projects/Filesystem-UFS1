@@ -303,7 +303,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     if(!key||(!out&&capacity))return invalid;
     ACTIVE;Node n;TRY(v.find(path,n));
     if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
-        if(equal(key,Volume::access_key))return v.read_acl(n,out,capacity,size);
+        if(equal(key,Volume::access_key)&&!(v.field(1312)&Volume::nfs4_flag))return v.read_acl(n,out,capacity,size);
         return v.fetch_slot(n,key,out,capacity,size);
     }
     IfsFsDeviceNumberV2 number{};TRY(v.device(n,number,false));*size=sizeof number;
@@ -324,10 +324,18 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     return v.device(n,number,true);
 }
 static int get_acl(void*h,const char*p,void*out,u32 cap,u32*size){
-    return get_property(h,p,Volume::access_key,out,cap,size);
+    if(!size||(!out&&cap))return invalid;
+    *size=0;auto handle=h;ACTIVE;Node n;TRY(v.find(p,n));
+    return v.read_acl(n,out,cap,size);
 }
 static int set_acl(void*h,const char*p,const void*data,u32 bytes){
-    return set_property(h,p,Volume::access_key,data,bytes,0);
+    if(!data&&bytes)return invalid;
+    if(Volume::internal_path(p))return denied;
+    auto handle=h;ACTIVE;
+    if(readonly(v.h)||v.shared_snapshot)return denied;
+    if(v.plan_id||cancelled(v.h))return busy;
+    Node n;TRY(v.find(p,n));
+    return v.put_property(n,v.field(1312)&Volume::nfs4_flag?Volume::nfs4_key:Volume::access_key,data,bytes);
 }
 constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
     IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|

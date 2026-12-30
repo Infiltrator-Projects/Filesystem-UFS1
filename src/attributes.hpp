@@ -49,7 +49,7 @@
         *size=0;
         Store b;TRY(backing(key,0,b,false));
         if(n.id==b.node.id)return denied;
-        const u64 off=12+n.id*(12+b.width);
+        const u64 off=12+u64(n.id)*(12+b.width);
         if(off>=b.node.size)return missing;
         if(b.node.size-off<12)return corrupt;
         u8 head[12],p[128];TRY(data(b.node,off,head,12));
@@ -129,8 +129,9 @@
         for(u32 i=0;i<count;i++)if(r32(a+4+12*i)==16)return true;
         return false;
     }
+#include "nfs4.hpp"
     int read_acl(const Node&n,void*out,u32 cap,u32*size){
-        if(field(1312)&0x100)return unsupported;
+        if(field(1312)&nfs4_flag)return read_nfs4(n,out,cap,size);
         u8 a[old_acl_size]{};u32 bytes=0;
         int rc=fetch_slot(n,access_key,a,sizeof a,&bytes);
         if(rc==missing){
@@ -145,8 +146,10 @@
         if(n.id==journal||n.attrs&(immutable|append_only|snapshot_flag))return denied;
         if(bytes>max_extattr)return full;
         const bool access=equal(key,access_key),def=equal(key,default_key);
-        if(equal(key,"system.nfs4.acl"))return unsupported;
+        const bool nf=equal(key,nfs4_key);
+        if(nf&&(!(field(1312)&nfs4_flag)||n.type==IFS_FS_ENTRY_LINK))return unsupported;
         u8 acl[old_acl_size];u32 mode=n.mode;
+        if(nf)TRY(validate_nfs4((const u8*)value,bytes,n.type==dir,mode,true));
         if(access||def){
             if(!(field(1312)&acl_flag)||n.type==IFS_FS_ENTRY_LINK)return unsupported;
             if(def&&n.type!=dir)return invalid;
@@ -165,7 +168,7 @@
         TRY(backing(key,stride,b,true));
         Stage s;TRY(prepare(s));TRY(put_slot(s,n.id,b,value,bytes));
         auto p=s.table.p+128ull*n.id;
-        if(access)w16(p,mode);
+        if(access||nf)w16(p,mode);
         w32(p+32,now(h)/1000000000);w32(p+36,0);
         return commit(s,false);
     }

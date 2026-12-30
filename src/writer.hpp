@@ -5,12 +5,13 @@
     u32 limit(u32 g)const{return min(fpg,total-u64(g)*fpg);}
     u32 first_data()const{return dblk+field(156)/F;}
     // Native FreeBSD fs_flags, distinct from the byte order variant.
-    static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400,acl_flag=0x10;
+    static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400,acl_flag=0x10,nfs4_flag=0x100;
     static constexpr u32 immutable=0x20002,append_only=0x40004,no_unlink=0x100010;
     static constexpr u32 journal_flags=0x120001;
     static constexpr u32 journal_bytes=4*MiB;
     static bool format_flags(u32 f){
-        f&=~(trim_flag|acl_flag);
+        if((f&acl_flag)&&(f&nfs4_flag))return false;
+        f&=~(trim_flag|acl_flag|nfs4_flag);
         return f==0||f==softdep||f==(softdep|suj);
     }
     u32 journal=0;
@@ -448,8 +449,8 @@
                    inside(1072,1080)||inside(1116,1196)||inside(1208,1216)||inside(1352,1356))continue;
                 // tunefs can enable SUJ on the primary after newfs has
                 // finished its backups. Only the known feature bits vary.
-                if(inside(1312,1316)&&journalled()&&!(r32(backup.p+1312)&~(softdep|trim_flag|acl_flag))&&
-                   !((field(1312)^r32(backup.p+1312))&acl_flag))continue;
+                if(inside(1312,1316)&&journalled()&&!(r32(backup.p+1312)&~(softdep|trim_flag|acl_flag|nfs4_flag))&&
+                   !((field(1312)^r32(backup.p+1312))&(acl_flag|nfs4_flag)))continue;
                 if(backup.p[k]!=sb.p[k])return corrupt;
             }
         }
@@ -766,7 +767,10 @@
                 if(bytes<60){w64(p+8,bytes);memcpy(p+40,ch.to,bytes);}
                 else TRY(resize(s,p,bytes,{Edit::write,ch.path,nullptr,0,ch.to,bytes}));
             }
-            if(!internal&&!symbolic&&(field(1312)&acl_flag))TRY(inherit_acl(s,parent,i,folder));
+            if(!internal&&!symbolic){
+                if(field(1312)&acl_flag)TRY(inherit_acl(s,parent,i,folder));
+                if(field(1312)&nfs4_flag)TRY(inherit_nfs4(s,parent,i,folder));
+            }
             TRY(names(s,parent,nullptr,i,leaf));
         }else{
             u8*p=s.table.p+n.id*128ull;
@@ -878,6 +882,18 @@
             const auto ns=*values[i];
             if(ns<0||ns/1000000000>UINT32_MAX)return invalid;
             w32(p+16+8*i,ns/1000000000);w32(p+20+8*i,ns%1000000000);
+        }
+        if((m.mask&IFS_FS_METADATA_MODE)&&(field(1312)&nfs4_flag)){
+            // FreeBSD's default PSARC chmod replaces an extended ACL
+            // with the trivial ACL synthesised from the new mode.
+            u32 bytes=0;
+            int rc=fetch_slot(n,nfs4_key,nullptr,0,&bytes);
+            if(rc!=missing){
+                if(rc!=full||bytes!=nfs4_bytes)return rc&&rc!=full?rc:corrupt;
+                Store b;TRY(backing(nfs4_key,0,b,false));
+                Stage s;TRY(prepare(s));memcpy(s.table.p+n.id*128ull,p,128);
+                TRY(put_slot(s,n.id,b,nullptr,0,true));return commit(s,false);
+            }
         }
         return store_inode(n,p);
     }
