@@ -61,7 +61,17 @@ int main(int argc,char**argv){
     OK(c->unmount(v));OK(c->mount(&h,&v,&info));
     char actual[8];OK(c->read(v,"/plain",0,actual,6));REQUIRE(!std::memcmp(actual,"edited",6));
     u64 count=1;OK(d.v->check(v,0,&count));REQUIRE(!count);save(4);
+    // A frozen shared view can include copies of its own private
+    // storage. The destination marks those blocks free. They must
+    // remain available to the next cold recovery.
+    auto frozen=disk.image;
     OK(snap->revert(v,item.id,0));OK(c->unmount(v));
+    std::swap(frozen,disk.image);
+    OK(c->mount(&h,&v,&info));disk.fail_flush=disk.io.flushes+3;
+    REQUIRE(snap->revert(v,item.id,0)!=0&&c->unmount(v)!=0&&!disk.allocated);
+    disk.fail_flush=0;
+    OK(c->mount(&h,&v,&info));OK(snap->revert(v,item.id,0));
+    OK(c->unmount(v));REQUIRE(frozen==disk.image);
     OK(c->mount(&h,&v,&info));
     OK(c->read(v,"/plain",0,actual,6));REQUIRE(!std::memcmp(actual,"before",6));
     OK(c->read(v,"/stable",0,actual,6));REQUIRE(!std::memcmp(actual,"steady",6));

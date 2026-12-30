@@ -489,8 +489,7 @@
         // its snapshot at the same logical address. Preserve it in
         // place. An indirect page or a copy of another block may only
         // occupy space proved free in the reconstructed filesystem.
-        for(u64 j=0;j<blocks;j++)if(map[j]&&bit(sources.p,j)&&!bit(shared.p,j)){
-            if(map[j]!=j*R+1||(journal_data.p&&bit(journal_data.p,j)))return corrupt;
+        for(u64 j=0;j<blocks;j++)if(map[j]==j*R+1&&bit(sources.p,j)&&!bit(shared.p,j)){
             mark(shared.p,j,true);mark(sources.p,j,false);
         }
         TRY(contents.alloc(h,amount*B,false));
@@ -598,6 +597,11 @@
         for(u64 k=0;k<blocks;k++)if(!map[k]||bit(sources.p,k)){
             for(u64 j=k*R;j<min(total,(k+1)*R);j++)
                 if(!restored.isfree(j))return corrupt;
+            // Freezing a kernel snapshot can materialise a zero leaf
+            // for storage owned by that same snapshot. A copy of those
+            // free bytes is immaterial. Preserve the source in place
+            // through the last barrier, even after a cold restart.
+            map[k]=0;
         }
         if(retry){
             // Any new alternate is an independent copy of the exact
