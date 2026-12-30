@@ -12,11 +12,12 @@ trap 'detach; rmdir "$mnt"' EXIT
 uname -a
 for profile in portable aggressive;do
     image="$PWD/returned/$profile.img"
-    device=$(mdconfig -a -t vnode -f "$image" -o readonly)
+    test "$(stat -f '%z' "$image")" = 100663296
+    device=$(mdconfig -a -t vnode -f "$image")
     fsck_ffs -f -n "/dev/$device" > /tmp/check.log 2>&1 || { cat /tmp/check.log; exit 1; }
     cat /tmp/check.log
     if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/check.log; then exit 1; fi
-    mount -t ufs -o ro "/dev/$device" "$mnt"
+    mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test "$(cat "$mnt/native/text")" = FreeBSD-test
     test "$(cat "$mnt/second/check")" = multi-group
@@ -25,7 +26,14 @@ for profile in portable aggressive;do
     test "$(cat "$mnt/second/links/$last")" = multi-group
     test "$(stat -f '%z' "$mnt/large")" = 65537
     test "$(tail -c 3 "$mnt/tiers")" = xyz
-    echo "FreeBSD checked $profile multi-group writes and triple-indirect data"
+    dd if=/dev/zero of="$mnt/beyond" bs=1m count=70
+    sync
+    umount "$mnt"; mounted=0
+    fsck_ffs -f -n "/dev/$device"
+    mount -t ufs -o ro "/dev/$device" "$mnt"; mounted=1
+    test "$(stat -f '%z' "$mnt/beyond")" = 73400320
+    test "$(cat "$mnt/native/text")" = FreeBSD-test
+    echo "FreeBSD checked $profile growth, 70 MB allocation and triple-indirect data"
     detach
 done
 for image in returned/edited-*.img returned/replayed-*.img; do

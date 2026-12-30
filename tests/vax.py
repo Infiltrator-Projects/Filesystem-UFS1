@@ -161,6 +161,22 @@ def boot(first, data):
             run("cat sharedleaf", ["recovered-tree"])
             for directory in forest:
                 run("cat " + directory + "/data", ["forest"])
+            block = geometry[2]
+            run(f"dd if=sparse bs={block} skip={12 + block // 4} 2>/dev/null", ["double-data"])
+            run("echo truncated-bsd >sparse")
+            run("cat sparse", ["truncated-bsd"])
+            run("cat renamed kept", ["surviving-data", "old-name"])
+            for name, kind, minor in (("devb", "b", 12), ("devc", "c", 13)):
+                result = prompt("ls -l " + name)
+                assert len(result) == 1 and result[0].startswith(kind), result
+                assert re.search(rf"\b7,\s*{minor}\b", result[0]), result
+                # Only manipulate the directory entries. No device I/O.
+                run("rm -f " + name)
+                run(f"/etc/mknod {name} {kind} 7 {minor}")
+            result = prompt("ls -l socketnode")
+            assert len(result) == 1 and result[0].startswith("s"), result
+            run("ln socketnode socketlink")
+            run("rm -f socketnode")
             run("mv back checked")
             run("cat checked", ["from-vax", "round-trip"])
         run("cd /")

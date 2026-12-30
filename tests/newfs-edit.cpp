@@ -17,10 +17,21 @@ int main(int argc,char**argv){
         f=std::fopen(argv[3],"rb");REQUIRE(f);
         REQUIRE(std::fread(d.image.data(),1,d.image.size(),f)==d.image.size()&&!std::fclose(f));
     }
+    if(!reversed){
+        // The kernel left a formatted 64 MB filesystem in a larger host.
+        d.image.resize(96ull<<20,0x5a);h=d.host();ro=d.host(true);
+    }
     Info info{};info.structure_bytes=sizeof info;void* v=nullptr;
     u64 errors=0;
     OK(c->mount(&h,&v,&info));OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
     REQUIRE(info.variant==(reversed?2u:1u));
+    if(!reversed){
+        REQUIRE(info.total_bytes==64ull<<20);
+        OK(driver.v->resize(v,96ull<<20,0));OK(driver.v->query(v,&info));
+        REQUIRE(info.total_bytes==96ull<<20);
+        OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
+        std::puts("FreeBSD native newfs 64 to 96 MB growth PASS");
+    }
     const u64 block=info.block_bytes,fan=block/4;
     const u64 triple=(12+fan+fan*fan)*block;
     OK(c->create(v,"/tiers",IFS_FS_ENTRY_FILE));

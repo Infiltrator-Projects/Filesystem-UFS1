@@ -20,7 +20,7 @@
 #include "berkeley.hpp"
     bool editable(bool retry=false)const{
         if(classic)return original_geometry();
-        const u32 features=field(1312);
+        const u32 features=field(1312)&~(growth_pending()?needs_fsck:0u);
         if(!format_flags(features)||(field(1216)&&!(dirty&&journalled())))return false;
         if((features&softdep)&&dirty&&!journalled()&&
            (!r64(sb.p+1208)||r64(sb.p+1208)>INT64_MAX))return false;
@@ -34,7 +34,7 @@
         if(field(1308)||field(24)||contig>64||
            field(1324)!=2||field(1320)!=60||ipg>UINT16_MAX||ipg%8||
            total>INT32_MAX||F<h.logical_sector_bytes||fpg%R||
-           total!=h.volume_bytes/F||h.volume_bytes%h.logical_sector_bytes||u64(sblk)*F<2*super||
+           total>h.volume_bytes/F||h.volume_bytes%h.logical_sector_bytes||u64(sblk)*F<2*super||
            cblk<sblk+ceildiv(super,F)||iblk<cblk+ceildiv(cgbytes,F)||
            dblk!=iblk+ceildiv(u64(ipg)*128ull,F)||dblk%R||sblk%R||
            field(152)!=dblk||field(156)!=align(16u*groups,F)||first_data()>=limit(0)||
@@ -269,7 +269,7 @@
             return flush();
         }
         sb.p[209]=clean;
-        for(u32 g=0;g<(primary?1u:groups);g++){
+        for(u32 g=primary?1u:groups;g-->0;){
             const u64 pos=primary?super:(base(g)+sblk)*F;
             w64(sb.p+992,pos);TRY(write(pos,sb.p,super));
         }
@@ -399,6 +399,7 @@
     }
     // Reconstruct ownership from the directory, inode allocation and
     // all data and indirect addresses. Never silently resolve duplicates.
+#include "growth.hpp"
     int audit(bool rebuild,bool saved_view=false,bool opening_original=false,bool prior_restore=false){
         if(!editable())return unsupported;
         if(!classic||(!opening_original&&!rebuild))
@@ -486,8 +487,10 @@
         if(journalled()&&!journal)return corrupt;
         for(u32 off=1116;!classic&&off<1196&&field(off);off+=4)
             if(!allocated(field(off))||refs[field(off)]!=1)return corrupt;
-        const bool replay=rebuild&&dirty&&journalled();
-        const bool soft=rebuild&&dirty&&!classic&&!journalled()&&(field(1312)&softdep);
+        const bool resizing=rebuild&&growth_pending();
+        if(resizing&&journalled()&&(!r64(sb.p+1208)||r64(sb.p+1208)==r64(inodes.p+128ull*journal+120)))return corrupt;
+        const bool replay=rebuild&&dirty&&journalled()&&!resizing;
+        const bool soft=rebuild&&dirty&&!resizing&&!classic&&!journalled()&&(field(1312)&softdep);
         Replay proof;bool correcting=false;
         // Save the full observed inode table only when a discrepancy is
         // found. A second walk must reproduce both the input and output.
@@ -626,9 +629,13 @@
             // fs_sblockactualloc and may carry an in-core fs_si value.
             const bool primary_copy=!g&&B==65536&&pos==65536&&r64(backup.p+992)==super;
             if(backup.p[209]>1||(!primary_copy&&r64(backup.p+992)!=pos)||r64(sb.p+992)!=super)return corrupt;
+            const bool growing=resizing&&r32(backup.p+36)!=total&&older_shape(backup.p,g);
+            if(!g&&prior_group.p&&!growing)return corrupt;
             // Only age-dependent fields and the copy's own address may differ.
             for(u32 k=0;k<1376;k++){
                 auto inside=[&](u32 lo,u32 end){return k>=lo&&k<end;};
+                if(resizing&&inside(1312,1316)&&r32(backup.p+1312)==(field(1312)&~needs_fsck))continue;
+                if(growing&&(inside(36,48)||inside(176,180)||inside(872,880)||inside(1080,1096)))continue;
                 if((primary_copy&&inside(848,856))||(prior_restore&&k==209))continue;
                 if((replay||soft)&&inside(1104,1116))continue;
                 if(replay&&inside(1216,1220))continue;
@@ -643,6 +650,17 @@
             }
         }
         if(rebuild&&!classic){
+            if(resizing){
+                // Reconcile no ownership changes on this path. Both
+                // the tree and every derived global count must agree.
+                Buffer current;TRY(current.alloc(h,claims.size));gather(current.p);
+                if(!same(current.p,claims.p,claims.size))return corrupt;
+                u32 totals[4]{};
+                for(u32 g=0;g<groups;g++){
+                    auto t=count(g);for(u32 i=0;i<4;i++)totals[i]+=t.numbers[i];
+                }
+                for(u32 i=0;i<4;i++)if(totals[i]!=field(192+i*4)||totals[i]!=r64(sb.p+1008+i*8))return corrupt;
+            }
             if(replay||soft){
                 if(replay)TRY(detached_trees(proof,claims.p));
                 TRY(reclaim_orphans(inodes.p,claims.p,proof));
@@ -696,7 +714,10 @@
         // Never publish cached free-space decisions over a changed
         // superblock or cylinder group. Re-read the inode trees below.
         TRY(verify(super,sb.p,super));
-        for(u32 g=0;g<groups;g++)TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
+        for(u32 g=0;g<groups;g++){
+            auto disk=prior_group.p&&g==(prior_end-1)/fpg?prior_group.p:cg(g);
+            TRY(verify((base(g)+cblk)*F,disk,cgbytes));
+        }
         if(retry_rows.p)return busy;
         if(restore_primary.p)return complete_restore(number);
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
@@ -739,7 +760,9 @@
         if(journalled()){
             w64(sb.p+1208,journal_epoch+1);
         }
+        if(growth_pending())w32(sb.p+1312,field(1312)&~needs_fsck);
         TRY(publish(true,false));TRY(publish(true,true));
+        prior_group.reset();prior_end=0;
         TRY(audit(false));rebuilt.reset();verified_groups.reset();verified_summary.reset();
         dirty=failed=false;number=1;return ok;
     }
@@ -808,7 +831,7 @@
     // Repack a BSD directory in 512-byte records. Its first sector may
     // fill long before the cylinder group runs out of inodes or data.
     int names(Stage&s,u32 folder,const char*omit,u32 add,const char*new_name,
-              u32 changed_parent=0,bool fresh=false){
+              u32 changed_parent=0,bool fresh=false,const char*replace=nullptr){
         u8*root=s.table.p+128ull*folder;
         if(!fresh&&((r32(root+100)&immutable)||(omit&&(r32(root+100)&append_only))))return denied;
         u32 parent=changed_parent;
@@ -838,7 +861,7 @@
         };
         TRY(append(folder,"."));TRY(append(parent,".."));
         if(!fresh)TRY(entries(n,[&](u32 i,const char*name){
-            return omit&&equal(name,omit)?ok:append(i,name);
+            return (omit&&equal(name,omit))||(replace&&equal(name,replace))?ok:append(i,name);
         }));
         if(add)TRY(append(add,new_name));
         const u32 bytes=align(at,512);
@@ -967,6 +990,24 @@
         return names(s,root,nullptr,0,nullptr,parent);
     }
 #include "attributes.hpp"
+    // Berkeley ic_spare[5] has no generation field. Keep these words
+    // independent of the later FreeBSD generation/uid/gid layout.
+    void clear_inode(u8*p){
+        if(classic){memset(p,0,108);return;}
+        const auto gen=r32(p+108);memset(p,0,128);w32(p+108,gen);
+    }
+    int retire_name(Stage&s,const Node&n,u32 stamp){
+        u8*p=s.table.p+n.id*128ull;
+        if(n.type==dir)TRY(entries(n,[](u32,const char*){return denied;}));
+        if(n.type!=dir&&r16(p+2)>1){
+            w16(p+2,r16(p+2)-1);w32(p+32,stamp);
+        }else{
+            if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&(classic||n.size>=60)))
+                TRY(resize(s,p,0,{Edit::unlink,nullptr}));
+            mark(s.inodes.p,n.id,false);clear_inode(p);
+        }
+        return ok;
+    }
     int change(const Change&ch,bool internal=false){
         if(!classic&&!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
         const bool symbolic=ch.op==Edit::symlink;
@@ -1023,7 +1064,7 @@
             u32 i=3;while(i<slots()&&bit(imap,i))++i;
             if(i==slots())return full;
             u8*p=s.table.p+i*128ull;const u32 gen=r32(p+108)+1;
-            memset(p,0,128);w16(p,mode);w16(p+2,1);
+            clear_inode(p);w16(p,mode);w16(p+2,1);
             w32(p+16,stamp);w32(p+24,stamp);w32(p+32,stamp);if(!classic)w32(p+108,gen?gen:1);
             mark(imap,i,true);
             if(folder){
@@ -1046,8 +1087,13 @@
                 if(!ch.to||*ch.to!='/'||!ch.to[1])return invalid;
                 if(link&&(n.type==dir||r16(p+2)>=(classic?32767u:65500u)))return denied;
                 Node other;u32 dest=0;int rc=find(ch.to,other,&dest);
-                if(!rc)return !link&&other.id==n.id?ok:exists;
-                if(rc!=missing)return rc;
+                const bool replace=rc==ok;
+                if(replace){
+                    if(link)return exists;
+                    if(other.id==n.id)return ok;
+                    if(!classic)return exists;
+                    if(other.id==2||(other.type==dir)!=(n.type==dir))return denied;
+                }else if(rc!=missing)return rc;
                 if(n.type==dir){
                     const char*a=ch.path,*b=ch.to;
                     while(*a&&*a==*b){++a;++b;}
@@ -1055,24 +1101,18 @@
                 }
                 const char*target=ch.to+1;
                 for(const char*t=target;*t;t++)if(*t=='/')target=t+1;
+                // Build the source and destination records together. Never
+                // publish a separate delete if the replacement cannot fit.
+                if(replace)TRY(retire_name(s,other,stamp));
                 if(link)w16(p+2,r16(p+2)+1);
                 else if(parent!=dest){
                     if(n.type==dir)TRY(reparent(s,n.id,dest));
                     TRY(names(s,parent,leaf,0,nullptr));
                 }
-                TRY(names(s,dest,!link&&parent==dest?leaf:nullptr,n.id,target));
+                TRY(names(s,dest,!link&&parent==dest?leaf:nullptr,n.id,target,0,false,replace?target:nullptr));
                 w32(p+32,stamp);
             }else if(ch.op==Edit::unlink){
-                if(n.type==dir){
-                    TRY(entries(n,[](u32,const char*){return denied;}));
-                }
-                if(n.type!=dir&&r16(p+2)>1){
-                    w16(p+2,r16(p+2)-1);w32(p+32,stamp);
-                }else{
-                    if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&(classic||n.size>=60)))TRY(resize(s,p,0,ch));
-                    mark(imap,n.id,false);
-                    const auto gen=r32(p+108);memset(p,0,128);w32(p+108,gen);
-                }
+                TRY(retire_name(s,n,stamp));
                 TRY(names(s,parent,leaf,0,nullptr));
             }else{
                 const u64 size=ch.op==Edit::write?max(n.size,ch.offset+ch.count):ch.offset;

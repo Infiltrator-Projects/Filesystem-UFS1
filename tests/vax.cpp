@@ -34,6 +34,19 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         OK(c->read(v,file,0,buf,e.size_bytes));REQUIRE(!std::strcmp(buf,expected));
     };
     u32 rev=0;OK(c->probe(&ro,&rev));REQUIRE(rev==3);
+    const u64 B=field(48),first_double=(12+B/4)*B;
+    const auto device=[&](const char*name,bool block,bool create){
+        const u32 kind=block?IFS_FS_ENTRY_BLOCK_DEVICE:IFS_FS_ENTRY_CHAR_DEVICE;
+        IfsFsDeviceNumberV2 number{7,block?12u:13u};
+        if(create){
+            OK(c->create(v,name,kind));
+            OK(m->set_xattr(v,name,IFS_FS_DEVICE_PROPERTY,&number,sizeof number,0));
+        }
+        Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,name,&e));REQUIRE(e.type==kind&&!e.size_bytes);
+        IfsFsDeviceNumberV2 actual{};u32 got=0;
+        OK(m->get_xattr(v,name,IFS_FS_DEVICE_PROPERTY,&actual,sizeof actual,&got));
+        REQUIRE(got==sizeof actual&&number.major_number==actual.major_number&&number.minor_number==actual.minor_number);
+    };
     if(final_check){
         // The returning guest renamed one of two links. Reacquire the
         // partition read-only to verify the name, the surviving link,
@@ -42,6 +55,11 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         verify("/checked","from-vax\nround-trip\n");verify("/fromguest","from-vax\nround-trip\n");
         Entry entry{};entry.structure_bytes=sizeof entry;
         REQUIRE(c->stat(v,"/back",&entry)==IFS_FS_NOT_FOUND);
+        verify("/sparse","truncated-bsd\n");
+        verify("/renamed","surviving-data\n");verify("/kept","old-name\n");
+        device("/devb",true,false);device("/devc",false,false);
+        OK(c->stat(v,"/socketlink",&entry));REQUIRE(entry.type==IFS_FS_ENTRY_SOCKET);
+        REQUIRE(c->stat(v,"/socketnode",&entry)==IFS_FS_NOT_FOUND);
         u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.allocated&&!disk.io.writes);
         std::printf("RA81 variant %u %s final BSD rename, hard link and ownership PASS\n",variant,path);
@@ -109,6 +127,21 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         for(auto&folder:dirs)REQUIRE(std::fprintf(names,"%s\n",folder+1)>0);
         REQUIRE(!std::fclose(names));
         OK(c->mount(&rw,&v,&info));
+        OK(c->create(v,"/sparse",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/sparse",12*B-1,"ll",2));
+        OK(c->write(v,"/sparse",first_double,"discard",7));
+        OK(c->truncate(v,"/sparse",12*B));
+        OK(c->write(v,"/sparse",first_double,"double-data\n",12));
+        char hole[12];OK(c->read(v,"/sparse",12*B,hole,sizeof hole));
+        for(char byte:hole)REQUIRE(!byte);
+        OK(c->create(v,"/original",IFS_FS_ENTRY_FILE));
+        OK(c->create(v,"/renamed",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/original",0,"surviving-data\n",15));
+        OK(c->write(v,"/renamed",0,"old-name\n",9));
+        OK(m->hardlink(v,"/renamed","/kept"));
+        OK(c->rename(v,"/original","/renamed"));
+        device("/devc",false,true);device("/devb",true,true);
+        OK(c->create(v,"/socketnode",IFS_FS_ENTRY_SOCKET));
     }
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
     if(prepare)verify("/alias","from-provider\n");

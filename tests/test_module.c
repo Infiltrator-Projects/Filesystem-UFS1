@@ -191,7 +191,7 @@ int main(void)
           defrag->verify && defrag->recover && defrag->release_plan);
     CHECK(core->header.capabilities==(IFS_FS_CORE_ALL));
     CHECK(ops->header.capabilities==(IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_FORMAT|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|
-          IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM));
+          IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM|IFS_FS_VOLUME_RESIZE));
     CHECK(core->probe && core->mount && core->unmount && ops->query);
     CHECK(core->stat && core->directory_entry && core->read &&
           core->write && core->create && core->remove && core->rename && core->truncate);

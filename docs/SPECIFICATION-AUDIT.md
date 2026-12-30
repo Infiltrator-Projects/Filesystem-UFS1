@@ -1,13 +1,13 @@
 # UFS1 specification audit
 
-Reviewed 30 December 2026. **Full original-system compatibility remains open.** Common V2 is the interface. The format, its native implementations and their recovery behaviour determine these requirements.
+Reviewed 31 December 2026. **Full original-system compatibility remains open.** Common V2 is the interface. The format, its native implementations and their recovery behaviour determine these requirements.
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | Native | 34 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
-| Tested | 39 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 37 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
-| Open | 6 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
+| Tested | 42 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
+| Partial | 35 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Open | 5 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 116 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
 Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
@@ -57,21 +57,21 @@ Use sys/h/inode.h (icommon, dinode and IFMT), sys/h/dir.h (direct, DIRSIZ, DIRBL
 | I-01 | Tested | Dinode interpretation | Check 128-byte inode locations, sector counts and file type bits independently of later dynamic groups. | [historical.cpp](../tests/historical.cpp), [berkeley.cpp](../tests/berkeley.cpp) |
 | I-02 | Tested | Old UID and GID | Read 16-bit identities. The setter refuses out-of-range values without narrowing. | [historical.cpp](../tests/historical.cpp), [writer.hpp](../src/writer.hpp) |
 | I-03 | Partial | Modes and privileged changes | Read and change mode bits. Native effective identity, set-ID transitions and sticky-directory enforcement need host credentials and native comparisons. | [writer.hpp](../src/writer.hpp) |
-| I-04 | Partial | Time representation | Preserve legacy whole seconds. Complete negative-time, rollover and automatic update semantics are unqualified. | [writer.hpp](../src/writer.hpp) |
-| I-05 | Partial | Generation and spare words | Preserve unrelated data during edits. Reuse across every generation wrap and old kernel combination lacks a native fixture. | [writer.hpp](../src/writer.hpp) |
+| I-04 | Partial | Time representation | Signed seconds round-trip at both limits and before 1970. Fractional and overflowing timestamps are refused. Automatic kernel clock transitions remain unqualified. | [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [writer.hpp](../src/writer.hpp) |
+| I-05 | Tested | Generation and spare words | Both Berkeley inode headers reserve five words from byte 108. Preserve them across edits, deletion and reuse in all twelve selectors. Later generation counters belong to the FreeBSD layout. | [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [writer.hpp](../src/writer.hpp) |
 | I-06 | Native | Regular files and sharing | Native and provider appends are visible through both hard-link names after a cold restart. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | I-07 | Tested | Direct addresses and fragment tails | Check direct claims and sector totals against original fsck. Every possible end-fragment transition has not been replayed on VAX. | [berkeley.cpp](../tests/berkeley.cpp), [writer.hpp](../src/writer.hpp) |
 | I-08 | Native | Single indirect addressing | Read and compare the complete original multi-block kernel across reboots. | [vax.cpp](../tests/vax.cpp) |
-| I-09 | Partial | Double and triple indirection | The tree walker handles three levels subject to file-size bounds. Native near-boundary historical exchanges remain open. | [volume.hpp](../src/volume.hpp), [writer.hpp](../src/writer.hpp) |
-| I-10 | Partial | Sparse growth and truncate | Implemented for the compatible layouts. VAX qualification does not cover every indirect hole, ENOSPC and re-extension boundary. | [writer.hpp](../src/writer.hpp) |
+| I-09 | Tested | Double and triple indirection | Exercise the first and last reachable double-indirect ranges, including the last byte below 2 GB. For these 4096 and 8192 byte blocks the first triple-indirect byte exceeds the signed VAX file size. Later layouts exercise triple indirection separately. | [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [vax.cpp](../tests/vax.cpp), [newfs-edit.cpp](../tests/newfs-edit.cpp) |
+| I-10 | Partial | Sparse growth and truncate | Local checks span single and double-indirect holes, truncation, re-extension and the maximum size. Exhaustion during all transitions remains unqualified. | [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [vax.cpp](../tests/vax.cpp) |
 | I-11 | Native | Historical directory entries | The native kernel reads old 16-bit name lengths, traverses dot entries and edits variable records on 512-byte boundaries. | [vax.py](../tests/vax.py), [vax.cpp](../tests/vax.cpp) |
-| I-12 | Partial | Names and path traversal | 255-byte components are the on-disk target. Arbitrary non-text bytes and all host path resolution cases have not been qualified. | [volume.hpp](../src/volume.hpp) |
+| I-12 | Partial | Names and path traversal | Exercise byte values 128 to 255, 255-byte components and the 1023-byte Berkeley pathname ceiling. Kernel symlink expansion and all path resolution cases remain open. | [volume.hpp](../src/volume.hpp), [berkeley-limits.hpp](../tests/berkeley-limits.hpp) |
 | I-13 | Native | Directory creation and moves | Move a file from a native-created subdirectory and verify a second rename under the guest kernel. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
-| I-14 | Partial | Directory deletion and rename conflicts | The checked writer enforces topology. Full historical overwrite, open-unlink and concurrent lookup semantics are unverified. | [writer.hpp](../src/writer.hpp) |
+| I-14 | Partial | Directory deletion and rename conflicts | Replace a file or empty directory in one staged edit and retain other hard links. Refuse nonempty directories, mixed types and descendant moves. Concurrent kernel semantics remain unqualified. | [writer.hpp](../src/writer.hpp), [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [vax.cpp](../tests/vax.cpp) |
 | I-15 | Native | Long-form symbolic links | The VAX resolves a block-backed provider link. No modern inline link encoding is used. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
-| I-16 | Partial | Hard-link ceiling | Refuse directory links and bound the old signed field to 32767. The native kernel limit and saturation cases need separate tests. | [writer.hpp](../src/writer.hpp) |
-| I-17 | Partial | Block and character devices | Preserve old device records and restrict device encoding to 16 bits. Native major/minor creation and reuse are unqualified. | [writer.hpp](../src/writer.hpp) |
-| I-18 | Partial | Socket inodes | Special entries are recognised. Guest creation, removal and link limits have not been compared systematically. | [writer.hpp](../src/writer.hpp) |
+| I-16 | Tested | Hard-link ceiling | Reach 32767 names on one inode. Reject the next link without writes and test removal, reuse and a cold audit. Both Berkeley kernels use a signed short, with no separate EMLINK test in their link paths. Overflow is refused. | [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [writer.hpp](../src/writer.hpp) |
+| I-17 | Partial | Block and character devices | Keep 16-bit device numbers separate from data pointers. The exchange suite checks major and minor values across creation and replacement. Other device tables remain unqualified. | [vax.py](../tests/vax.py), [vax.cpp](../tests/vax.cpp) |
+| I-18 | Partial | Socket inodes | The VAX suite checks provider-created sockets, linking and removal. Creation by a guest socket process remains unverified. | [vax.py](../tests/vax.py), [vax.cpp](../tests/vax.cpp) |
 | I-19 | Tested | Later features on original media | Reject FIFO creation, modern ACLs, xattrs, volume labels and snapshots without writes. | [berkeley.cpp](../tests/berkeley.cpp) |
 | I-20 | Open | Historical disk quotas | No native per-user quota database accounting, grace-period management or enforcement during offline edits. | [writer.hpp](../src/writer.hpp) |
 
@@ -124,7 +124,7 @@ Compare ffs/fs.h, ufs/dinode.h, ufs/dir.h, ffs_alloc.c, ffs_balloc.c, ufs_bmap.c
 | F-15 | Tested | Special file identity | Create FIFO, socket and device records. Preserve device number bits within the checked encoding. | [attributes.cpp](../tests/attributes.cpp), [writer.hpp](../src/writer.hpp) |
 | F-16 | Partial | Tuning and labels | Support labels and selected format flags. No complete in-place equivalent of tunefs for changing all superblock options. | [provider.cpp](../src/provider.cpp) |
 | F-17 | Open | Quota files and limits | User and group quota updates, transfer accounting and grace enforcement are missing. | [writer.hpp](../src/writer.hpp) |
-| F-18 | Open | Growth in place | No growfs equivalent for safely extending the group set on existing UFS1 media. | [provider.cpp](../src/provider.cpp) |
+| F-18 | Partial | Growth in place | Grow a clean volume across partial and new cylinder groups. Check cold repair at each write and flush. Moving the cylinder summary or growing with snapshots is unsupported. | [growth.hpp](../src/growth.hpp), [resize.hpp](../tests/resize.hpp), [newfs-edit.cpp](../tests/newfs-edit.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
 | F-19 | Open | Other vendor variants | No separate OS qualification for SunOS, NetBSD, OpenBSD or other vendor-specific UFS1 layouts. | [volume.hpp](../src/volume.hpp) |
 
 ## FreeBSD metadata and access control

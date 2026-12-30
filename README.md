@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.73
+## C++20 Common V2 provider 1.0.74
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -25,7 +25,7 @@ The [Common V2 specification](docs/FILESYSTEM_COMMON_ABI_V2.md) and unmodified p
 | Group | Operations |
 | --- | --- |
 | CORE | Probe, mount, unmount, stat, enumerate, read, create, write, remove, rename, truncate |
-| VOLUME | Query, get or set label, sync, check, limited repair, scrub, trim and format |
+| VOLUME | Query, get or set label, sync, offline growth, check, limited repair, scrub, trim and format |
 | ALLOCATION | Partition-relative ranges, including partial pages |
 | DEFRAG | Map, plan, execute, verify, release and recover |
 | FORMAT_PROFILE | Default geometry, layout and format variant |
@@ -71,7 +71,15 @@ After an interruption, open the exclusive volume and explicitly repeat SNAPSHOTS
 
 The writer flushes and verifies the body and the restored alternates before retiring the retained sector. If it stops after that sector and before the clean primary, explicit repair can finish publication after checking matching alternates and independently auditing the restored volume. No private marker is added. The tests interrupt six barriers and three individual transfers, compare cold retries against uninterrupted images and return a recovered volume to FreeBSD. A torn source, missing copy or conflicting evidence can prevent recovery. Ordinary UFS1 data has no general checksum. The separate fixed-group profile is described below.
 
+### Offline FreeBSD UFS1 growth
+
+Pass the expanded host window on exclusive mount. Until the resize call the tail is reserved. The requested byte size must fit the host, align to a fragment and leave room for every cylinder group. Growth preserves existing inode numbers, user data and block addresses. It can extend the final partial group and add groups when the current cylinder summary has enough space. Shrink, moving the summary, active snapshots and fixed-group VAX media are excluded.
+
+The driver prepares new inode tables and group metadata beyond the old end. It orders the transition using the native synchronous-check flag, then updates the joining map, summaries and replicas before publishing a clean primary. Cold repair validates the tree, both geometries and free totals. The fault suite covers individual write and flush failures on six layouts. Torn sectors and arbitrary device reorderings remain unqualified.
+
 ### Berkeley 4.2BSD and 4.3BSD media
+
+Berkeley rename can replace files or empty directories while retaining other links. Both original [4.2BSD](https://github.com/dspinellis/unix-history-repo/blob/688d422e29b5a00a8b3112d96fde7e442099d1bd/usr/src/sys/h/inode.h) and [4.3BSD](https://github.com/dspinellis/unix-history-repo/blob/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src/sys/h/inode.h) reserve five words at byte 108. Reuse retains those words. The regression suite checks signed seconds, signed file sizes, large sparse boundaries, byte-oriented component lengths and link saturation.
 
 On recognised fixed-group 4.2BSD and 4.3BSD images, both read-only and writable mounts check the complete directory tree, all block ownership, summaries, group geometry, rotational counts and alternate superblock layouts. Berkeley mkfs leaves its clean byte at zero. The driver only accepts that convention after identifying and checking the original layout. It keeps the cylinder skew, rotational positions, 16-bit owners and directory name lengths, whole-second times and block-backed symlinks. It leaves the mount name and later superblock fields untouched. No FreeBSD ACLs, extended attributes, snapshots, journalling, FIFO creation, labels or trim are exposed on these volumes. Files are limited to signed 32-bit sizes.
 
@@ -140,7 +148,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.73-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.74-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

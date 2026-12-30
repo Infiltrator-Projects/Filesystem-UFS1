@@ -96,9 +96,10 @@ struct Volume : Session {
             if(fixed!=classic)return corrupt;
             if(fixed&&(field(1356)!=UINT32_MAX||cgbytes<984||ipg>2048||r32(p+980)!=cg_magic))return corrupt;
             const u32 n=r32(p+20),i=fixed?724:r32(p+92),b=fixed?984:r32(p+96);
-            if(r32(p+12)!=g||n!=min(fpg,total-u64(g)*fpg)||
+            if(r32(p+12)!=g||
                i<100||b>cgbytes||i+ceildiv(ipg,8)>b||b+ceildiv(n,8)>cgbytes)return corrupt;
-            free+=set_bits(p+b,n);
+            if(n!=limit(g))TRY(joining_group(g,n));
+            free+=set_bits(p+b,limit(g));
         }
         const bool original=classic&&original_geometry();
         if(original)dirty=false;
@@ -292,6 +293,7 @@ struct Volume : Session {
     int find(const char*path,Node&n,u32*parent=nullptr)const{
         if(parent)*parent=2;
         if(!path||*path!='/')return invalid;
+        if(classic&&len(path)>=1024)return invalid;
         const char*root_path=path;
         if(recent.ino&&equal(path+1,recent.name)){
             n.id=recent.ino;n.type=file;n.mode=recent.mode;n.uid=recent.uid;
