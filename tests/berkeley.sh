@@ -11,7 +11,7 @@ g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley.cpp -
 (
 cd "$work"
 revision=688d422e29b5a00a8b3112d96fde7e442099d1bd
-for path in sys/h/dir.h sys/h/fs.h sys/h/inode.h etc/mkfs.c; do
+for path in sys/h/dir.h sys/h/fs.h sys/h/inode.h etc/mkfs.c etc/ncheck.c; do
     dst="42-${path##*/}"
     if [[ -n "${BERKELEY_SOURCE:-}" ]]; then
         cp "$BERKELEY_SOURCE/$dst" "$dst"
@@ -25,6 +25,7 @@ f5799150973027a6dad11c3c363062600e4ccc2bd63dc3e84edcbaa806f0e1b2  42-dir.h
 574ea267d3da558a87e25c04b5c2e900ac09bcba8233b4d2935c2cdc8ceae91a  42-fs.h
 7552cc4df2edf042c211b40d42d3708b2a56803470fcd94503aac68d5069c399  42-inode.h
 d44ecb5f30938690b55b6a1a9b7381caf65cdc3c4a153de43609b26a877e3ccb  42-mkfs.c
+99fc05b4604810cb198f58726471882b219d69fd188a80e956c39715249b396c  42-ncheck.c
 SUM
 cat >shim.h <<'EOF'
 #include <stdio.h>
@@ -67,8 +68,25 @@ EOF
 sed -E 's/struct[[:space:]]+(cg|fs|csum)[[:space:]]+\*((fs|cg)_(r?link|csp))/int \2/' 42-fs.h >fix-fs.h
 sed -e '/^#include/d' -e 's/%ld/%d/g' -e 's/%lu/%u/g' 42-mkfs.c >fix-mkfs.c
 gcc -w -std=gnu89 -fwrapv -include shim.h fix-mkfs.c -o mkfs42 2>mk.err || { head -26 mk.err;exit 1; }
+# No global sync is required when inspecting a private, closed file.
+sed -e '/^#include/d' -e '/^long.*atol();/d' -e '/^[[:space:]]*sync();/d' 42-ncheck.c >fix-ncheck.c
+gcc -w -std=gnu89 -fwrapv -include shim.h fix-ncheck.c -o ncheck42
+./mkfs42 min.img 32768 >min.log
+./mkfs42 uneven.img 76086 >uneven.log
 ./mkfs42 hist.img 131072 >h.log;./mkfs42 small.img 65536 32 16 4096 512 8 >s.log;./mkfs42 wide.img 131072 32 8 8192 2048 16 >w.log
 )
 for so in "$@";do
-    "$work/check" "$so" "$work/hist.img" "$work/small.img" "$work/wide.img"
+    BERKELEY_EXCHANGE=1 "$work/check" "$so" "$work/"*.img
+    for volume in "$work/"*.img.changed; do
+        "$work/ncheck42" "$volume" >"$work/names"
+        cat "$work/names"
+        awk '
+            $2 == "/alias" {a=$1}
+            $2 == "/lost+found/b/." {b=$1}
+            $2 == "/lost+found/b/document" {d=$1}
+            $2 == "/lost+found/b/link" {s=$1}
+            END {exit !(a>3 && a==d && b>3 && b!=a && s>3 && s!=a && s!=b)}
+        ' "$work/names"
+        rm -f -- "$volume"
+    done
 done

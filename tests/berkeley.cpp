@@ -9,6 +9,16 @@ int main(int argc,char**argv){
     Driver d(argv[1],"ufs1");auto c=d.c;
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     auto s=(const IfsFsSnapshotOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_SNAPSHOTS);
+    {
+        Disk too_short(512,(16u<<20)+5120);auto h=too_short.host();
+        REQUIRE(d.v->format(&h,3,"",0)==IFS_FS_UNSUPPORTED&&!too_short.io.writes);
+        Disk modern(4096,16u<<20);h=modern.host();
+        REQUIRE(d.v->format(&h,3,"",0)==IFS_FS_UNSUPPORTED&&!modern.io.writes);
+        Disk interrupted(512,16u<<20);h=interrupted.host();
+        interrupted.fail_flush=2;
+        REQUIRE(d.v->format(&h,3,"",0)!=0&&!interrupted.allocated);
+        u32 variant=99;REQUIRE(c->probe(&h,&variant)==IFS_FS_NOT_FOUND&&variant==0);
+    }
     for(int j=2;j<argc;j++){
         FILE*f=std::fopen(argv[j],"rb");REQUIRE(f&&!std::fseek(f,0,SEEK_END));
         long bytes=std::ftell(f);REQUIRE(bytes>0&&bytes<=128*1024*1024);
@@ -21,8 +31,34 @@ int main(int argc,char**argv){
         std::printf("Berkeley mkfs block %u fragment %u groups %u\n",B,F,get(sb+44));
         auto cg=img+F*get(sb+12);auto tab=img+F*get(sb+16);
         REQUIRE(get(cg+980)==0x090255&&get(tab+2*128+8)==44);
+        if(B==8192&&F==1024&&get(sb+164)==16){
+            Disk fresh(512,bytes);auto host=fresh.host();
+            host.realtime_ns=[](void*)->u64{return u64(450000000)*1000000000;};
+            REQUIRE(d.v->format(&host,3,"Modern",0)==IFS_FS_UNSUPPORTED);
+            for(u32 flags:{2u,10u,16u,0x100u,0x400u})
+                REQUIRE(d.v->format(&host,3,nullptr,flags)==IFS_FS_UNSUPPORTED);
+            REQUIRE(!fresh.io.writes);
+            OK(d.v->format(&host,3,nullptr,0));REQUIRE(!fresh.allocated);
+            if(fresh.image!=disk.image){
+                u32 shown=0;
+                for(long i=0;i<bytes&&shown<10;i++)if(fresh.image[i]!=img[i]){
+                    std::printf("Berkeley mismatch at %ld generated %x expected %x\n",i,fresh.image[i],img[i]);
+                    shown++;
+                }
+                REQUIRE(fresh.image==disk.image);
+            }
+            std::puts("4.2BSD mkfs exact volume match PASS");
+            u32 variant=0;OK(c->probe(&host,&variant));REQUIRE(variant==3);
+            std::memset(fresh.image.data(),0x5a,8192);
+            OK(d.v->format(&host,3,"",0));
+            for(u32 k=0;k<8192;k++)REQUIRE(fresh.image[k]==0x5a);
+            OK(c->mount(&host,&v,&info));REQUIRE(info.variant==3);
+            OK(c->create(v,"/created",IFS_FS_ENTRY_FILE));
+            OK(c->write(v,"/created",0,"Berkeley",8));OK(c->unmount(v));
+        }
         const auto original=disk.image;
-        OK(c->mount(&ro,&v,&info));Entry entry{};entry.structure_bytes=sizeof entry;
+        u32 revision=0;OK(c->probe(&ro,&revision));REQUIRE(revision==3);
+        OK(c->mount(&ro,&v,&info));REQUIRE(info.variant==3);Entry entry{};entry.structure_bytes=sizeof entry;
         OK(c->stat(v,"/lost+found",&entry));
         u64 errors=99;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.io.writes);
@@ -57,6 +93,13 @@ int main(int argc,char**argv){
         OK(c->read(v,"/alias",B*13+77,tmp,4));REQUIRE(!std::memcmp(tmp,"tail",4));
         OK(m->readlink(v,"/lost+found/b/link",tmp,128,&n));REQUIRE(n==8&&!std::strcmp(tmp,"document"));
         OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));
+        if(std::getenv("BERKELEY_EXCHANGE")){
+            char filename[4096];
+            const int chars=std::snprintf(filename,sizeof filename,"%s.changed",argv[j]);
+            REQUIRE(chars>0&&size_t(chars)<sizeof filename);
+            auto out=std::fopen(filename,"wbx");
+            REQUIRE(out&&std::fwrite(img,1,bytes,out)==size_t(bytes)&&!std::fclose(out));
+        }
         OK(c->mount(&h,&v,&info));OK(c->remove(v,"/alias"));
         OK(c->remove(v,"/lost+found/b/link"));OK(c->truncate(v,"/lost+found/b/document",2));
         OK(c->remove(v,"/lost+found/b/document"));OK(c->remove(v,"/lost+found/b"));

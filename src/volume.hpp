@@ -13,11 +13,25 @@ struct Volume : Session {
             s<=(bytes>128*MiB?8192u:4096u)&&bytes%s==0;
     }
     static constexpr u32 magic=0x11954, cg_magic=0x90255, super=8192;
+    static constexpr u32 berkeley=3;
+    // The fixed-group layout uses the last entries of the old
+    // rotational table where later descendants store format flags.
+    static bool old_positions(const u8*p){
+        return fs::r32(p)==UINT32_MAX&&fs::r32(p+4)==UINT32_MAX&&fs::r32(p+36)==UINT32_MAX;
+    }
+    static bool early_geometry(const u8*p){
+        return fs::r32(p+48)<=8192&&fs::r32(p+24);
+    }
     static int probe(const Host&h,u32&v){
         if(h.volume_bytes<super+1376)return missing;
-        u8 sig[4];TRY(ifs_fs_host_read_bytes_v2(&h,super+1372,sig,4));
-        if(fs::r32(sig)==magic)v=1;
-        else if(get(sig,4,true)==magic)v=2;
+        u8 tail[56];TRY(ifs_fs_host_read_bytes_v2(&h,super+1320,tail,sizeof tail));
+        if(fs::r32(tail+52)==magic){
+            if(old_positions(tail)){
+                u8 head[52];TRY(ifs_fs_host_read_bytes_v2(&h,super,head,sizeof head));
+                if(early_geometry(head)){v=berkeley;return ok;}
+            }
+            v=1;
+        }else if(get(tail+52,4,true)==magic)v=2;
         else return missing;
         return ok;
     }
@@ -78,7 +92,8 @@ struct Volume : Session {
         if(original)dirty=false;
         if(dirty&&readonly(h))return busy;
         if(!dirty&&free!=u64(field(196))*R+field(204))return corrupt;
-        info={sizeof(Info),be?2u:1u,255,B,u64(total)*F,free*F};
+        const bool early=!be&&old_positions(sb.p+1320)&&early_geometry(sb.p);
+        info={sizeof(Info),be?2u:early?berkeley:1u,255,B,u64(total)*F,free*F};
         if(!classic){memcpy(label,sb.p+680,32);label[32]=0;}
         else label[0]=0;
         if(original&&readonly(h))TRY(audit(false));

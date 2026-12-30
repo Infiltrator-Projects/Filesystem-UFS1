@@ -118,7 +118,12 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(readonly(*h))return denied;
     LOCK;
     for(auto&s:slots)if(s.v)return busy;
-    if(unsupported_target(*h)||!Volume::format_flags(flags)||(variant!=1&&variant!=2)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
+    if(unsupported_target(*h)||!Volume::fits(h->volume_bytes,h->logical_sector_bytes))return unsupported;
+    if(variant==Volume::berkeley){
+        if((name&&*name)||flags||h->logical_sector_bytes!=512)return unsupported;
+        return Volume(*h).format_berkeley();
+    }
+    if(!Volume::format_flags(flags)||(variant!=1&&variant!=2))return unsupported;
     if(cancelled(*h))return busy;
     return Volume::format(*h,name?name:"",variant==2,flags);
 }
