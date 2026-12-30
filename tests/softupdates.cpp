@@ -105,7 +105,15 @@ int main(int argc,char**argv){
         OK(c->create(v,"/clock",IFS_FS_ENTRY_FILE));
         meta.mask=IFS_FS_METADATA_MODIFIED;meta.modified_ns=4294967295999999999LL;
         OK(m->set(v,"/clock",&meta));
-        std::puts("FreeBSD flags, protected replacement, append and 2106 mtime staged");
+        OK(m->get(v,"/clock",&meta));REQUIRE(meta.modified_ns==4294967295999999999LL);
+        before=disk.io.writes;
+        REQUIRE(drv.v->check(v,1,&errors)==IFS_FS_CORRUPT&&errors==1&&before==disk.io.writes);
+        OK(drv.v->repair(v,1,&errors));REQUIRE(errors==1);
+        OK(m->get(v,"/clock",&meta));
+        REQUIRE(meta.modified_ns>0&&meta.modified_ns%1000000000==999999999&&
+                meta.modified_ns/1000000000==meta.changed_ns/1000000000);
+        OK(drv.v->check(v,1,&errors));REQUIRE(!errors);
+        std::puts("FreeBSD flags, protected replacement, append and 2106 mtime normalization staged");
     }
     auto path=create?"/initial":"/edited";
     OK(c->create(v,path,IFS_FS_ENTRY_FILE));OK(c->write(v,path,0,"checked",7));

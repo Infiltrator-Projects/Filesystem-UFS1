@@ -714,6 +714,38 @@
         ro.write_at=nullptr;ro.flush=nullptr;ro.discard=nullptr;
         Volume image(ro);TRY(image.open());return image.audit(false);
     }
+    // FreeBSD 14.5 ffs_oldfscompat_inode_read treats unsigned UFS1
+    // seconds beyond the current time as possible signed legacy dates.
+    // Run only on explicit request with a clock, after structural checks.
+    // In particular, an ordinary open must not reinterpret a future date.
+    int compatibility_times(bool repair,u64&number){
+        if(classic||!h.realtime_ns)return unsupported;
+        const u64 seconds=now(h)/1000000000;
+        if(!seconds||seconds>UINT32_MAX)return unsupported;
+        if(dirty||plan_id||cancelled(h))return busy;
+        TRY(check());TRY(verify(super,sb.p,super));
+        for(u32 g=0;g<groups;g++)TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
+        Stage stage;
+        if(repair)TRY(prepare(stage));else TRY(table(stage.table));
+        u64 changes=0;
+        for(u32 i=2;i<slots();i++){
+            if(!(i%256)&&cancelled(h))return busy;
+            if(!allocated(i))continue;
+            auto p=stage.table.p+128ull*i;
+            bool changed=false;
+            for(u32 at=16;at<=32;at+=8){
+                if(r32(p+at+4)>=1000000000)return corrupt;
+                if(r32(p+at)>seconds){w32(p+at,seconds);changed=true;}
+            }
+            if(!changed)continue;
+            if(repair&&(i==journal||quota_inode(i)||(r32(p+100)&(immutable|append_only|snapshot_flag))))
+                return denied;
+            w32(p+32,seconds);changes++;
+        }
+        if(!changes)return ok;
+        if(!repair){number=changes;return corrupt;}
+        TRY(commit(stage,false));TRY(check());number=changes;return ok;
+    }
     int recover(u64&number){
         if(damaged_word)return restore_geometry(number);
         // Never publish cached free-space decisions over a changed

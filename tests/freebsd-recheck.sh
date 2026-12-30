@@ -82,10 +82,13 @@ for image in returned/edited-*.img returned/replayed-*.img; do
     test ! -e "$mnt/source"
     test "$(cat "$mnt/target")" = new
     test "$(stat -f '%f' "$mnt/target")" = 40833
-    test "$(stat -f '%m' "$mnt/clock")" = 4294967295
+    modified=$(stat -f '%m' "$mnt/clock")
+    test "$modified" -gt 0
+    test "$modified" -le "$(date +%s)"
+    test "$modified" = "$(stat -f '%c' "$mnt/clock")"
     chflags 0 "$mnt/target"
     chflags nouchg "$mnt/protected"
-    echo "FreeBSD flags, append, replacement and unsigned UFS1 mtime PASS"
+    echo "FreeBSD flags, append, replacement and normalized unsigned UFS1 mtime PASS"
     printf unlocked > "$mnt/protected"
     case "$image" in *-10.img) test -f "$mnt/.sujournal";; esac
     printf FreeBSD > "$mnt/again"

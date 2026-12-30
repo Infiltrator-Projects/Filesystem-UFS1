@@ -157,8 +157,9 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
 }
 static int check(void*handle,u32 flags,u64*errors){
     if(!errors)return invalid;
-    *errors=0;if(flags)return unsupported;
-    ACTIVE;int rc=v.check();
+    *errors=0;if(flags>1)return unsupported;
+    ACTIVE;if(flags)return v.compatibility_times(false,*errors);
+    int rc=v.check();
     if(rc==corrupt)*errors=1;
     return rc;
 }
@@ -221,14 +222,15 @@ static int recover(void*handle,u32 flags,u64*repaired){
     return v.dirty?v.recover(*repaired):ok;
 }
 // Repair uses only recovery states proved by the format-specific ownership
-// audit. A clean repair request checks the current disk without writing.
+// audit. Flag 1 requests FreeBSD UFS1 legacy timestamp normalization.
 static int repair(void*handle,u32 flags,u64*repairs){
     if(!repairs)return invalid;
-    *repairs=0;if(flags)return unsupported;
+    *repairs=0;if(flags>1)return unsupported;
     LEASE;
     if(readonly(v.h)||v.shared_snapshot)return denied;
     if(v.failed)return io;
     if(v.plan_id||cancelled(v.h))return busy;
+    if(flags)return v.compatibility_times(true,*repairs);
     if(!v.dirty)return v.check();
     TRY(v.recover(*repairs));
     return v.check();

@@ -52,6 +52,22 @@ static void inode_limits(Driver&d,u32 variant){
     meta.modified_ns++;REQUIRE(m->set(v,"/old",&meta)==IFS_FS_INVALID);
     OK(c->unmount(v));OK(c->mount(&h,&v,&info));OK(m->get(v,"/old",&out));
     REQUIRE(out.modified_ns==limit&&out.changed_ns==expected);
+    u64 changed=0;
+    if(old)REQUIRE(d.v->repair(v,1,&changed)==IFS_FS_UNSUPPORTED);
+    else{
+        meta.mask=IFS_FS_METADATA_ACCESSED|IFS_FS_METADATA_CHANGED;
+        meta.accessed_ns=limit;meta.changed_ns=limit;
+        OK(m->set(v,"/alias",&meta));
+        auto before=disk.io.writes;
+        REQUIRE(d.v->check(v,1,&changed)==IFS_FS_CORRUPT&&changed==2&&before==disk.io.writes);
+        disk.cancelled=true;REQUIRE(d.v->repair(v,1,&changed)==IFS_FS_BUSY);disk.cancelled=false;
+        REQUIRE(!changed&&before==disk.io.writes);
+        OK(d.v->repair(v,1,&changed));REQUIRE(changed==2);
+        before=disk.io.writes;OK(d.v->repair(v,1,&changed));REQUIRE(!changed&&before==disk.io.writes);
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));OK(m->get(v,"/old",&out));
+        REQUIRE(out.modified_ns==1000000000999999999LL&&out.changed_ns==expected);
+        OK(m->get(v,"/alias",&out));REQUIRE(out.accessed_ns==1000000000999999999LL&&out.changed_ns==out.accessed_ns);
+    }
     OK(c->write(v,"/old",1,"C",1));OK(m->get(v,"/old",&out));
     REQUIRE(out.modified_ns==expected&&out.changed_ns==expected);
     u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));
