@@ -519,7 +519,11 @@
                 // Examine files only after accounting for all names in
                 // all detached subtrees, including cross-tree hard links.
                 const u32 mode=r16(p)&0170000;
-                if(!lost||(mode!=0100000&&mode!=0120000)||r16(p+2)!=1||!r64(p+8))return corrupt;
+                if(!lost||(mode!=0100000&&mode!=0120000)||r16(p+2)!=1)return corrupt;
+                if(!r64(p+8)){
+                    if(mode!=0100000||r32(p+104))return corrupt;
+                    for(u32 j=40;j<100;j+=4)if(r32(p+j))return corrupt;
+                }
                 order[detached++]=i;refs[i]=1;
             }
             if(allocated(i)!=bool(refs[i]||orphan))return corrupt;
@@ -746,7 +750,9 @@
         if(!repair){number=changes;return corrupt;}
         TRY(commit(stage,false));TRY(check());number=changes;return ok;
     }
-    int recover(u64&number){
+    int recover(u64&number,bool explicit_repair=false){
+        // Preen cannot decide whether to preserve an empty orphan.
+        if(classic&&lost_empty&&!explicit_repair)return unsupported;
         if(damaged_word)return restore_geometry(number);
         // Never publish cached free-space decisions over a changed
         // superblock or cylinder group. Re-read the inode trees below.

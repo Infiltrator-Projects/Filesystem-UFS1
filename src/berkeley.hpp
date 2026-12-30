@@ -281,6 +281,8 @@
     }
     Buffer lost_sectors;
     u32 lost_count=0,lost_changes=0,lost_folder=0;
+    u64 lost_size=0;
+    bool lost_empty=false;
     int reconnect(u32 folder,const u32*ids,u32 count,Buffer&inodes,bool rebuild,Forest&tree){
         if(!folder||h.logical_sector_bytes!=512)return corrupt;
         Node n;TRY(node(folder,"lost+found",n));
@@ -289,7 +291,11 @@
         for(u32 k=slots();k;k/=10)++width;
         const u32 minimum=align(10+width,4);
         Buffer wanted;TRY(wanted.alloc(h,ceildiv(slots(),8)));
-        for(u32 j=0;j<count;j++)mark(wanted.p,ids[j],true);
+        bool empty=false;
+        for(u32 j=0;j<count;j++){
+            mark(wanted.p,ids[j],true);
+            if(!r64(inodes.p+128ull*ids[j]+8))empty=true;
+        }
         // Never overwrite an existing name, including an alias of a
         // different inode. Check the entire directory before publishing.
         TRY(entries(n,[&](u32,const char*name){
@@ -301,17 +307,25 @@
             }
             return id<slots()&&bit(wanted.p,id)?corrupt:ok;
         },inodes.p,2));
-        // Use only the preallocated directory slack. A changed sector
-        // contains at least one new entry, so the plan has a tight bound.
-        Buffer rows;TRY(rows.alloc(h,min(count,n.size/512)*sizeof(LinkSector)));
+        // A 4.2BSD fsck can round the last directory block up to the
+        // fragment boundary. Only expose sectors we completely initialize.
+        // Each changed sector accommodates at least one new entry.
+        const u64 capacity=min(align(n.size,F),0x7ffffe00ull);
+        u64 extended=n.size;
+        Buffer rows;TRY(rows.alloc(h,min(count,capacity/512)*sizeof(LinkSector)));
         auto sectors=(LinkSector*)rows.p;
         u32 changes=0,next=0;
-        for(u64 off=0;off<n.size&&next<count;off+=512){
+        for(u64 off=0;off<capacity&&next<count;off+=512){
             if(cancelled(h))return busy;
             u32 frag=0;TRY(pointer(inodes.p+128ull*folder,off/B,frag));
             if(!frag)return corrupt;
             auto&row=sectors[changes];row.pos=u64(frag)*F+off%B;
-            TRY(read(row.pos,row.before,512));memcpy(row.after,row.before,512);
+            TRY(read(row.pos,row.before,512));
+            if(off<n.size)memcpy(row.after,row.before,512);
+            else{
+                memset(row.after,0,512);w16(row.after+4,512);
+                extended=off+512;
+            }
             const auto start=next;
             for(u32 at=0;at<512&&next<count;){
                 auto p=row.after+at;
@@ -334,9 +348,11 @@
         }
         if(next!=count)return full;
         if(rebuild){
-            if(lost_count!=count||lost_changes!=changes||!lost_trees.matches(tree)||
+            if(lost_count!=count||lost_changes!=changes||lost_folder!=folder||
+               lost_size!=extended||lost_empty!=empty||!lost_trees.matches(tree)||
                !same(lost_sectors.p,rows.p,u64(changes)*sizeof(LinkSector)))return corrupt;
         }else{
+            lost_size=extended;lost_empty=empty;
             lost_count=count;lost_changes=changes;lost_trees.take(tree);lost_folder=folder;
             lost_sectors.owner=&h;lost_sectors.p=rows.p;lost_sectors.size=rows.size;rows.p=nullptr;
             verified_inodes.owner=&h;verified_inodes.p=inodes.p;verified_inodes.size=inodes.size;inodes.p=nullptr;
@@ -376,7 +392,17 @@
             auto&r=rows[i];TRY(verify(r.pos,r.before,512));TRY(write(r.pos,r.after,512));
         }
         TRY(flush());
+        // Publish the initialized tail last. A retry sees any names
+        // already reached through the old size and reconnects the rest.
+        const auto before=verified_inodes.p+128ull*lost_folder;
+        if(lost_size>r64(before+8)){
+            u8 inode[128];memcpy(inode,before,128);
+            if(t.count)w16(inode+2,t.targets()[lost_folder]);
+            TRY(verify(ipos(lost_folder),inode,128));
+            w64(inode+8,lost_size);TRY(write(ipos(lost_folder),inode,128));TRY(flush());
+        }
         TRY(audit(false));
+        lost_size=0;lost_empty=false;
         number=lost_count;lost_sectors.reset();lost_count=lost_changes=lost_folder=0;
         t.pages.reset();t.links.reset();t.count=0;
         verified_inodes.reset();verified_groups.reset();verified_summary.reset();

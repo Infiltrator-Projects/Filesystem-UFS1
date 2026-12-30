@@ -177,6 +177,16 @@ def boot(first, data):
             assert len(result) == 1 and result[0].startswith("s"), result
             run("ln socketnode socketlink")
             run("rm -f socketnode")
+            # This /usr lives on the disposable system clone.
+            run("/etc/mount /dev/ra0h /usr")
+            run("/bin/cc -o local local.c")
+            run("./local", ["bound"])
+            run("rm -f local local.c")
+            run("/etc/umount /dev/ra0h")
+            run("ln guestnode guestlink")
+            result = prompt("ls -l guestlink")
+            assert len(result) == 1 and result[0].startswith("s"), result
+            run("rm -f guestlink")
             run("mv back checked")
             run("cat checked", ["from-vax", "round-trip"])
         run("cd /")

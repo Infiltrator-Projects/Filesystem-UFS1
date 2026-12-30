@@ -65,6 +65,8 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         device("/devb",true,false);device("/devc",false,false);
         OK(c->stat(v,"/socketlink",&entry));REQUIRE(entry.type==IFS_FS_ENTRY_SOCKET);
         REQUIRE(c->stat(v,"/socketnode",&entry)==IFS_FS_NOT_FOUND);
+        OK(c->stat(v,"/guestnode",&entry));REQUIRE(entry.type==IFS_FS_ENTRY_SOCKET&&!entry.size_bytes);
+        REQUIRE(c->stat(v,"/guestlink",&entry)==IFS_FS_NOT_FOUND);
         u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.allocated&&!disk.io.writes);
         std::printf("RA81 variant %u %s final BSD rename, hard link and ownership PASS\n",variant,path);
@@ -147,6 +149,28 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         OK(c->rename(v,"/original","/renamed"));
         device("/devc",false,true);device("/devb",true,true);
         OK(c->create(v,"/socketnode",IFS_FS_ENTRY_SOCKET));
+        // Compile with the guest's own compiler, headers and libc on a
+        // disposable RA81. Binding a local pathname leaves a socket inode.
+        constexpr char source[]=R"bsd(#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+struct sockaddr_un name;
+main()
+{
+        int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+        if (fd < 0) { perror("socket"); exit(1); }
+        name.sun_family = AF_UNIX;
+        strcpy(name.sun_path, "guestnode");
+        if (bind(fd, &name, 2+strlen(name.sun_path)) < 0) {
+                perror("bind"); exit(1);
+        }
+        close(fd);
+        puts("bound");
+        exit(0);
+}
+)bsd";
+        OK(c->create(v,"/local.c",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/local.c",0,source,sizeof(source)-1));
         u8 rows[16*20]{};rows[7*20]=64;rows[7*20+4]=32;rows[7*20+12]=2;
         rows[7*20+14]=1;rows[7*20+18]=rows[7*20+19]=3;
         OK(c->create(v,"/quotas",IFS_FS_ENTRY_FILE));OK(c->write(v,"/quotas",0,rows,sizeof rows));

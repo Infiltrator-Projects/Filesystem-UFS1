@@ -232,7 +232,7 @@ static int repair(void*handle,u32 flags,u64*repairs){
     if(v.plan_id||cancelled(v.h))return busy;
     if(flags)return v.compatibility_times(true,*repairs);
     if(!v.dirty)return v.check();
-    TRY(v.recover(*repairs));
+    TRY(v.recover(*repairs,true));
     return v.check();
 }
 // Read every sector in this partition and verify the native metadata.

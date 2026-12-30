@@ -4,9 +4,9 @@ Reviewed 31 December 2026. **Full original-system compatibility remains open.** 
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
-| Native | 36 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
+| Native | 37 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
 | Tested | 44 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 33 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Partial | 32 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
 | Open | 3 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 116 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
@@ -73,7 +73,7 @@ Use sys/h/inode.h (icommon, dinode and IFMT), sys/h/dir.h (direct, DIRSIZ, DIRBL
 | I-15 | Native | Long-form symbolic links | The VAX resolves a block-backed provider link. No modern inline link encoding is used. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | I-16 | Tested | Hard-link ceiling | Reach 32767 names on one inode. Reject the next link without writes and test removal, reuse and a cold audit. Both Berkeley kernels use a signed short, with no separate EMLINK test in their link paths. Overflow is refused. | [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [writer.hpp](../src/writer.hpp) |
 | I-17 | Native | Block and character devices | Both VAX kernels decoded, removed and recreated the two device records on both media origins. The provider verified type, major and minor on return. No I/O was issued to the devices. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
-| I-18 | Partial | Socket inodes | Both VAX kernels listed the provider socket, made another link and removed the original. The provider checked the surviving socket after unmount. Creation by a guest socket process remains unverified. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
+| I-18 | Native | Socket inodes | 4.2BSD and 4.3BSD each compiled a local datagram socket test and bound a pathname on both volume origins. Guest hard links and the provider-created socket survive a full native check and provider remount. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | I-19 | Tested | Later features on original media | Reject FIFO creation, modern ACLs, xattrs, volume labels and snapshots without writes. | [berkeley.cpp](../tests/berkeley.cpp) |
 | I-20 | Partial | Historical disk quotas | Opt-in accounting updates 20-byte per-user records, checks limits and exhausted warning counters and resets warnings on return below quota. No login warning service or dynamic growth of the database. | [quotas.hpp](../src/quotas.hpp), [quotas.hpp](../tests/quotas.hpp), [vax.cpp](../tests/vax.cpp) |
 
@@ -93,10 +93,10 @@ Compare 4.2BSD etc/fsck.c and 4.3BSD etc/fsck/setup.c, pass1.c, pass1b.c, pass2.
 | R-08 | Native | Pass 3 multiple detached roots | Read the shared leaf through four recovered roots from two parents in each original guest. The separate failure fixture also recovers 35 detached files. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [vax.py](../tests/vax.py) |
 | R-09 | Tested | Pass 3 retry after interruption | Nine write and eight flush failures on both RA81 selectors must each converge byte-for-byte on the uninterrupted repair. | [berkeley-reconnect.hpp](../tests/berkeley-reconnect.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
 | R-10 | Partial | Pass 3 disconnected cycles | Only recover roots with an unambiguous reachable old parent. Cycles and contradictory dot entries still stop repair. | [berkeley.hpp](../src/berkeley.hpp) |
-| R-11 | Partial | Lost+found space and naming | Use padded inode names and existing slack over multiple sectors. Refuse collisions and insufficient space. Missing directory creation and expansion remain open. | [berkeley.hpp](../src/berkeley.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
+| R-11 | Partial | Lost+found space and naming | Use padded inode names, existing slack and unused sectors in the audited last fragment. Refuse collisions and insufficient space. Creating a missing directory and allocating new blocks remain open. | [berkeley.hpp](../src/berkeley.hpp), [berkeley-tail.hpp](../tests/berkeley-tail.hpp), [berkeley.cpp](../tests/berkeley.cpp) |
 | R-12 | Native | Pass 4 single missing name | Read recovered nonempty file bytes in the original guests after reconnection. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | R-13 | Tested | Pass 4 multiple orphans | Exercise 35 detached files, collisions, media changes, a failed publication and a cold retry with intact data. | [berkeley.cpp](../tests/berkeley.cpp) |
-| R-14 | Partial | Pass 4 orphan eligibility | Nonempty regular files and block-backed symlinks need unambiguous claims. Empty, unusual or multiply damaged orphan cases remain open. | [berkeley.hpp](../src/berkeley.hpp) |
+| R-14 | Partial | Pass 4 orphan eligibility | Reconnect unambiguous single-link files and block-backed symlinks. Explicit repair can preserve an empty regular file with no allocation or pointers. Unusual or multiply damaged orphans remain open. | [writer.hpp](../src/writer.hpp), [berkeley.hpp](../src/berkeley.hpp), [berkeley-tail.hpp](../tests/berkeley-tail.hpp) |
 | R-15 | Native | Pass 4 link counts | Recount names and parent references and have the guests check the corrections. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | R-16 | Native | Pass 5 allocation summaries | Rebuild maps and totals and return the repaired volume for native verification. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | R-17 | Tested | Pass 5 byte comparison | Twelve independent damage cases on each of 21 images must restore every byte. Recheck the media before publishing repairs. | [berkeley.cpp](../tests/berkeley.cpp), [berkeley.sh](../tests/berkeley.sh) |
