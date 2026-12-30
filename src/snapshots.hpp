@@ -6,14 +6,24 @@
     // still-live pointer. New blocks and modified indirect paths are
     // private until the same commit that publishes the live edit.
     int freeze_snapshot(Stage&s){
-        u32 ino=field(1116);
-        if(!shared_snapshot||!ino)return ok;
-        if(field(1120))return unsupported;
+        if(!shared_snapshot)return ok;
+        // The oldest snapshots own the blocks that later views mark
+        // BLK_SNAP. Visit in time order so a displaced indirect block
+        // becomes BLK_NOCOPY in every younger snapshot, including a
+        // new view staged in this transaction.
+        u64 cursor=align(first_data(),R);
+        for(u32 pos=1116;pos<1196&&field(pos);pos+=4)
+            TRY(freeze_one(s,field(pos),cursor));
+        return ok;
+    }
+    int freeze_one(Stage&s,u32 ino,u64&cursor){
+        if(ino<3||ino>=slots()||!bit(s.inodes.p,ino))return corrupt;
+        const bool fresh=!allocated(ino);
         u8*p=s.table.p+128ull*ino;
         if(!(r32(p+100)&snapshot_flag))return corrupt;
         const u32 fan=B/4;
         const u64 blocks=ceildiv(total,R),end=r64(p+8)/B;
-        u64 stored=r32(p+104),cursor=align(first_data(),R);
+        u64 stored=r32(p+104);
         Buffer data;TRY(data.alloc(h,B,false));
         auto store=[&](u8*ptr,const u8*payload){
             for(;cursor+R<=total;cursor+=R){
@@ -29,8 +39,12 @@
             if(j>=end)return ok;
             const u32 f=r32(ptr);
             if(!level){
+                if(f==2&&j<total/R&&bit(s.retire.p,j*R)){
+                    for(u32 k=1;k<R;k++)if(!bit(s.retire.p,j*R+k))return corrupt;
+                    w32(ptr,1);changed=true;
+                }
                 if(f)return ok;
-                if(j>=blocks)return corrupt;
+                if(fresh||j>=blocks)return corrupt;
                 if(cancelled(h))return busy;
                 const u32 amount=min(B,u64(total)*F-j*B);
                 if(amount<B)memset(data.p+amount,0,B-amount);
@@ -39,7 +53,10 @@
                 TRY(store(ptr,data.p));changed=true;return ok;
             }
             if(!f)return unsupported;
-            TRY(valid(f,R));
+            if(fresh){
+                if(f%R||f>total-R)return corrupt;
+                for(u32 k=0;k<R;k++)if(!isfree(f+k)||bit(s.map.p,f+k))return corrupt;
+            }else TRY(valid(f,R));
             Buffer page;TRY(page.alloc(h,B,false));TRY(read(u64(f)*F,page.p,B));
             bool replace=false;const u64 step=span/fan;
             for(u32 k=0;k<fan&&j+k*step<end;k++)
@@ -56,7 +73,7 @@
     }
     int snapshot_create(const char*label,u64*id){
         if(!label||!*label||!id)return invalid;
-        if(shared_snapshot||journalled())return unsupported;
+        if(journalled())return unsupported;
         u32 slot=1116;
         while(slot<1196&&field(slot))slot+=4;
         if(slot==1196)return full;
@@ -222,7 +239,6 @@
         TRY(audit(false));
         u32 last=1116;
         while(last<1192&&field(last+4))last+=4;
-        if(last!=1116&&shared_snapshot)return unsupported;
         u32 slot=1116;while(slot<last&&field(slot)!=id)slot+=4;
         Stage s;TRY(prepare(s));u8*p=s.table.p+id*128;
         if(!(r32(p+100)&snapshot_flag)||r16(p+2)!=1)return corrupt;
@@ -242,7 +258,9 @@
             if(r32(ptr)>2)retire(s,r32(ptr),R);
             return ok;
         },[&](u8*ptr,u8*){retire(s,r32(ptr),R);return ok;}));
-        TRY(detach_snapshot(s,slot,last));
+        // The group freeze pass handles these markers itself when a
+        // shared view survives. Otherwise update the saved pages here.
+        if(!shared_snapshot)TRY(detach_snapshot(s,slot,last));
         TRY(names(s,parent,name,0,nullptr));
         auto generation=r32(p+108);memset(p,0,128);w32(p+108,generation);
         mark(s.inodes.p,id,false);

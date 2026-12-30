@@ -161,4 +161,16 @@ umount "$mnt"
 attached=0
 check
 detach
+cp returned/snap.img returned/snap-group.img
+device=$(mdconfig -a -t vnode -f "$PWD/returned/snap-group.img")
+mount -t ufs "/dev/$device" "$mnt"
+attached=1
+mksnap_ffs "$mnt/second"
+printf latest > "$mnt/plain"
+sync
+umount "$mnt"
+attached=0
+check
+detach
+gzip -1 returned/snap-group.img
 gzip -1 returned/snap.img

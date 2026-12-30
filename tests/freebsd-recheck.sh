@@ -205,3 +205,39 @@ for image in returned/many-*.img;do
     done
     echo "FreeBSD verified two distinct snapshot generations and oldest-first removal on $image"
 done
+
+# FreeBSD created both views with an overlapping indirect data block.
+# Read each back after the provider changed that data and the kernel
+# subsequently changed it again. Remove the younger snapshot first.
+for image in returned/pair-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(cat "$mnt/plain")" = edited
+    test "$(dd if="$mnt/shared" bs=1 skip=524288 count=7 2>/dev/null)" = newdata
+    printf kernel3 | dd of="$mnt/shared" bs=1 seek=524288 conv=notrunc
+    sync
+    for name in second point;do
+        dd if="$mnt/$name" of="/tmp/view-$name.img" bs=1m count=64
+        rm "$mnt/$name"
+    done
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    for name in second point;do
+        device=$(mdconfig -a -t vnode -f "/tmp/view-$name.img" -o readonly)
+        mount -t ufs -o ro "/dev/$device" "$mnt"
+        mounted=1
+        if [ "$name" = point ];then
+            test "$(cat "$mnt/plain")" = before
+        else
+            test "$(cat "$mnt/plain")" = 'after!'
+        fi
+        test "$(dd if="$mnt/shared" bs=1 skip=524288 count=7 2>/dev/null)" = olddata
+        detach
+        rm "/tmp/view-$name.img"
+    done
+    echo "FreeBSD verified both kernel snapshots after provider and kernel edits on $image"
+done
