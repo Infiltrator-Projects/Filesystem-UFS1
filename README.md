@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.78
+## C++20 Common V2 provider 1.0.79
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -25,6 +25,7 @@ The [Common V2 specification](docs/FILESYSTEM_COMMON_ABI_V2.md) and unmodified p
 | Group | Operations |
 | --- | --- |
 | CORE | Probe, mount, unmount, stat, enumerate, read, create, write, remove, rename, truncate |
+| HANDLES | Open and close regular files and directory cursors, positioned I/O, resize and sync |
 | VOLUME | Query, get or set label, sync, offline growth, check, limited repair, scrub, trim and format |
 | ALLOCATION | Partition-relative ranges, including partial pages |
 | DEFRAG | Map, plan, execute, verify, release and recover |
@@ -75,9 +76,15 @@ After an interruption, open the exclusive volume and explicitly repeat SNAPSHOTS
 
 The writer flushes and verifies the body and the restored alternates before retiring the retained sector. If it stops after that sector and before the clean primary, explicit repair can finish publication after checking matching alternates and independently auditing the restored volume. No private marker is added. The tests interrupt six barriers and three individual transfers, compare cold retries against uninterrupted images and return a recovered volume to FreeBSD. A torn source, missing copy or conflicting evidence can prevent recovery. Ordinary UFS1 data has no general checksum. The separate fixed-group profile is described below.
 
+### Open files
+
+An open token belongs to one mounted volume. It follows the inode through renames and surviving hard links. Unlinking or replacing the last name sets the native link count to zero. The inode remains allocated and readable or writable through its original handles. The final close truncates it and returns its storage. Reusing the pathname never redirects an existing handle. FreeBSD retains its dirty state while zero-link files are held. Berkeley keeps its original superblock and inode spare fields. The host must close its tokens before unmount, volume resize or snapshot changes. A cancelled final close can be retried.
+
+Directory cursors retain their place on a short name buffer. Removing a directory in use by a cursor returns busy. Berkeley NOFOLLOW rejects symlinks at any position. The provider offers offline handles only. It does not implement text locks, live pipe endpoints or coherent mapped I/O. Abrupt host termination with live zero-link files may require native recovery.
+
 ### Native quota accounting
 
-The existing host options for `ufs1` accept the exact ASCII bytes `userquota`, `groupquota` or `userquota,groupquota`, excluding a trailing NUL. Without an explicit option all three names remain ordinary files. Use a clean, exclusive volume and existing, fully allocated tables with room for all IDs. Mounting with quota options requires one root-owned regular file with a single link per enabled class. The driver refuses direct changes to these files during the quota mount.
+The existing host options for `ufs1` accept the exact ASCII bytes `userquota`, `groupquota` or `userquota,groupquota`, excluding a trailing NUL. Without an explicit option all three names remain ordinary files. Use a clean, exclusive volume with an existing account table for each selected class. Mounting with quota options requires one root-owned regular file with a single link per enabled class. The driver refuses direct file writes to these tables during the quota mount.
 
 | Family | Account file | On-disk policy |
 |---|---|---|
@@ -86,7 +93,18 @@ The existing host options for `ufs1` accept the exact ASCII bytes `userquota`, `
 
 The driver counts allocated inodes and sectors once per inode and stages updated usage with the new inode table. It checks both user and group limits before publishing either file. Changing an owner transfers its charges. FreeBSD grace durations come from record zero and default to seven days. ID zero is accounted separately and exempt from enforcement. The Berkeley format records remaining login warnings. An offline file edit does not consume a login.
 
-This implementation handles tables up to 16 MB apiece. It does not extend a table for an absent ID, operate with active snapshots, grow the filesystem under quota enforcement or implement kernel privilege and login services. The FreeBSD guest uses its own quota library only as a test oracle. The driver has no such dependency.
+The driver grows tables up to 16 MB apiece. The new storage, including indirect blocks, is charged to the database owner. The driver plans both tables before publishing either. Tables are materialised densely on accounting updates. Active snapshots, online privilege services and filesystem growth during quota enforcement remain unsupported.
+
+On an exclusive Berkeley user quota mount, use the metadata property interface on `/quotas` with flag zero. Substitute the decimal user ID from 0 through 65535 for `N`. All integer fields use VAX byte order. These calls operate on the original quota file. They do not create named attributes.
+
+| Property | Request | Native data |
+|---|---|---|
+| `system.ufs1.quota.N` | Read or replace a record | 20 bytes in the original dqblk layout |
+| `system.ufs1.setduse.N` | Set usage | Two-byte inode count, two padding bytes, four-byte block count |
+| `system.ufs1.setwarn.N` | Set remaining warnings | Block and inode counters, one byte each |
+| `system.ufs1.dowarn.N` | Apply one login warning event | No input bytes. Decrement each exhausted soft limit's nonzero counter and reset counters below the limit to three. Read the record to obtain the new counters. |
+
+The caller controls authorisation and delivery of terminal messages. See the original [4.3BSD quota interface](https://github.com/dspinellis/unix-history-repo/blob/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src/sys/sys/quota_sys.c) and [warning rules](https://github.com/dspinellis/unix-history-repo/blob/e7fc404b85bcd41c7723bb05136cd36bade9eae7/usr/src/sys/sys/quota_subr.c). The FreeBSD guest uses its own quota library only as a test oracle. The driver has no such dependency.
 
 ### Offline FreeBSD UFS1 growth
 
@@ -175,7 +193,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.78-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.79-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

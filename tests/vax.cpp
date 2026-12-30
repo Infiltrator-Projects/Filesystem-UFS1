@@ -71,7 +71,10 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         IfsFsMetadataV2 owner{};owner.structure_bytes=sizeof owner;
         OK(m->get(v,"/charged",&owner));REQUIRE(owner.owner==7);
         u8 row[20]{};OK(c->read(v,"/quotas",7*20,row,20));
-        REQUIRE(row[16]==1&&!row[17]&&row[8]==fragment/512&&row[18]==3&&row[19]==3);
+        REQUIRE(row[16]==1&&!row[17]&&row[8]==fragment/512&&row[18]==3&&row[19]==2);
+        OK(c->read(v,"/quotas",4096*20,row,20));
+        REQUIRE(row[0]==64&&row[4]==32&&row[18]==3&&row[19]==3);
+        verify("/handle","replacement");
         verify("/renamed","surviving-data\n");verify("/kept","old-name\n");
         device("/devb",true,false);device("/devc",false,false);
         OK(c->stat(v,"/socketlink",&entry));REQUIRE(entry.type==IFS_FS_ENTRY_SOCKET);
@@ -166,15 +169,46 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool fina
         OK(c->rename(v,"/original","/renamed"));
         device("/devc",false,true);device("/devb",true,true);
         OK(c->create(v,"/socketnode",IFS_FS_ENTRY_SOCKET));
+        auto f=(const IfsFsHandlesV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_HANDLES);
+        REQUIRE(f);void*old=nullptr;u32 wrote=0;
+        OK(f->open(v,"/handle",IFS_FS_OPEN_READ|IFS_FS_OPEN_WRITE|IFS_FS_OPEN_CREATE,&old));
+        OK(f->pwrite(v,old,0,"unlinked",8,&wrote));REQUIRE(wrote==8);
+        OK(c->remove(v,"/handle"));OK(c->create(v,"/handle",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/handle",0,"replacement",11));
+        char held[8];OK(f->pread(v,old,0,held,8,&wrote));
+        REQUIRE(wrote==8&&!std::memcmp(held,"unlinked",8));OK(f->close(v,old));
         // Compile with the guest's own compiler, headers and libc on a
         // disposable RA81. Binding a local pathname leaves a socket inode.
-        constexpr char source[]=R"bsd(#include <sys/types.h>
+        constexpr char source[]=R"bsd(#include <sys/param.h>
+#include <sys/quota.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 struct sockaddr_un name;
 main()
 {
-        int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+        int fd, second;
+        struct dqblk q;
+        char b[12];
+        fd = open("quotas",0);
+        if (fd < 0 || sizeof(q) != 20) exit(2);
+        if (lseek(fd,7L * sizeof(q),0) != 140 ||
+            read(fd,&q,sizeof(q)) != sizeof(q) ||
+            q.dqb_curinodes != 1 || !q.dqb_curblocks ||
+            q.dqb_bwarn != 3 || q.dqb_iwarn != 2) exit(3);
+        if (lseek(fd,4096L * sizeof(q),0) != 81920 ||
+            read(fd,&q,sizeof(q)) != sizeof(q) ||
+            q.dqb_bhardlimit != 64 || q.dqb_bsoftlimit != 32 ||
+            q.dqb_bwarn != 3 || q.dqb_iwarn != 3) exit(4);
+        close(fd);
+        fd = open("handle",0);
+        if (fd < 0 || unlink("handle")) exit(5);
+        second = creat("handle",0644);
+        if (second < 0 || read(fd,b,11) != 11 ||
+            bcmp(b,"replacement",11) || write(second,b,11) != 11) exit(6);
+        close(second);
+        close(fd);
+        puts("quota and last close");
+        fd = socket(AF_UNIX, SOCK_DGRAM, 0);
         if (fd < 0) { perror("socket"); exit(1); }
         name.sun_family = AF_UNIX;
         strcpy(name.sun_path, "guestnode");
@@ -198,6 +232,8 @@ main()
         owner.mask=IFS_FS_METADATA_OWNER;owner.owner=7;OK(m->set(v,"/charged",&owner));
         OK(c->write(v,"/charged",0,"quota-data\n",11));
         REQUIRE(m->set(v,"/renamed",&owner)==IFS_FS_ACCESS);
+        OK(m->set_xattr(v,"/quotas","system.ufs1.dowarn.7",nullptr,0,0));
+        OK(m->set_xattr(v,"/quotas","system.ufs1.quota.4096",rows+7*20,20,0));
     }
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
     if(prepare)verify("/alias","from-provider\n");

@@ -273,7 +273,9 @@
             }
             return flush();
         }
-        sb.p[209]=clean;
+        // Never advertise a clean FreeBSD unmount while a zero-link
+        // inode still has a live descriptor. Berkeley has no such flag.
+        sb.p[209]=clean&&!held_unlinked;
         for(u32 g=primary?1u:groups;g-->0;){
             const u64 pos=primary?super:(base(g)+sblk)*F;
             w64(sb.p+992,pos);TRY(write(pos,sb.p,super));
@@ -529,7 +531,9 @@
                 }else if(special)return corrupt;
                 order[detached++]=i;refs[i]=1;
             }
-            if(allocated(i)!=bool(refs[i]||orphan))return corrupt;
+            const bool held_here=held_unlinked&&!refs[i]&&held_without_name(i);
+            if(held_here&&(r16(p+2)||(r16(p)&0170000)!=0100000))return corrupt;
+            if(allocated(i)!=bool(refs[i]||orphan||held_here))return corrupt;
             if(!allocated(i)){if(r16(p))return unsupported;continue;}
             if(observed&&r16(p+2)!=refs[i]){
                 if(!refs[i]||refs[i]>32767||r16(p+2)>32767)return corrupt;
@@ -717,6 +721,9 @@
         return stale?corrupt:ok;
     }
     int check(){
+        // A fresh mount cannot know which zero-link inodes this lease
+        // holds. Recheck all references and block claims with its pins.
+        if(held_unlinked)return audit(false);
         Host ro=h;ro.capabilities=(h.capabilities&~(IFS_FS_HOST_DURABLE|IFS_FS_HOST_DISCARD))|IFS_FS_HOST_READ_ONLY;
         ro.write_at=nullptr;ro.flush=nullptr;ro.discard=nullptr;
         Volume image(ro);TRY(image.open());return image.audit(false);
@@ -818,7 +825,11 @@
     }
     // All edits stage a new inode table and reserve the destination
     // fragments in memory before modifying the live allocation map.
-    struct Stage {Buffer table,map,inodes,retire,small_root,snapshot_pages;};
+    struct Stage {
+        Buffer table,map,inodes,retire,small_root,snapshot_pages;
+        u32 retain_inode=0,release_inode=0;
+        bool quota_edit=false;
+    };
 #include "quotas.hpp"
 #include "salvage.hpp"
     int prepare(Stage&s){
@@ -848,7 +859,7 @@
     }
     int commit(Stage&s,bool relocation){
         if(cancelled(h))return busy;
-        if(accounting_enabled()&&!relocation)TRY(charge_quotas(s));
+        if(accounting_enabled()&&!relocation&&!s.quota_edit)TRY(charge_quotas(s));
         if(shared_snapshot&&field(1116)){
             if(relocation)return unsupported;
             TRY(freeze_snapshot(s));if(cancelled(h))return busy;
@@ -878,7 +889,13 @@
         for(u32 j=0;j<ceildiv(total,8);j++)s.map.p[j]|=s.retire.p[j];
         scatter(s.map.p);
         TRY(counts());TRY(flush());
+        if(s.retain_inode){
+            ++held_unlinked;
+            for(auto f=opened;f;f=f->next)if(f->ino==s.retain_inode)f->unlinked=true;
+        }
+        if(s.release_inode)--held_unlinked;
         TRY(publish(true,false));TRY(publish(true,true));
+        for(auto&q:quotas)if(q.ino)q.bytes=r64(s.table.p+128ull*q.ino+8);
         shared_snapshot=failed=false;return ok;
     }
     // Berkeley keeps a reserved word after each signed second. FreeBSD
@@ -1013,7 +1030,7 @@
     // No pointer or free-space changes when the write is inside a file.
     // The exclusive mount has already verified all inode block ownership.
     int overwrite(const Node&node,const Change&ch,u8*p,u64 stamp){
-        if(node.type!=file||!r16(p+2))return unsupported;
+        if(node.type!=file||(!r16(p+2)&&!held_without_name(node.id)))return unsupported;
         if(cancelled(h))return busy;
         failed=true;TRY(publish(false,true));
         u64 at=ch.offset;
@@ -1060,9 +1077,16 @@
     }
     int retire_name(Stage&s,const Node&n,u64 stamp){
         u8*p=s.table.p+n.id*128ull;
-        if(n.type==dir)TRY(entries(n,[](u32,const char*){return denied;}));
+        if(n.type==dir){
+            if(held(n.id))return busy;
+            TRY(entries(n,[](u32,const char*){return denied;}));
+        }
         if(n.type!=dir&&r16(p+2)>1){
             w16(p+2,r16(p+2)-1);inode_clock(p,32,stamp);
+        }else if(n.type==file&&held(n.id)){
+            if(r16(p+2)!=1||s.retain_inode)return corrupt;
+            s.retain_inode=n.id;
+            w16(p+2,0);inode_clock(p,32,stamp);
         }else{
             if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&(classic||n.size>=60)))
                 TRY(resize(s,p,0,{Edit::unlink,nullptr}));
@@ -1070,7 +1094,17 @@
         }
         return ok;
     }
-    int change(const Change&ch,bool internal=false){
+    int release_inode(const Open&f){
+        if(!held_unlinked||!f.unlinked||held(f.ino,&f)||!allocated(f.ino))return corrupt;
+        if(plan_id||cancelled(h))return busy;
+        Stage s;TRY(prepare(s));
+        auto p=s.table.p+128ull*f.ino;
+        if((r16(p)&0170000)!=0100000||r16(p+2)||(!classic&&r32(p+108)!=f.generation))return corrupt;
+        TRY(resize(s,p,0,{Edit::unlink,nullptr}));
+        mark(s.inodes.p,f.ino,false);clear_inode(p);
+        s.release_inode=f.ino;return commit(s,false);
+    }
+    int change(const Change&ch,bool internal=false,u32 ino=0){
         if(!classic&&!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
         const u64 stamp=now(h);if(!clock_fits(stamp))return invalid;
         const bool symbolic=ch.op==Edit::symlink;
@@ -1090,10 +1124,12 @@
         }
         if(internal)mode=folder?0040700:0100600;
         if(symbolic&&(!ch.to||!*ch.to||len(ch.to)>=1024))return invalid;
-        if(!ch.path||*ch.path!='/'||!ch.path[1])return invalid;
+        if(ino){
+            if(!held(ino)||(ch.op!=Edit::write&&ch.op!=Edit::shrink))return invalid;
+        }else if(!ch.path||*ch.path!='/'||!ch.path[1])return invalid;
         u32 parent=0;
-        Node n;int status=find(ch.path,n,&parent,ch.op==Edit::write||ch.op==Edit::shrink);
-        const char*leaf=ch.path+1;
+        Node n;int status=ino?node(ino,"",n):find(ch.path,n,&parent,ch.op==Edit::write||ch.op==Edit::shrink);
+        const char*leaf=ino?"":ch.path+1;
         for(const char*t=leaf;*t;t++)if(*t=='/')leaf=t+1;
         if(create){
             if(!status)return exists;

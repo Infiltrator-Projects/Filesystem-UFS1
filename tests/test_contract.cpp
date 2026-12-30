@@ -541,6 +541,7 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
 #include "berkeley-tail.hpp"
 #include "berkeley-salvage.hpp"
 #include "berkeley-limits.hpp"
+#include "handles.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
@@ -548,9 +549,10 @@ int main(int argc,char**argv){
     const u64 groups=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA)|
-        IFS_FS_GROUP_BIT(IFS_FS_GROUP_SNAPSHOTS);
+        IFS_FS_GROUP_BIT(IFS_FS_GROUP_SNAPSHOTS)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_HANDLES);
     REQUIRE(driver.api->group_mask==groups);
-    REQUIRE(!driver.api->query_group(IFS_FS_GROUP_HANDLES,2,2));
+    REQUIRE(driver.api->query_group(IFS_FS_GROUP_HANDLES,2,2));
+    for(u32 variant:{1u,2u,3u,4u})handle_tests(driver,variant);
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_STREAMS,2,2));
     REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
     test_resize(driver);

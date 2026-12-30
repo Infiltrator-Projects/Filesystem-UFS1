@@ -5,8 +5,8 @@ Reviewed 31 December 2026. **Full original-system compatibility remains open.** 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | Native | 37 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
-| Tested | 50 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 26 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Tested | 51 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
+| Partial | 25 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
 | Open | 3 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 116 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
@@ -69,13 +69,13 @@ Use sys/h/inode.h (icommon, dinode and IFMT), sys/h/dir.h (direct, DIRSIZ, DIRBL
 | I-11 | Native | Historical directory entries | The native kernel reads old 16-bit name lengths, traverses dot entries and edits variable records on 512-byte boundaries. | [vax.py](../tests/vax.py), [vax.cpp](../tests/vax.cpp) |
 | I-12 | Tested | Names and path traversal | Byte names through 255, 1023-byte paths, slash and dot handling, relative and absolute symlink expansion, eight-link budget, loops, dangling targets, final link metadata and moves through aliases. The host boundary rejects attempts to leave root. | [namei.hpp](../src/namei.hpp), [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [vax.py](../tests/vax.py) |
 | I-13 | Native | Directory creation and moves | Move a file from a native-created subdirectory and verify a second rename under the guest kernel. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
-| I-14 | Partial | Directory deletion and rename conflicts | Replace files or empty directories in one staged edit and retain surviving hard links. Refuse mixed types, nonempty directories and descendant moves. Concurrent kernel semantics remain unqualified. | [writer.hpp](../src/writer.hpp), [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [flags-time.hpp](../tests/flags-time.hpp), [vax.cpp](../tests/vax.cpp) |
+| I-14 | Partial | Directory deletion and rename conflicts | Stage replacement, retain an unlinked open regular inode to last close, and protect names against type mismatch, nonempty removal and descendant moves. An active directory cursor still blocks deletion. | [writer.hpp](../src/writer.hpp), [handles.hpp](../src/handles.hpp), [handles.hpp](../tests/handles.hpp), [vax.cpp](../tests/vax.cpp) |
 | I-15 | Native | Long-form symbolic links | The VAX resolves a block-backed provider link. No modern inline link encoding is used. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | I-16 | Tested | Hard-link ceiling | Reach 32767 names on one inode. Reject the next link without writes and test removal, reuse and a cold audit. Both Berkeley kernels use a signed short, with no separate EMLINK test in their link paths. Overflow is refused. | [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [writer.hpp](../src/writer.hpp) |
 | I-17 | Native | Block and character devices | Both VAX kernels decoded, removed and recreated the two device records on both media origins. The provider verified type, major and minor on return. No I/O was issued to the devices. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | I-18 | Native | Socket inodes | 4.2BSD and 4.3BSD each compiled a local datagram socket test and bound a pathname on both volume origins. Guest hard links and the provider-created socket survive a full native check and provider remount. | [vax.cpp](../tests/vax.cpp), [vax.py](../tests/vax.py) |
 | I-19 | Tested | Later features on original media | Reject FIFO creation, modern ACLs, xattrs, volume labels and snapshots without writes. | [berkeley.cpp](../tests/berkeley.cpp) |
-| I-20 | Partial | Historical disk quotas | Opt-in accounting updates 20-byte per-user records, checks limits and exhausted warning counters and resets warnings on return below quota. No login warning service or dynamic growth of the database. | [quotas.hpp](../src/quotas.hpp), [quotas.hpp](../tests/quotas.hpp), [vax.cpp](../tests/vax.cpp) |
+| I-20 | Tested | Historical disk quotas | VAX 20-byte quotas, hard and soft limits, ownership, warning counters, explicit usage, warning and login events and table growth through UID 65535. The host supplies login events and terminal output. | [quotas.hpp](../src/quotas.hpp), [quotas.hpp](../tests/quotas.hpp), [vax.cpp](../tests/vax.cpp) |
 
 ## Original fsck phases and recovery
 
@@ -125,7 +125,7 @@ Compare ffs/fs.h, ufs/dinode.h, ufs/dir.h, ffs_alloc.c, ffs_balloc.c, ufs_bmap.c
 | F-14 | Partial | Inode flags | Accept the FreeBSD UFS user flag mask, protect immutable, append-only and no-unlink entries during opt-in rename replacement, and preserve system flags. Privileged system flag changes and live jail or securelevel checks remain outside this offline path. | [writer.hpp](../src/writer.hpp), [flags-time.hpp](../tests/flags-time.hpp), [softupdates.cpp](../tests/softupdates.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
 | F-15 | Tested | Special file identity | Create FIFO, socket and device records. Preserve device number bits within the checked encoding. | [attributes.cpp](../tests/attributes.cpp), [writer.hpp](../src/writer.hpp) |
 | F-16 | Partial | Tuning and labels | Support labels and selected format flags. No complete in-place equivalent of tunefs for changing all superblock options. | [provider.cpp](../src/provider.cpp) |
-| F-17 | Partial | Quota files and limits | FreeBSD created and verified user and group limits and charges on both builds. Legacy and QUOTA64 records, owner transfers and grace deadlines have fixtures. Dynamic table expansion, snapshots and online policy remain open. | [quotas.hpp](../src/quotas.hpp), [quotas.hpp](../tests/quotas.hpp), [freebsd-quota.c](../tests/freebsd-quota.c), [newfs-edit.cpp](../tests/newfs-edit.cpp) |
+| F-17 | Partial | Quota files and limits | FreeBSD checked charges and limits for both builds. Test expansion beyond direct blocks in both byte orders and both database formats including denied simultaneous user and group changes. Active snapshots, tables above 16 MB and online policy remain open. | [quotas.hpp](../src/quotas.hpp), [quotas.hpp](../tests/quotas.hpp), [freebsd-quota.c](../tests/freebsd-quota.c), [newfs-edit.cpp](../tests/newfs-edit.cpp) |
 | F-18 | Partial | Growth in place | FreeBSD formatted 64 MB. Both builds grew that volume to 96 MB. FreeBSD allocated 70 MB and rechecked the filesystem. Moving the cylinder summary or growing with snapshots is unsupported. | [growth.hpp](../src/growth.hpp), [resize.hpp](../tests/resize.hpp), [newfs-edit.cpp](../tests/newfs-edit.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
 | F-19 | Open | Other vendor variants | No separate OS qualification for SunOS, NetBSD, OpenBSD or other vendor-specific UFS1 layouts. | [volume.hpp](../src/volume.hpp) |
 
@@ -192,7 +192,7 @@ The VAX disklabel and host GPT are outside the UFS1 partition. Retaining them, b
 | H-02 | Tested | EFI file access | Boot the EFI test payload and kernel through the same module in QEMU and OVMF. | [uefi.sh](../tests/uefi.sh) |
 | H-03 | Open | Physical firmware and installed root | No physical firmware qualification or complete new native root installation through this driver. | [uefi.sh](../tests/uefi.sh) |
 | H-04 | Tested | Partition isolation | Test partition bounds and GPT publication separately from the original filesystem layout. | [gpt.hpp](../src/gpt.hpp), [test_contract.cpp](../tests/test_contract.cpp) |
-| H-05 | Partial | Open files and kernel services | The offline host has no process file table, text-busy state, live pipe endpoints, mmap coherence or kernel locking model. Kernel API parity is unverified. | [provider.cpp](../src/provider.cpp) |
+| H-05 | Partial | Open files and kernel services | Open inode and directory tokens, positioned I/O, last-link retention, replacement, cancelled close, sync and stale token tests. The kernel locking model, text-busy state, live pipes and coherent mapped I/O remain unverified. | [handles.hpp](../src/handles.hpp), [handles.hpp](../tests/handles.hpp), [vax.cpp](../tests/vax.cpp) |
 
 ## Reproducing the assessment
 

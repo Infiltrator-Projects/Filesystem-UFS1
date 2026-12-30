@@ -166,6 +166,7 @@ int main(void)
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA) |
+                           IFS_FS_GROUP_BIT(IFS_FS_GROUP_HANDLES) |
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_SNAPSHOTS) |
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)));
     const IfsFsFormatProfileOpsV2 *profile=(const IfsFsFormatProfileOpsV2 *)

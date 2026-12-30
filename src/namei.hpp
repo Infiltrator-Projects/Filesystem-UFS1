@@ -2,7 +2,7 @@
     // Berkeley namei. The original MAXPATHLEN includes the NUL. The
     // symlink budget applies to the whole lookup, including expansions
     // in the middle of a relative target. The volume is the host root.
-    int bsd_find(const char*path,Node&n,u32*parent,bool follow_last)const{
+    int bsd_find(const char*path,Node&n,u32*parent,bool follow_last,bool nofollow=false)const{
         if(len(path)>=1024)return invalid;
         if(parent){
             const char*leaf=path+1;
@@ -41,6 +41,7 @@
             if(parent)*parent=containing;
             if(!found)return *rest&&parent?invalid:missing;
             Node next;TRY(node(found,name,next));
+            if(nofollow&&next.type==IFS_FS_ENTRY_LINK)return unsupported;
             if(next.type!=IFS_FS_ENTRY_LINK||(!*rest&&!follow_last)){
                 n=next;continue;
             }

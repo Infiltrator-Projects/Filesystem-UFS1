@@ -59,6 +59,7 @@ static int mount(const Host*h,void**out,Info*info){
 }
 static int unmount(void*handle){
     LEASE;
+    if(v.opened)return busy;
     const Host h=v.h;int rc=v.failed?io:ok;
     *slot={};v.~Volume();h.release(h.context,&v);return rc;
 }
@@ -117,7 +118,7 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
     if(flags)return unsupported;
     ACTIVE;
     if(readonly(v.h))return denied;
-    if(v.plan_id||cancelled(v.h))return busy;
+    if(v.opened||v.plan_id||cancelled(v.h))return busy;
     if(v.accounting_enabled())return unsupported;
     if(!bytes||bytes>v.h.volume_bytes||bytes%v.h.logical_sector_bytes)return invalid;
     // Prepare and validate against fresh on-disk structures. Keep the
@@ -195,7 +196,7 @@ static int plan(void*handle,const char*path,u32 policy,void**out){
     if(!out)return invalid;
     *out=nullptr;if(policy!=0&&policy!=10)return invalid;
     ACTIVE;
-    if(v.plan_id||next_id==UINTPTR_MAX||cancelled(v.h))return busy;
+    if(v.held_unlinked||v.plan_id||next_id==UINTPTR_MAX||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));int rc=v.plan(n,policy);
     if(rc){v.clear_plan();return rc;}
     v.plan_id=++next_id;v.executed=false;*out=(void*)next_id;return ok;
@@ -346,7 +347,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     if(!key||(!out&&capacity))return invalid;
     ACTIVE;Node n;TRY(v.find(path,n));
     if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
-        if(v.classic)return unsupported;
+        if(v.classic)return v.get_quota(n,key,out,capacity,size);
         if(equal(key,Volume::access_key)&&!(v.field(1312)&Volume::nfs4_flag))return v.read_acl(n,out,capacity,size);
         return v.fetch_slot(n,key,out,capacity,size);
     }
@@ -362,7 +363,7 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
-    if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.classic?unsupported:v.put_property(n,key,data,size);
+    if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.classic?v.set_quota(n,key,data,size):v.put_property(n,key,data,size);
     if(!data||size!=sizeof(IfsFsDeviceNumberV2))return invalid;
     IfsFsDeviceNumberV2 number;memcpy(&number,data,sizeof number);
     return v.device(n,number,true);
@@ -395,14 +396,14 @@ static int snapshot_create(void*handle,const char*name,u64*id){
     if(!id)return invalid;
     *id=0;ACTIVE;
     if(readonly(v.h))return denied;
-    if(v.plan_id||cancelled(v.h))return busy;
+    if(v.opened||v.plan_id||cancelled(v.h))return busy;
     if(v.accounting_enabled())return unsupported;
     return v.snapshot_create(name,id);
 }
 static int snapshot_remove(void*handle,u64 id){
     ACTIVE;
     if(readonly(v.h))return denied;
-    if(v.plan_id||cancelled(v.h))return busy;
+    if(v.opened||v.plan_id||cancelled(v.h))return busy;
     return v.snapshot_remove(id);
 }
 static int snapshot_revert(void*handle,u64 id,u32 flags){
@@ -411,12 +412,13 @@ static int snapshot_revert(void*handle,u64 id,u32 flags){
     if(v.failed)return io;
     if(!v.retry_rows.p)TRY(v.available());
     if(readonly(v.h))return denied;
-    if(v.plan_id||cancelled(v.h))return busy;
+    if(v.opened||v.plan_id||cancelled(v.h))return busy;
     return v.snapshot_revert(id);
 }
 constexpr IfsFsSnapshotOpsV2 snapshots{{2,sizeof(snapshots),IFS_FS_GROUP_SNAPSHOTS,0,IFS_FS_SNAPSHOT_ALL},
     snapshot_list,snapshot_create,snapshot_remove,snapshot_revert};
-constexpr const Group*groups[]={&snapshots.header,&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
+#include "handles.hpp"
+constexpr const Group*groups[]={&handles.header,&snapshots.header,&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
 #ifdef NATIVE_MODE
  &metadata.header
 #endif

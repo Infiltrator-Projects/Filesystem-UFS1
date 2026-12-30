@@ -38,7 +38,7 @@ clean:
 	rm -rf build
 
 .PHONY: benchmark exchange packages run
-$(B)/test_contract: tests/test_contract.cpp tests/flags-time.hpp tests/berkeley-orphan.hpp tests/berkeley-tail.hpp tests/berkeley-salvage.hpp tests/resize.hpp tests/quotas.hpp tests/berkeley-limits.hpp tests/maintenance.hpp tests/host.hpp $(SO)
+$(B)/test_contract: tests/test_contract.cpp tests/handles.hpp tests/flags-time.hpp tests/berkeley-orphan.hpp tests/berkeley-tail.hpp tests/berkeley-salvage.hpp tests/resize.hpp tests/quotas.hpp tests/berkeley-limits.hpp tests/maintenance.hpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/historical: tests/historical.cpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"

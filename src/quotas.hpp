@@ -95,35 +95,117 @@
         }
         return ok;
     }
-    // Plan both limits before publishing either database. The file must
-    // be preallocated and retain its block charge when repacked.
+    // The largest supported table needs at most double indirection.
+    // Include all indirect blocks in the database owner's own usage.
+    u64 quota_sectors(u32 bytes)const{
+        const u64 n=ceildiv(bytes,B),fan=B/4;
+        if(n<=12)return ceildiv(bytes,F)*(F/512);
+        const u64 indirect=1+(n>12+fan?1+ceildiv(n-12-fan,fan):0);
+        return (n+indirect)*(B/512);
+    }
     int charge_quotas(Stage&s){
         Buffer prior;TRY(table(prior));
-        Buffer images[2];bool changed[2]{};
-        for(u32 kind=0;kind<2;kind++){
-            auto&q=quotas[kind];if(!q.ino)continue;
+        Buffer images[2];bool changed[2]{};u32 sizes[2]{};
+        // Determine both final database sizes before computing either
+        // set of charges. The group of a quota file need not be zero.
+        for(u32 k=0;k<2;k++){
+            auto&q=quotas[k];if(!q.ino)continue;
             auto p=s.table.p+128ull*q.ino;
             if(!bit(s.inodes.p,q.ino)||!same(p,prior.p+128ull*q.ino,128))return denied;
-            Buffer usage;TRY(usage.alloc(h,2ull*q.rows()*sizeof(Usage)));
-            auto before=(Usage*)usage.p,after=before+q.rows();
-            TRY(collect_usage(prior.p,nullptr,kind,before,q.rows()));
-            TRY(collect_usage(s.table.p,s.inodes.p,kind,after,q.rows()));
-            Node n;TRY(node(q.ino,"",n));
-            if(n.size!=q.bytes)return corrupt;
-            auto&img=images[kind];TRY(img.alloc(h,q.bytes,false));TRY(data(n,0,img.p,q.bytes));
-            for(u32 i=0;i<q.rows();i++){
+            sizes[k]=q.bytes;
+            for(u32 i=2;i<slots();i++)for(u32 pass=0;pass<2;pass++){
+                if(!(pass?bit(s.inodes.p,i):allocated(i)))continue;
+                auto inode=(pass?s.table.p:prior.p)+128ull*i;
+                u64 id=classic?r16(inode+4):r32(inode+112+4*k);
+                const u64 end=q.header+(id+1)*q.width;
+                if(end>16*MiB)return full;
+                if(end>sizes[k])sizes[k]=end;
+            }
+            changed[k]=sizes[k]!=q.bytes||quota_sectors(sizes[k])!=r32(p+104);
+        }
+        for(u32 kind=0;kind<2;kind++){
+            auto&q=quotas[kind];if(!q.ino)continue;
+            const u32 rows=(sizes[kind]-q.header)/q.width;
+            Buffer usage;TRY(usage.alloc(h,2ull*rows*sizeof(Usage)));
+            auto before=(Usage*)usage.p,after=before+rows;
+            TRY(collect_usage(prior.p,nullptr,kind,before,rows));
+            TRY(collect_usage(s.table.p,s.inodes.p,kind,after,rows));
+            for(u32 k=0;k<2;k++)if(quotas[k].ino){
+                auto p=s.table.p+128ull*quotas[k].ino;
+                u32 id=classic?r16(p+4):r32(p+112+4*kind);
+                if(id>=rows||after[id].blocks<r32(p+104))return corrupt;
+                after[id].blocks-=r32(p+104);
+                after[id].blocks+=quota_sectors(sizes[k]);
+            }
+            Node n;TRY(node(q.ino,"",n));if(n.size!=q.bytes)return corrupt;
+            auto&img=images[kind];TRY(img.alloc(h,sizes[kind]));TRY(data(n,0,img.p,q.bytes));
+            for(u32 i=0;i<rows;i++){
                 if(!(i%4096)&&cancelled(h))return busy;
                 u8 original[64];auto row=img.p+q.header+i*q.width;
                 memcpy(original,row,q.width);
+                if(classic&&i>=q.rows())row[18]=row[19]=3;
                 TRY(quota_row(q,img.p+q.header,i,before[i],after[i]));
                 changed[kind]|=!same(original,row,q.width);
             }
         }
         for(u32 k=0;k<2;k++)if(changed[k]){
             auto&q=quotas[k];auto p=s.table.p+128ull*q.ino;
-            const u32 blocks=r32(p+104);
-            TRY(resize(s,p,q.bytes,{Edit::write,nullptr,nullptr,0,images[k].p,q.bytes}));
-            if(r32(p+104)!=blocks)return unsupported;
+            TRY(resize(s,p,sizes[k],{Edit::write,nullptr,nullptr,0,images[k].p,sizes[k]}));
+            if(r32(p+104)!=quota_sectors(sizes[k]))return corrupt;
         }
         return ok;
+    }
+    // Original VAX quota operations. These names are request parameters
+    // only. No extended attribute or private state is written to disk.
+    enum class QuotaOp { limits,usage,warnings,login };
+    int quota_key(const Node&n,const char*key,QuotaOp&op,u32&uid)const{
+        if(!classic||n.id!=quotas[0].ino||!prefix(key,"system.ufs1."))return unsupported;
+        auto p=key+12;
+        if(prefix(p,"quota.")){op=QuotaOp::limits;p+=6;}
+        else if(prefix(p,"setduse.")){op=QuotaOp::usage;p+=8;}
+        else if(prefix(p,"setwarn.")){op=QuotaOp::warnings;p+=8;}
+        else if(prefix(p,"dowarn.")){op=QuotaOp::login;p+=7;}
+        else return unsupported;
+        if(!*p||(*p=='0'&&p[1]))return invalid;
+        uid=0;
+        for(;*p;p++){
+            if(*p<'0'||*p>'9')return invalid;
+            uid=uid*10+(*p-'0');if(uid>65535)return invalid;
+        }
+        return ok;
+    }
+    int get_quota(const Node&n,const char*key,void*out,u32 cap,u32*length)const{
+        QuotaOp op;u32 uid;TRY(quota_key(n,key,op,uid));
+        if(op!=QuotaOp::limits)return unsupported;
+        if(uid>=quotas[0].rows())return missing;
+        *length=20;if(cap<20)return full;
+        return data(n,uid*20,out,20);
+    }
+    int set_quota(const Node&n,const char*key,const void*src,u32 bytes){
+        QuotaOp op;u32 uid;TRY(quota_key(n,key,op,uid));
+        if((op==QuotaOp::limits&&bytes!=20)||(op==QuotaOp::usage&&bytes!=8)||
+           (op==QuotaOp::warnings&&bytes!=2)||(op==QuotaOp::login&&bytes))return invalid;
+        const u32 at=20*uid;u8 row[20]{};
+        const auto input=(const u8*)src;
+        if(op==QuotaOp::limits)memcpy(row,input,20);
+        else{
+            if(uid>=quotas[0].rows())return missing;
+            TRY(data(n,at,row,20));
+            if(op==QuotaOp::warnings)memcpy(row+18,input,2);
+            else{
+                if(op==QuotaOp::usage){memcpy(row+16,input,2);memcpy(row+8,input+4,4);}
+                for(u32 k=0;k<2;k++){
+                    const u32 current=k?r16(row+16):r32(row+8);
+                    const u32 soft=k?r16(row+14):r32(row+4);
+                    auto&warn=row[18+k];
+                    if(current<soft||(op==QuotaOp::login&&!soft))warn=3;
+                    else if(op==QuotaOp::login&&warn)--warn;
+                }
+            }
+        }
+        Stage s;TRY(prepare(s));s.quota_edit=true;
+        auto p=s.table.p+128ull*n.id;
+        if(r64(p+8)!=n.size||r16(p+2)!=1)return corrupt;
+        TRY(resize(s,p,max(n.size,at+20),{Edit::write,nullptr,nullptr,at,row,20}));
+        return commit(s,false);
     }

@@ -67,7 +67,48 @@ static void test_quotas(Driver&driver,u32 variant,bool wide){
     OK(c->create(v,"/two",IFS_FS_ENTRY_FILE));OK(assign("/two",7,7));
     OK(c->create(v,"/three",IFS_FS_ENTRY_FILE));REQUIRE(assign("/three",7,7)==IFS_FS_ACCESS);
     REQUIRE(files(accounts,7)==2);
-    REQUIRE(assign("/three",16,0)==IFS_FS_NO_SPACE);
+    // Grow beyond twelve direct blocks and include the indirect page
+    // in the root charge. A denied group transfer cannot grow either table.
+    const u32 next=8192;
+    if(!classic){
+        const auto before=disk.image;REQUIRE(assign("/three",next,4)==IFS_FS_ACCESS);
+        REQUIRE(before==disk.image);
+        REQUIRE(assign("/three",UINT32_MAX,0)==IFS_FS_NO_SPACE);
+    }
+    OK(assign("/three",next,next));REQUIRE(files(accounts,next)==1);
+    if(!classic)REQUIRE(files(groups,next)==1);
+    Entry quota_file{sizeof(Entry)};OK(c->stat(v,accounts,&quota_file));
+    REQUIRE(quota_file.size_bytes==header+u64(next+1)*width);
+    OK(c->write(v,"/three",0,"x",1));REQUIRE(blocks(accounts,next)==charge);
+    OK(assign("/three",16,0));REQUIRE(files(accounts,16)==1&&!files(accounts,next));
+    if(classic){
+        u8 limits[20]{};set(limits,500,4);set(limits+4,1,4);set(limits+14,1,2);
+        limits[18]=1;limits[19]=2;
+        auto op=[&](const char*key,const void*p,u32 bytes){
+            return m->set_xattr(v,accounts,key,p,bytes,0);
+        };
+        auto fetch=[&](u8*row){
+            u32 n=0;OK(m->get_xattr(v,accounts,"system.ufs1.quota.16",row,20,&n));REQUIRE(n==20);
+        };
+        u32 needed=0;
+        REQUIRE(m->get_xattr(v,accounts,"system.ufs1.quota.16",nullptr,0,&needed)==IFS_FS_NO_SPACE&&needed==20);
+        REQUIRE(op("system.ufs1.quota.65536",limits,20)==IFS_FS_INVALID);
+        REQUIRE(op("system.ufs1.quota.16",limits,19)==IFS_FS_INVALID);
+        OK(op("system.ufs1.quota.16",limits,20));
+        u8 usage[8]={1},row[20];set(usage+4,charge,4);
+        OK(op("system.ufs1.setduse.16",usage,8));
+        OK(op("system.ufs1.dowarn.16",nullptr,0));fetch(row);
+        REQUIRE(!row[18]&&row[19]==1&&read(row+8,4)==charge);
+        OK(op("system.ufs1.dowarn.16",nullptr,0));fetch(row);
+        REQUIRE(!row[18]&&!row[19]);
+        REQUIRE(c->write(v,"/three",info.block_bytes,"x",1)==IFS_FS_ACCESS);
+        const u8 warnings[2]={2,1};OK(op("system.ufs1.setwarn.16",warnings,2));fetch(row);
+        REQUIRE(row[18]==2&&row[19]==1);
+        OK(c->write(v,"/three",info.block_bytes,"x",1));OK(c->truncate(v,"/three",0));
+        fetch(row);REQUIRE(row[18]==3);
+        OK(op("system.ufs1.quota.65535",limits,20));
+        OK(c->stat(v,accounts,&quota_file));REQUIRE(quota_file.size_bytes==65536*20);
+    }
     OK(c->unmount(v));
     if(classic){
         OK(c->mount(&h,&v,&info));u8 none=0;
@@ -84,7 +125,8 @@ static void test_quotas(Driver&driver,u32 variant,bool wide){
     OK(assign("/alias",8,8));REQUIRE(!blocks(accounts,7)&&blocks(accounts,8)==charge);
     if(!classic)REQUIRE(!blocks(groups,7)&&blocks(groups,8)==charge);
     OK(c->remove(v,"/two"));OK(c->unmount(v));OK(c->mount(&quota,&v,&info));
-    REQUIRE(!files(accounts,7)&&files(accounts,8)==1);
+    REQUIRE(!files(accounts,7)&&files(accounts,8)==1&&files(accounts,16)==1&&!files(accounts,next));
+    if(classic)REQUIRE(record(accounts,65535,4,4)==1);
     char byte=0;OK(c->read(v,"/alias",0,&byte,1));REQUIRE(byte=='C');
     u64 errors=1;OK(ops->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));REQUIRE(!disk.allocated);

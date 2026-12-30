@@ -90,6 +90,24 @@ struct Volume : Session {
     u32 field(u32 off)const{return r32(sb.p+off);}
     u64 base(u32 g)const{return u64(g)*fpg+u64(field(24))*(g&~field(28));}
     u8* cg(u32 g=0)const{return cgs.p+u64(g)*cgbytes;}
+    // Mount-local open references. Berkeley's ic_spare words retain
+    // their disk values. Only later formats use di_gen.
+    struct Open {
+        static void* operator new(size_t,void*storage) noexcept{return storage;}
+        Open*next;uintptr_t token;
+        u32 ino,generation,flags,index;
+        bool directory,unlinked;
+    };
+    Open*opened=nullptr;
+    u32 held_unlinked=0;
+    bool held(u32 ino,const Open*skip=nullptr)const{
+        for(auto f=opened;f;f=f->next)if(f!=skip&&f->ino==ino)return true;
+        return false;
+    }
+    bool held_without_name(u32 ino)const{
+        for(auto f=opened;f;f=f->next)if(f->ino==ino&&f->unlinked)return true;
+        return false;
+    }
     // 4.2BSD has fixed rotational tables followed by a 2048-bit
     // inode map, CG_MAGIC and the fragment map. Later CGs use offsets.
     bool fixed_group(const u8*p)const{return r32(p+4)!=cg_magic;}

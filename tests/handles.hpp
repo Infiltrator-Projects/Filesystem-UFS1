@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "host.hpp"
+static void handle_tests(Driver&d,u32 variant){
+    const bool old=variant>2;
+    Disk disk(512,old?15884u*512:32u<<20);
+    auto rw=disk.host(),ro=disk.host(true);auto c=d.c;
+    auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    auto f=(const IfsFsHandlesV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_HANDLES);
+    REQUIRE(m&&f&&f->header.capabilities==IFS_FS_HANDLE_ALL);
+    OK(d.v->format(&rw,variant,"",0));
+    if(!old){rw.options_format_id="ufs1";rw.options_data="rename_replace";rw.options_bytes=14;}
+    Info info{sizeof(Info)};void*v=nullptr,*a=nullptr,*b=nullptr,*other=nullptr,*cursor=nullptr;
+    OK(c->mount(&rw,&v,&info));
+    const u32 r=IFS_FS_OPEN_READ,w=IFS_FS_OPEN_WRITE,create=w|IFS_FS_OPEN_CREATE;
+    for(u32 bad:{0u,r|IFS_FS_OPEN_TRUNCATE,r|IFS_FS_OPEN_EXCLUSIVE,w|128u})
+        REQUIRE(f->open(v,"/no",bad,&other)==IFS_FS_INVALID&&!other);
+    OK(c->create(v,"/dir",IFS_FS_ENTRY_DIRECTORY));
+    OK(f->open(v,"/dir/a",create|r|IFS_FS_OPEN_EXCLUSIVE,&a));
+    REQUIRE(f->open(v,"/dir/a",create|IFS_FS_OPEN_EXCLUSIVE,&other)==IFS_FS_EXISTS&&!other);
+    OK(m->hardlink(v,"/dir/a","/alias"));OK(f->open(v,"/alias",r,&b));
+    OK(f->open_dir(v,"/dir",&cursor));REQUIRE(c->unmount(v)==IFS_FS_BUSY);
+    OK(c->rename(v,"/dir","/renamed"));
+    char data[64]{};Entry e{sizeof(Entry)};e.name=data;e.name_capacity=1;
+    REQUIRE(f->next_dir(v,cursor,&e)==IFS_FS_NO_SPACE);
+    e.name_capacity=sizeof data;OK(f->next_dir(v,cursor,&e));REQUIRE(!std::strcmp(data,"a"));
+    REQUIRE(f->next_dir(v,cursor,&e)==IFS_FS_END);
+    REQUIRE(f->close(v,cursor)==IFS_FS_INVALID);
+    if(old){
+        OK(m->symlink(v,"/s","renamed"));
+        REQUIRE(f->open(v,"/s/a",r|IFS_FS_OPEN_NOFOLLOW,&other)==IFS_FS_UNSUPPORTED&&!other);
+        OK(f->open(v,"/s/a",r,&other));OK(f->close(v,other));OK(c->remove(v,"/s"));
+    }
+    u32 bytes=0;OK(f->pwrite(v,a,84001,"after",5,&bytes));REQUIRE(bytes==5);
+    REQUIRE(f->pwrite(v,b,0,"x",1,&bytes)==IFS_FS_ACCESS&&!bytes);
+    OK(f->pread(v,b,84000,data,sizeof data,&bytes));REQUIRE(bytes==6&&!std::memcmp(data,"\0after",6));
+    OK(c->remove(v,"/alias"));OK(c->remove(v,"/renamed/a"));
+    REQUIRE(c->stat(v,"/renamed/a",&e)==IFS_FS_NOT_FOUND);
+    REQUIRE(c->remove(v,"/renamed")==IFS_FS_BUSY);OK(f->close_dir(v,cursor));
+    OK(c->remove(v,"/renamed"));
+    if(!old)REQUIRE(!disk.image[8192+209]);
+    OK(f->pwrite(v,a,84001,"pinned",6,&bytes));OK(f->resize(v,a,84005));
+    OK(f->sync(v,a,IFS_FS_SYNC_DATA_ONLY));REQUIRE(f->sync(v,a,128)==IFS_FS_INVALID);
+    OK(f->pread(v,b,84001,data,sizeof data,&bytes));REQUIRE(bytes==4&&!std::memcmp(data,"pinn",4));
+    OK(f->pread(v,b,UINT64_MAX,data,1,&bytes));REQUIRE(!bytes);
+    OK(f->close(v,a));REQUIRE(f->close(v,a)==IFS_FS_INVALID);
+    OK(f->open(v,"/alias",create,&other));OK(f->pwrite(v,other,0,"new",3,&bytes));
+    OK(c->create(v,"/replace",IFS_FS_ENTRY_FILE));OK(c->write(v,"/replace",0,"live",4));
+    OK(c->rename(v,"/replace","/alias"));OK(f->pwrite(v,other,3,"!",1,&bytes));
+    u64 errors=0;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+    OK(f->close(v,other));
+    disk.cancelled=true;REQUIRE(f->close(v,b)==IFS_FS_BUSY);disk.cancelled=false;
+    OK(f->pread(v,b,84001,data,sizeof data,&bytes));REQUIRE(bytes==4&&!std::memcmp(data,"pinn",4));
+    OK(f->close(v,b));OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+    if(!old)REQUIRE(disk.image[8192+209]==1);
+    OK(c->read(v,"/alias",0,data,4));REQUIRE(!std::memcmp(data,"live",4));
+    OK(f->open(v,"/alias",w|IFS_FS_OPEN_TRUNCATE,&a));OK(f->close(v,a));
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    OK(c->mount(&ro,&v,&info));void*second=nullptr;OK(c->mount(&ro,&second,&info));
+    OK(f->open(v,"/alias",r,&a));REQUIRE(f->pread(second,a,0,data,1,&bytes)==IFS_FS_INVALID&&!bytes);
+    OK(f->pread(v,a,0,data,1,&bytes));REQUIRE(!bytes);
+    REQUIRE(f->open(second,"/alias",w,&other)==IFS_FS_ACCESS&&!other);
+    OK(f->close(v,a));OK(c->unmount(second));OK(c->unmount(v));REQUIRE(!disk.allocated);
+    std::printf("UFS1 %u open inode, directory cursor, two zero-link inodes, replacement and last close PASS\n",variant);
+}
