@@ -168,8 +168,16 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends simh python3-pexpect bzip2
-          command -v vax780
+          sudo apt-get install -y --no-install-recommends python3-pexpect bzip2
+          # The packaged 3.8-1 simulator stops in both GENERIC kernels
+          # before the console banner. Build only the offline test machine.
+          rev=990b3881039dde3b47f7c760433976e1930f9457
+          archive="$RUNNER_TEMP/simh.tar.gz"
+          curl -fsSL --retry 3 --max-time 180 "https://codeload.github.com/simh/simh/tar.gz/$rev" -o "$archive"
+          echo "10620717be9e174e6ddfd2453b06e3d6248e963a77e0d7e4d1e28dd14a63edff  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          make -C "$RUNNER_TEMP/simh-$rev" -j3 vax780 NONETWORK=1 NEED_PCRE= USEFUL_PACKAGES= TESTS=0 OPTIMIZE=-O1
+          install -m755 "$RUNNER_TEMP/simh-$rev/BIN/vax780" "$RUNNER_TEMP/vax780"
           make -j2
           g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/vax.cpp -ldl -o build/exchange
       - name: Boot original Berkeley kernels with two disposable data drives
@@ -192,9 +200,14 @@ jobs:
           for f in boot42 rq.dsk.bz2;do
             curl --fail --silent --show-error --location --retry 3 --max-time 180 "$url/$f" -o "$f"
           done
-          sha256sum boot42 rq.dsk.bz2
+          echo 'a7bacc518350f4ebb1c21e7f578f91dd843ef42c26d912a1a9d227b2fac07eff  boot42' | sha256sum -c -
+          case "$MINOR" in
+            2) digest=cf336a5750ecd5c48574d0b594cde7036de534453839dd3312836523e75508c4 ;;
+            3) digest=3b9a1516808fcf95aaf8d16dde1e89e1ff4e958806d89d31b1c6b2c554da1b9d ;;
+          esac
+          echo "$digest  rq.dsk.bz2" | sha256sum -c -
           bzip2 -dc rq.dsk.bz2 >system.dsk
-          env -i PATH=/usr/bin:/bin HOME="$work" /usr/bin/python3 -u vax.py "4$MINOR"
+          env -i PATH="$RUNNER_TEMP:/usr/bin:/bin" HOME="$work" /usr/bin/python3 -u vax.py "4$MINOR"
 
   signed-boot:
     name: Signed UEFI boot on ${{ matrix.sector }}-byte sectors

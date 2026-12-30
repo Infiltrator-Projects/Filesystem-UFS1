@@ -39,6 +39,18 @@ static void exchange(Driver&d,const char*path,u32 variant,bool prepare){
         OK(c->rename(v,"/guest/file","/back"));
         OK(c->write(v,"/back",9,"round-trip\n",11));
         OK(m->symlink(v,"/return","back"));
+        // Stop on opposite sides of the inode switch, then return
+        // the repaired partition to the real kernel and its fsck.
+        void*token=nullptr;u64 count=0;
+        OK(d.df->plan(v,"/back",10,&token));
+        disk.fail_flush=disk.io.flushes+(!std::strcmp(path,"provider.dsk")?4:5);
+        REQUIRE(d.df->execute(v,token,&count)==IFS_FS_IO_ERROR&&!count);
+        d.df->release_plan(v,token);
+        REQUIRE(c->unmount(v)!=0&&!disk.allocated);disk.fail_flush=0;
+        REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+        OK(c->mount(&rw,&v,&info));OK(d.v->repair(v,0,&count));REQUIRE(count==1);
+        OK(d.v->repair(v,0,&count));REQUIRE(!count);
+        std::printf("RA81 %s interrupted relocation recovered PASS\n",path);
     }
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
     if(prepare)verify("/alias","from-provider\n");

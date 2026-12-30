@@ -332,7 +332,7 @@
     Buffer rebuilt;
     // Reconstruct ownership from the directory, inode allocation and
     // all data and indirect addresses. Never silently resolve duplicates.
-    int audit(bool rebuild,bool saved_view=false){
+    int audit(bool rebuild,bool saved_view=false,bool opening_original=false){
         if(!editable())return unsupported;
         if((*used()&7)!=7)return corrupt;
         Buffer inodes,claims,links,queue,parents,names,buckets;
@@ -523,7 +523,7 @@
                 if(backup.p[k]!=sb.p[k])return corrupt;
             }
         }
-        if(rebuild){
+        if(rebuild&&!classic){
             if(replay||soft){
                 if(replay)TRY(detached_trees(proof,claims.p));
                 TRY(reclaim_orphans(inodes.p,claims.p,proof));
@@ -545,7 +545,9 @@
             return ok;
         }
         Buffer current;TRY(current.alloc(h,claims.size));gather(current.p);
-        if(!same(current.p,claims.p,claims.size))return corrupt;
+        const bool different=!same(current.p,claims.p,claims.size);
+        const bool allow_classic=classic&&(opening_original||rebuild);
+        if(different&&!allow_classic)return corrupt;
         Buffer summary;TRY(summary.alloc(h,field(156),false));
         TRY(read(u64(dblk)*F,summary.p,summary.size));
         u32 all[4]{};
@@ -558,8 +560,33 @@
             for(u32 i=1;i<R;i++)if(t.runs[i]!=r32(cg(g)+52+4*i))return corrupt;
             TRY(clusters(g,false));
         }
+        bool stale=false;
         for(u32 i=0;i<4;i++)
-            if(all[i]!=field(192+4*i)||(!classic&&all[i]!=r64(sb.p+1008+8*i)))return corrupt;
+            if(all[i]!=field(192+4*i)||(!classic&&all[i]!=r64(sb.p+1008+8*i)))stale=true;
+        if(!allow_classic)return stale?corrupt:ok;
+        // Like Berkeley fsck phase 5, derive allocation from reachable
+        // inodes. There is no persistent dirty marker on these volumes.
+        // All group maps, rotational tables and summaries must agree
+        // independently, and no live fragment can be marked free.
+        if(!stale&&!different)return rebuild?corrupt:ok;
+        const u64 published=u64(field(196))*R+field(204);
+        if(field(192)>slots()||field(200)>slots()||published>field(40))return corrupt;
+        if(different){
+            // Relocation reserves the old and new locations. The primary
+            // still accounts for exactly one copy, before or after the
+            // inode switch. Do not apply this rule to unexplained leaks.
+            if(!stale||field(192)!=all[0]||field(200)!=all[2]||
+               set_bits(claims.p,total)!=published||u64(all[1])*R+all[3]>=published)return corrupt;
+            for(u32 j=0;j<total;++j)
+                if(bit(current.p,j)&&!bit(claims.p,j))return corrupt;
+        }
+        if(rebuild){
+            if(!rebuilt.p||rebuilt.size!=claims.size||!same(rebuilt.p,claims.p,claims.size))return corrupt;
+        }else{
+            TRY(rebuilt.alloc(h,claims.size,false));
+            memcpy(rebuilt.p,claims.p,claims.size);
+            dirty=true;
+        }
         return ok;
     }
     int check(){

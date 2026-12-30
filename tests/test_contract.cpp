@@ -390,6 +390,48 @@ static void run(Driver& mod,u32 s,u32 order){
     REQUIRE(c->write(vol,file,0,src.data(),4096)!=0);REQUIRE(c->unmount(vol)!=0&&!d.allocated);
     std::printf("%s %u variant %u Contract, partitions, mapping, edits, defrag, recovery, damaged media PASS\n",mod.api->format_id,s,order);
 }
+// Stop on every barrier of a real RA81 relocation. Both sides of
+// the pointer switch must converge without writing a private marker.
+static void interrupted_berkeley(Driver&d,u32 variant){
+    Disk disk(512,15884u*512);auto h=disk.host(),ro=disk.host(true);
+    auto c=d.c;auto df=d.df;void*v=nullptr;
+    Info info{};info.structure_bytes=sizeof info;
+    OK(d.v->format(&h,variant,nullptr,0));OK(c->mount(&h,&v,&info));
+    OK(c->create(v,"/payload",IFS_FS_ENTRY_FILE));
+    std::vector<u8> data(13*8192+49),actual(data.size());
+    for(u32 i=0;i<data.size();++i)data[i]=u8(i*37+i/73);
+    OK(c->write(v,"/payload",0,data.data(),data.size()));OK(c->unmount(v));
+    const auto before=disk.image;
+    for(u32 barrier=1;barrier<=8;++barrier){
+        disk.image=before;OK(c->mount(&h,&v,&info));void*token=nullptr;
+        OK(df->plan(v,"/payload",10,&token));
+        disk.fail_flush=disk.io.flushes+barrier;u64 n=0;
+        REQUIRE(df->execute(v,token,&n)==IFS_FS_IO_ERROR&&!n);
+        df->release_plan(v,token);c->unmount(v);REQUIRE(!disk.allocated);disk.fail_flush=0;
+        const auto writes=disk.io.writes;
+        if(barrier==4||barrier==5){
+            REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+            OK(c->mount(&h,&v,&info));
+            REQUIRE(c->read(v,"/payload",0,actual.data(),1)==IFS_FS_BUSY);
+            auto sb=disk.image.data()+8192;
+            auto cg=disk.image.data()+get(sb+12,4)*get(sb+52,4);
+            cg[212]^=1;
+            REQUIRE(d.v->repair(v,0,&n)!=0&&!n&&disk.io.writes==writes);
+            cg[212]^=1;OK(c->unmount(v));
+            // A changed rotation count may never be treated as an interruption.
+            cg[212]^=1;REQUIRE(c->mount(&h,&v,&info)!=0&&!v);cg[212]^=1;
+        }
+        OK(c->mount(&h,&v,&info));REQUIRE(disk.io.writes==writes);
+        OK(d.v->repair(v,0,&n));if(barrier==4||barrier==5)REQUIRE(n==1);
+        const auto done=disk.io.writes;OK(d.v->repair(v,0,&n));REQUIRE(!n&&disk.io.writes==done);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+        OK(c->read(v,"/payload",0,actual.data(),actual.size()));REQUIRE(actual==data);
+        OK(d.v->check(v,0,&n));REQUIRE(!n);OK(c->unmount(v));REQUIRE(!disk.allocated);
+        REQUIRE(!std::memcmp(disk.image.data(),before.data(),8192));
+        REQUIRE(!std::memcmp(disk.image.data()+8192+208,before.data()+8192+208,8192-208));
+    }
+    std::printf("Berkeley variant %u RA81 cold recovery across eight barriers PASS\n",variant);
+}
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
@@ -430,6 +472,7 @@ int main(int argc,char**argv){
         REQUIRE(!api->query_group(i,1,1)&&!api->query_group(i,3,4)&&!api->query_group(i,3,1));
         REQUIRE(api->query_group(i,2,2)==g&&api->query_group(i,1,3)==g);
     }
+    for(u32 variant:{13u,14u})interrupted_berkeley(driver,variant);
     auto f=(const IfsFsFormatProfileOpsV2*)ifs_fs_group_v2(api,9);
     IfsFsFormatProfileV2 p{};p.structure_bytes=sizeof p;
     REQUIRE(f);OK(f->get_default(&p));REQUIRE(ifs_fs_format_profile_v2_valid(&p));

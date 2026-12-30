@@ -101,7 +101,7 @@ struct Volume : Session {
         const bool original=classic&&original_geometry();
         if(original)dirty=false;
         if(dirty&&readonly(h))return busy;
-        if(!dirty&&free!=u64(field(196))*R+field(204))return corrupt;
+        if(!dirty&&free!=u64(field(196))*R+field(204)&&(!original||readonly(h)))return corrupt;
         const bool early=!be&&old_positions(sb.p+1320)&&early_geometry(sb.p);
         info={sizeof(Info),be?2u:early?berkeley:1u,255,B,u64(total)*F,free*F};
         if(!classic){memcpy(label,sb.p+680,32);label[32]=0;}
@@ -109,7 +109,7 @@ struct Volume : Session {
         if(original&&readonly(h))TRY(audit(false));
         if(!readonly(h)){
             if(!editable())return denied;
-            TRY(audit(dirty));
+            TRY(audit(dirty,false,original));
         }
         return ok;
     }

@@ -3,7 +3,7 @@
 <rect x="0" y="0" width="595" height="159" rx="0" fill="#152943"/>
 <rect x="0" y="0" width="595" height="5" rx="0" fill="#096c61"/>
 <text x="38" y="34" font-size="9.5" font-weight="700" fill="#ffffff">INFILTRATOROS     /     FILESYSTEM ENGINEERING</text>
-<text x="418" y="34" font-size="9" font-weight="700" fill="#ffffff">COMMON V2   1.0.64</text>
+<text x="418" y="34" font-size="9" font-weight="700" fill="#ffffff">COMMON V2   1.0.65</text>
 <text x="35" y="92" font-size="47" font-weight="700" fill="#ffffff">UFS1</text>
 <text x="38" y="128" font-size="15" font-weight="400" fill="#ffffff">Berkeley Fast File System</text>
 <rect x="417" y="67" width="14" height="16" rx="2" fill="#354c67"/>
@@ -49,10 +49,10 @@
 <text x="38" y="402" font-size="10.4" font-weight="400" fill="#405771">It keeps the first 8 KiB intact, including any existing boot code.</text>
 <rect x="38" y="424" width="519" height="1" rx="0" fill="#cdd9e5"/>
 <text x="38" y="451" font-size="13" font-weight="700" fill="#152943">What the writer supports</text>
-<text x="38" y="473" font-size="10.4" font-weight="400" fill="#405771">Volumes can end in a partial block. The write profile supports hard and symbolic</text>
-<text x="38" y="488" font-size="10.4" font-weight="400" fill="#405771">links, user flags, device entries, FIFOs, sockets and clean FreeBSD volumes</text>
-<text x="38" y="503" font-size="10.4" font-weight="400" fill="#405771">with soft updates or SUJ. Dirty journalled volumes need native recovery.</text>
-<text x="38" y="518" font-size="10.4" font-weight="400" fill="#405771">Directories grow to 64 MiB. Variant 1 is little-endian and variant 2 is big-endian.</text>
+<text x="38" y="473" font-size="10.4" font-weight="400" fill="#405771">The FreeBSD layouts support links, device nodes, ACLs, soft updates and snapshots.</text>
+<text x="38" y="488" font-size="10.4" font-weight="400" fill="#405771">Variants 1 and 2 use little-endian and big-endian fields respectively. Variants 3 to 14</text>
+<text x="38" y="503" font-size="10.4" font-weight="400" fill="#405771">select original Berkeley layouts. Their 16-bit owners, rotational tables and block-backed</text>
+<text x="38" y="518" font-size="10.4" font-weight="400" fill="#405771">symbolic links survive edits. Repair checks ownership before releasing reservations.</text>
 <text x="38" y="551" font-size="13" font-weight="700" fill="#152943">Partitioning and defragmentation</text>
 <text x="38" y="573" font-size="10.4" font-weight="400" fill="#405771">Plan the partition before writing a GPT. Confirm the device independently. The</text>
 <text x="38" y="588" font-size="10.4" font-weight="400" fill="#405771">driver verifies the backup table before writing the primary. Formatting is separate.</text>
