@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// FreeBSD UFS1 version 3 attribute files. All values in the headers, ACL
+// records and inode table follow the filesystem byte order.
+    static constexpr u32 attr_magic=0x00b5d5ec,old_acl_size=4+32*12;
+    static constexpr char access_key[]="system.posix1e.acl_access";
+    static constexpr char default_key[]="system.posix1e.acl_default";
+    static constexpr u32 max_extattr=64*1024;
+    struct Store {Node node;u32 width=0;bool fresh=false;};
+    static bool prefix(const char*s,const char*p){
+        while(*p)if(*s++!=*p++)return false;
+        return true;
+    }
+    static bool internal_path(const char*path){
+        return path&&(equal(path,"/.attribute")||prefix(path,"/.attribute/"));
+    }
+    int backing(const char*key,u32 width,Store&b,bool create){
+        if(!key)return invalid;
+        const bool user=prefix(key,"user.");
+        if(!user&&!prefix(key,"system."))return unsupported;
+        const char*name=key+(user?5:7);
+        if(!*name||len(name)>64||equal(name,".")||equal(name,".."))return invalid;
+        for(auto s=name;*s;s++)if(*s=='/')return invalid;
+        const char*ns=user?"/.attribute/user":"/.attribute/system";
+        char path[96];const u32 count=len(ns);
+        memcpy(path,ns,count);path[count]='/';memcpy(path+count+1,name,len(name)+1);
+        const char*parts[]={"/.attribute",ns,path};
+        for(unsigned i=0;i<3;++i){
+            const u32 type=i<2?dir:file;
+            int rc=find(parts[i],b.node);
+            if(rc==missing&&create){
+                TRY(change({Edit::create,parts[i],nullptr,type},true));
+                TRY(find(parts[i],b.node));b.fresh=i==2;
+            }else if(rc)return rc;
+            if(b.node.type!=type||b.node.uid||b.node.mode&0022)return denied;
+            if(create&&(b.node.attrs&(immutable|append_only)))return denied;
+        }
+        u8 inode_data[128];TRY(inode(b.node.id,inode_data));
+        if(r16(inode_data+2)!=1)return denied;
+        if(b.fresh){b.width=width;return ok;}
+        u8 head[12];
+        if(b.node.size<12)return corrupt;
+        TRY(data(b.node,0,head,sizeof head));
+        if(r32(head)!=attr_magic||r32(head+4)!=3)return corrupt;
+        b.width=r32(head+8);
+        if(!b.width||b.width>max_extattr)return unsupported;
+        return ok;
+    }
+    int fetch_slot(const Node&n,const char*key,void*out,u32 cap,u32*size){
+        *size=0;
+        Store b;TRY(backing(key,0,b,false));
+        if(n.id==b.node.id)return denied;
+        const u64 off=12+n.id*(12+b.width);
+        if(off>=b.node.size)return missing;
+        if(b.node.size-off<12)return corrupt;
+        u8 head[12],p[128];TRY(data(b.node,off,head,12));
+        if(!r32(head))return missing;
+        if(r32(head)!=1)return corrupt;
+        TRY(inode(n.id,p));
+        if(r32(head+8)!=r32(p+108))return missing;
+        const u32 bytes=r32(head+4);
+        if(bytes>b.width||b.node.size-off-12<bytes)return corrupt;
+        *size=bytes;
+        if(cap<bytes)return full;
+        return bytes?data(b.node,off+12,out,bytes):ok;
+    }
+    // A newly created store is built as one sparse file. Existing stores
+    // keep the exact stride chosen by extattrctl, including short values.
+    int put_slot(Stage&s,u32 id,const Store&b,const void*value,u32 bytes,bool clear=false){
+        if(id==b.node.id)return denied;
+        if(bytes>b.width)return full;
+        u8*p=s.table.p+128*b.node.id;
+        u64 off=12+u64(id)*(12+b.width);
+        Buffer payload;TRY(payload.alloc(h,12+b.width));
+        if(!clear){
+            w32(payload.p,1);w32(payload.p+4,bytes);
+            w32(payload.p+8,r32(s.table.p+128*id+108));
+            if(bytes)memcpy(payload.p+12,value,bytes);
+        }
+        if(b.fresh){
+            // Place the global header and the first slot in the same
+            // staged block if possible. Avoid materialising the hole.
+            u8 header[12]{};w32(header,attr_magic);w32(header+4,3);w32(header+8,b.width);
+            if(off<B){
+                Buffer first;TRY(first.alloc(h,off+payload.size));
+                memcpy(first.p,header,12);memcpy(first.p+off,payload.p,payload.size);
+                return resize(s,p,first.size,{Edit::write,nullptr,nullptr,0,first.p,u32(first.size)});
+            }
+            // The global header occupies a full first block once the
+            // sparse file extends past it. Stage this block independently.
+            const u32 place=take(bitmap(s),R);if(!place)return full;
+            Buffer first;TRY(first.alloc(h,B));memcpy(first.p,header,12);
+            TRY(write(u64(place)*F,first.p,B));w32(p+40,place);
+            w64(p+8,B);w32(p+104,B/512);
+        }
+        return resize(s,p,max(r64(p+8),off+payload.size),
+                      {Edit::write,nullptr,nullptr,off,payload.p,u32(payload.size)});
+    }
+    // FreeBSD's on-disk POSIX.1e oldacl uses a 32-bit tag, 32-bit ID
+    // and 16-bit mode with two padding bytes. A mask replaces the owning
+    // group's contribution to st_mode when named identities are present.
+    int acl_mode(u8*a,u32&mode,bool from_mode)const{
+        const u32 n=r32(a);
+        if(n<3||n>32)return invalid;
+        u32 prev=0,seen=0,rights=0;bool named=false;
+        for(u32 i=0;i<n;i++){
+            u8*e=a+4+i*12;
+            const u32 tag=r32(e),id=r32(e+4),perm=r16(e+8);
+            if(!power(tag)||tag>32||tag<prev||perm>7)return invalid;
+            if(tag==2||tag==8){
+                if(id==UINT32_MAX)return invalid;
+                for(u32 j=0;j<i;j++)if(r32(a+4+12*j)==tag&&r32(a+8+12*j)==id)return invalid;
+                named=true;
+            }else{
+                if(id!=UINT32_MAX||seen&tag)return invalid;
+                seen|=tag;
+                const u32 shift=tag==1?6:tag==32?0:3;
+                if(tag!=4||!has_mask(a,n)){
+                    if(from_mode)w16(e+8,(mode>>shift)&7);
+                    else rights|=perm<<shift;
+                }
+            }
+            prev=tag;
+        }
+        if((seen&37)!=37||(named&&!(seen&16)))return invalid;
+        if(!from_mode)mode=(mode&~0777u)|rights;
+        return ok;
+    }
+    bool has_mask(const u8*a,u32 count)const{
+        for(u32 i=0;i<count;i++)if(r32(a+4+12*i)==16)return true;
+        return false;
+    }
+    int read_acl(const Node&n,void*out,u32 cap,u32*size){
+        if(field(1312)&0x100)return unsupported;
+        u8 a[old_acl_size]{};u32 bytes=0;
+        int rc=fetch_slot(n,access_key,a,sizeof a,&bytes);
+        if(rc==missing){
+            w32(a,3);
+            for(int j=0;j<3;j++){w32(a+4+12*j,j==0?1:j==1?4:32);w32(a+8+12*j,UINT32_MAX);}
+        }else if(rc||bytes!=sizeof a)return rc&&rc!=full?rc:corrupt;
+        u32 mode=n.mode;if(acl_mode(a,mode,true))return corrupt;
+        *size=sizeof a;if(cap<*size)return full;
+        memcpy(out,a,*size);return ok;
+    }
+    int put_property(const Node&n,const char*key,const void*value,u32 bytes){
+        if(n.id==journal||n.attrs&(immutable|append_only))return denied;
+        if(bytes>max_extattr)return full;
+        const bool access=equal(key,access_key),def=equal(key,default_key);
+        if(equal(key,"system.nfs4.acl"))return unsupported;
+        u8 acl[old_acl_size];u32 mode=n.mode;
+        if(access||def){
+            if(!(field(1312)&acl_flag)||n.type==IFS_FS_ENTRY_LINK)return unsupported;
+            if(def&&n.type!=dir)return invalid;
+            if(bytes!=sizeof acl)return invalid;
+            memcpy(acl,value,sizeof acl);TRY(acl_mode(acl,mode,false));
+        }
+        Store b;
+        const u32 stride=access||def?old_acl_size:max(256,bytes);
+        if(def){
+            Store base;TRY(backing(access_key,old_acl_size,base,true));
+            if(base.fresh){
+                Stage init;TRY(prepare(init));
+                TRY(put_slot(init,n.id,base,nullptr,0,true));TRY(commit(init,false));
+            }else if(base.width<old_acl_size)return full;
+        }
+        TRY(backing(key,stride,b,true));
+        Stage s;TRY(prepare(s));TRY(put_slot(s,n.id,b,value,bytes));
+        auto p=s.table.p+128*n.id;
+        if(access)w16(p,mode);
+        w32(p+32,now(h)/1000000000);w32(p+36,0);
+        return commit(s,false);
+    }
+    int inherit_acl(Stage&s,u32 parent,u32 child,bool folder){
+        Node src;TRY(node(parent,"/",src));
+        u8 original[old_acl_size];u32 bytes=0;
+        int rc=fetch_slot(src,default_key,original,sizeof original,&bytes);
+        if(rc==missing)return ok;
+        if(rc||bytes!=sizeof original)return rc&&rc!=full?rc:corrupt;
+        u8*p=s.table.p+128*child;
+        u32 rights=0;TRY(acl_mode(original,rights,false));
+        const u32 mode=r16(p)&(~0777u|rights);w16(p,mode);
+        if(folder){
+            Store b;TRY(backing(default_key,0,b,false));
+            TRY(put_slot(s,child,b,original,bytes));
+        }
+        u32 temp=mode;TRY(acl_mode(original,temp,true));
+        Store b;TRY(backing(access_key,0,b,false));
+        return put_slot(s,child,b,original,bytes);
+    }

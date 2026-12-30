@@ -88,6 +88,9 @@ struct Volume : Session {
     int node(u32 i,const char*name,Node&n)const{
         u8 p[128];TRY(inode(i,p));n.id=i;n.mode=get(p,2,be);n.uid=r32(p+112);n.gid=r32(p+116);n.attrs=r32(p+100);
         n.size=get(p+8,8,be);
+        // 4.2BSD stores the original 16-bit IDs at the front of
+        // each on-disk inode. Later UFS1 uses the 32-bit fields.
+        if(field(1324)==UINT32_MAX){n.uid=r16(p+4);n.gid=r16(p+6);}
         switch(n.mode&0170000){
         case 0100000:n.type=file;break;
         case 0040000:n.type=dir;break;
@@ -125,18 +128,51 @@ struct Volume : Session {
         }
         return corrupt;
     }
+    static constexpr u32 snapshot_flag=0x00200000;
+    bool has_snapshot(u32 id)const{
+        if(!id)return false;
+        for(unsigned j=0;j<20;++j)if(field(1116+4*j)==id)return true;
+        return false;
+    }
+    int snapshot_at(u32 index,IfsFsSnapshotV2&out)const{
+        out={};
+        if(index>=20)return end;
+        const u32 id=field(1116+4*index);if(!id)return end;
+        for(u32 j=0;j<index;j++)if(!field(1116+4*j)||field(1116+4*j)==id)return corrupt;
+        u8 p[128];TRY(inode(id,p));
+        if(!(r32(p+100)&snapshot_flag)||(r16(p)&0170000)!=0100000||
+           r64(p+8)<align(u64(total)*F,B)||r32(p+28)>=1000000000)return corrupt;
+        out.id=id;
+        out.created_ns=u64(r32(p+24))*1000000000+r32(p+28);
+        return ok;
+    }
     int transfer(const Node&n,u64 off,u8*out,u64 bytes,Page*page)const{
         u8 p[128];TRY(inode(n.id,p));
         if(n.type==IFS_FS_ENTRY_LINK){
-            if(n.size<field(1320)&&n.size<60){
+            if(field(1324)==2&&n.size<field(1320)&&n.size<60){
                 if(page)page->add(off,ipos(n.id)+40+off,bytes,false);
                 else memcpy(out,p+40+off,bytes);
                 return ok;
             }
         }else if(n.type!=file&&n.type!=dir)return unsupported;
+        const bool snapshot=n.type==file&&(n.attrs&snapshot_flag);
+        if(snapshot&&!has_snapshot(n.id))return corrupt;
         while(bytes){
             const u32 skip=off%B;
             u32 f;u64 range;TRY(pointer(p,off/B,f,&range));
+            // A zero snapshot pointer reads the corresponding live
+            // block. BLK_NOCOPY and BLK_SNAP are holes. A real pointer
+            // names the saved pre-change data, including indirect data.
+            if(snapshot&&!f){
+                if(off>=u64(total)*F)return corrupt;
+                const u64 take=min(min(bytes,range*B-skip),u64(total)*F-off);
+                if(page){
+                    page->add(off,off,take,false);
+                    if(page->more)return ok;
+                }else{TRY(read(off,out,take));out+=take;}
+                off+=take;bytes-=take;continue;
+            }
+            if(snapshot&&(f==1||f==2))f=0;
             const u64 take=min(bytes,range*B-skip);
             if(f)TRY(valid(f,ceildiv(skip+take,F)));
             else if(n.type==dir)return corrupt;

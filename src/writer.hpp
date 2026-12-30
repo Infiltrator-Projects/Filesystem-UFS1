@@ -5,12 +5,12 @@
     u32 limit(u32 g)const{return min(fpg,total-u64(g)*fpg);}
     u32 first_data()const{return dblk+field(156)/F;}
     // Native FreeBSD fs_flags, distinct from the byte order variant.
-    static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400;
+    static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400,acl_flag=0x10;
     static constexpr u32 immutable=0x20002,append_only=0x40004,no_unlink=0x100010;
     static constexpr u32 journal_flags=0x120001;
     static constexpr u32 journal_bytes=4*MiB;
     static bool format_flags(u32 f){
-        f&=~trim_flag;
+        f&=~(trim_flag|acl_flag);
         return f==0||f==softdep||f==(softdep|suj);
     }
     u32 journal=0;
@@ -419,7 +419,8 @@
                    inside(1072,1080)||inside(1208,1216)||inside(1352,1356))continue;
                 // tunefs can enable SUJ on the primary after newfs has
                 // finished its backups. Only the known feature bits vary.
-                if(inside(1312,1316)&&journalled()&&!(r32(backup.p+1312)&~(softdep|trim_flag)))continue;
+                if(inside(1312,1316)&&journalled()&&!(r32(backup.p+1312)&~(softdep|trim_flag|acl_flag))&&
+                   !((field(1312)^r32(backup.p+1312))&acl_flag))continue;
                 if(backup.p[k]!=sb.p[k])return corrupt;
             }
         }
@@ -644,7 +645,9 @@
         }
         return names(s,root,nullptr,0,nullptr,parent);
     }
-    int change(const Change&ch){
+#include "attributes.hpp"
+    int change(const Change&ch,bool internal=false){
+        if(!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
         const bool symbolic=ch.op==Edit::symlink;
         const bool create=ch.op==Edit::create||symbolic;
         const bool folder=ch.op==Edit::create&&ch.offset==dir;
@@ -660,6 +663,7 @@
         case IFS_FS_ENTRY_SOCKET:mode=0140600;break;
         default:return unsupported;
         }
+        if(internal)mode=folder?0040700:0100600;
         if(symbolic&&(!ch.to||!*ch.to||len(ch.to)>=1024))return invalid;
         if(!ch.path||*ch.path!='/'||!ch.path[1])return invalid;
         u32 parent=0;
@@ -709,6 +713,7 @@
                 if(bytes<60){w64(p+8,bytes);memcpy(p+40,ch.to,bytes);}
                 else TRY(resize(s,p,bytes,{Edit::write,ch.path,nullptr,0,ch.to,bytes}));
             }
+            if(!internal&&!symbolic&&(field(1312)&acl_flag))TRY(inherit_acl(s,parent,i,folder));
             TRY(names(s,parent,nullptr,i,leaf));
         }else{
             u8*p=s.table.p+n.id*128;

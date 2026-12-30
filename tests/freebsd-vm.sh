@@ -95,6 +95,14 @@ for flags in 2 10; do
         printf keep > "$mnt/locked"
         chflags uchg "$mnt/locked"
         mkfifo "$mnt/pipe"
+        # Retain a point-in-time copy of a mounted, synchronised SUJ
+        # scratch image for separate offline recovery qualification.
+        if [ "$origin" = newfs ] && [ "$flags" = 10 ];then
+            printf 'synced' > "$mnt/journal-test"
+            sync
+            cp "$image" returned/suj-active.img
+            gzip -1 returned/suj-active.img
+        fi
         umount "$mnt"
         attached=0
         check
@@ -102,3 +110,38 @@ for flags in 2 10; do
         gzip -1 "$image"
     done
 done
+
+# FreeBSD's GENERIC kernel may omit UFS_EXTATTR. extattrctl reads the
+# file format directly in either case. Inspect the user's actual slot.
+for image in attributes/*.img; do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image" -o readonly)
+    check
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    attached=1
+    ino=$(stat -f '%i' "$mnt/alias")
+    test "$(stat -f '%i' "$mnt/folder/sub/test")" = "$ino"
+    test "$(stat -f '%Lp' "$mnt/alias")" = 740
+    store="$mnt/.attribute/user/colour"
+    extattrctl showattr "$store" | grep 'version 3, size 256'
+    test "$(dd if="$store" bs=1 skip=$((24+ino*268)) count=4 2>/dev/null)" = blue
+    acl="$mnt/.attribute/system/posix1e.acl_access"
+    extattrctl showattr "$acl" | grep 'version 3, size 388'
+    test "$(od -An -tu4 -j $((24+ino*400)) -N4 "$acl" | tr -d ' ')" = 5
+    detach
+    echo "FreeBSD verified v3 user attributes, POSIX ACL storage and mode on $image"
+done
+truncate -s 64m returned/snap.img
+device=$(mdconfig -a -t vnode -f "$PWD/returned/snap.img")
+newfs -O 1 -b 16384 -f 4096 "/dev/$device"
+mount -t ufs "/dev/$device" "$mnt"
+attached=1
+printf before > "$mnt/plain"
+printf steady > "$mnt/stable"
+mksnap_ffs "$mnt/point"
+printf 'after!' > "$mnt/plain"
+sync
+umount "$mnt"
+attached=0
+check
+detach
+gzip -1 returned/snap.img

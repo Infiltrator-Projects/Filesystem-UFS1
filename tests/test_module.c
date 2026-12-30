@@ -166,6 +166,7 @@ int main(void)
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_METADATA) |
+                           IFS_FS_GROUP_BIT(IFS_FS_GROUP_SNAPSHOTS) |
                            IFS_FS_GROUP_BIT(IFS_FS_GROUP_FORMAT_PROFILE)));
     const IfsFsFormatProfileOpsV2 *profile=(const IfsFsFormatProfileOpsV2 *)
         ifs_fs_group_v2(api,IFS_FS_GROUP_FORMAT_PROFILE);
@@ -294,7 +295,8 @@ int main(void)
         IfsFsMetadataV2 metadata={.structure_bytes=sizeof(metadata)};
         CHECK(meta && meta->get && meta->set && meta->header.capabilities==(IFS_FS_META_GET_MODE|
               IFS_FS_META_SET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|IFS_FS_META_HARDLINK|
-              IFS_FS_META_SYMLINK|IFS_FS_META_READLINK|IFS_FS_META_GET_XATTR|IFS_FS_META_SET_XATTR));
+              IFS_FS_META_SYMLINK|IFS_FS_META_READLINK|IFS_FS_META_GET_XATTR|IFS_FS_META_SET_XATTR|
+              IFS_FS_META_GET_ACL|IFS_FS_META_SET_ACL));
         CHECK(meta->get_xattr && meta->set_xattr);
         CHECK(meta->get(session,"/example.txt",&metadata)==IFS_FS_OK &&
               metadata.mode==0100644u && metadata.owner==123456u && metadata.group==654321u);

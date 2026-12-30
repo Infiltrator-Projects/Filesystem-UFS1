@@ -282,6 +282,7 @@ static int set_mode(void*handle,const char*path,const Meta*m){
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
+    if(Volume::internal_path(path))return denied;
     Node n;TRY(v.find(path,n));return v.set_meta(n,*m);
 }
 static int symlink(void*h,const char*p,const char*t){return edit(h,{Edit::symlink,p,t});}
@@ -300,28 +301,46 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     if(!size)return invalid;
     *size=0;
     if(!key||(!out&&capacity))return invalid;
-    if(!equal(key,IFS_FS_DEVICE_PROPERTY))return unsupported;
     ACTIVE;Node n;TRY(v.find(path,n));
+    if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
+        if(equal(key,Volume::access_key))return v.read_acl(n,out,capacity,size);
+        return v.fetch_slot(n,key,out,capacity,size);
+    }
     IfsFsDeviceNumberV2 number{};TRY(v.device(n,number,false));*size=sizeof number;
     if(capacity<sizeof number)return full;
     memcpy(out,&number,sizeof number);return ok;
 }
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 size,u32 flags){
-    if(!key||!data||size!=sizeof(IfsFsDeviceNumberV2))return invalid;
-    if(flags||!equal(key,IFS_FS_DEVICE_PROPERTY))return unsupported;
+    if(!key||(!data&&size))return invalid;
+    if(flags)return unsupported;
+    if(Volume::internal_path(path))return denied;
     ACTIVE;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
+    if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.put_property(n,key,data,size);
+    if(!data||size!=sizeof(IfsFsDeviceNumberV2))return invalid;
     IfsFsDeviceNumberV2 number;memcpy(&number,data,sizeof number);
     return v.device(n,number,true);
 }
+static int get_acl(void*h,const char*p,void*out,u32 cap,u32*size){
+    return get_property(h,p,Volume::access_key,out,cap,size);
+}
+static int set_acl(void*h,const char*p,const void*data,u32 bytes){
+    return set_property(h,p,Volume::access_key,data,bytes,0);
+}
 constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
     IFS_FS_META_GET_MODE|IFS_FS_META_SET_MODE|IFS_FS_META_GET_TIMES|IFS_FS_META_SET_TIMES|
-    IFS_FS_META_HARDLINK|IFS_FS_META_SYMLINK|IFS_FS_META_READLINK|IFS_FS_META_GET_XATTR|IFS_FS_META_SET_XATTR},
-    mode,set_mode,symlink,readlink,hardlink,get_property,set_property};
+    IFS_FS_META_HARDLINK|IFS_FS_META_SYMLINK|IFS_FS_META_READLINK|IFS_FS_META_GET_XATTR|IFS_FS_META_SET_XATTR|IFS_FS_META_GET_ACL|IFS_FS_META_SET_ACL},
+    mode,set_mode,symlink,readlink,hardlink,get_property,set_property,get_acl,set_acl};
 #endif
-constexpr const Group*groups[]={&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
+static int snapshot_list(void*handle,u32 index,IfsFsSnapshotV2*out){
+    if(!out)return invalid;
+    ACTIVE;return v.snapshot_at(index,*out);
+}
+constexpr IfsFsSnapshotOpsV2 snapshots{{2,sizeof(snapshots),IFS_FS_GROUP_SNAPSHOTS,0,IFS_FS_SNAPSHOT_LIST},
+    snapshot_list,nullptr,nullptr,nullptr};
+constexpr const Group*groups[]={&snapshots.header,&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
 #ifdef NATIVE_MODE
  &metadata.header
 #endif
