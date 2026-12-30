@@ -101,6 +101,15 @@ static void run(Driver& mod,u32 s,u32 order){
     d.fail_flush=1;REQUIRE(v->format(&h,1,"",0)!=0);d.fail_flush=0;
     REQUIRE(c->probe(&ro,&variant)!=0);
     REQUIRE(v->format(&h,3,"Lab",0)==IFS_FS_UNSUPPORTED);
+    for(auto flags:{0x400u,0x402u,0x40au}){
+        OK(v->format(&h,order,"Trim",flags));
+        const auto sb=d.image.data()+8192;
+        REQUIRE(sb[1312+(order==1?1:2)]==4&&sb[1312+(order==1?0:3)]==(flags&255));
+        OK(c->mount(&h,&vol,&info));
+        OK(c->create(vol,"/sample",IFS_FS_ENTRY_FILE));
+        OK(c->unmount(vol));vol=nullptr;
+        REQUIRE(sb[1312+(order==1?1:2)]==4&&sb[1312+(order==1?0:3)]==(flags&255));
+    }
     OK(v->format(&h,order,"Lab",0));OK(c->probe(&ro,&variant));REQUIRE(variant==order);
     if(!nt){
         auto number=[&](u64 off,int bytes){

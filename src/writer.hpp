@@ -9,13 +9,16 @@
     static constexpr u32 immutable=0x20002,append_only=0x40004,no_unlink=0x100010;
     static constexpr u32 journal_flags=0x120001;
     static constexpr u32 journal_bytes=4*MiB;
-    static bool format_flags(u32 f){return f==0||f==softdep||f==(softdep|suj);}
+    static bool format_flags(u32 f){
+        f&=~trim_flag;
+        return f==0||f==softdep||f==(softdep|suj);
+    }
     u32 journal=0;
     u64 journal_epoch=0;
     bool journalled()const{return field(1312)&suj;}
     bool editable()const{
         const u32 features=field(1312);
-        if(!format_flags(features&~trim_flag)||field(1216)||
+        if(!format_flags(features)||field(1216)||
            ((features&softdep)&&dirty))return false;
         for(u32 i=1104;i<1196;i+=4)if(field(i))return false;
         const u32 contig=field(1316);
@@ -402,10 +405,15 @@
         for(u32 g=0;g<groups;g++){
             const u64 pos=(base(g)+sblk)*F;
             TRY(read(pos,backup.p,super));
-            if(backup.p[209]>1||r64(backup.p+992)!=pos||r64(sb.p+992)!=super)return corrupt;
+            // FreeBSD newfs writes one final copy of the primary at
+            // SBLOCK_UFS2 for 64 KiB UFS1. It retains the primary's
+            // fs_sblockactualloc and may carry an in-core fs_si value.
+            const bool primary_copy=!g&&B==65536&&pos==65536&&r64(backup.p+992)==super;
+            if(backup.p[209]>1||(!primary_copy&&r64(backup.p+992)!=pos)||r64(sb.p+992)!=super)return corrupt;
             // Only age-dependent fields and the copy's own address may differ.
             for(u32 k=0;k<1376;k++){
                 auto inside=[&](u32 lo,u32 end){return k>=lo&&k<end;};
+                if(primary_copy&&inside(848,856))continue;
                 if(inside(32,36)||inside(192,208)||(rebuild&&(k==209||inside(680,712)))||
                    inside(212,680)||inside(888,896)||inside(992,1000)||inside(1008,1040)||
                    inside(1072,1080)||inside(1208,1216)||inside(1352,1356))continue;

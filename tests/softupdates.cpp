@@ -18,6 +18,7 @@ int main(int argc,char**argv){
     Driver drv(argv[1],"ufs1");
     const bool tail=!std::strcmp(argv[5],"tail")||std::strstr(argv[5],"tail-");
     Disk disk(std::atoi(argv[2]),(64ull<<20)+(tail?12800:0));
+    const bool trim=!std::strcmp(argv[5],"trim")||std::strstr(argv[5],"trim-");
     u32 flags=std::atoi(argv[3]);const bool suj=flags==10;
     bool create=!std::strcmp(argv[4],"create");REQUIRE(create||!std::strcmp(argv[4],"returned"));
     auto c=drv.c;auto h=disk.host();auto ro=disk.host(true);
@@ -26,10 +27,12 @@ int main(int argc,char**argv){
     if(create){
         REQUIRE(drv.v->format(&h,1,"NO",8)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
         if(tail)std::memset(disk.image.data()+disk.image.size()-512,0xad,512);
-        OK(drv.v->format(&h,1,"SOFT",flags));
+        REQUIRE(drv.v->format(&h,1,"NO",0x408)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
+        OK(drv.v->format(&h,1,"SOFT",flags|(trim?0x400:0)));
     }else image_io(argv[5],disk,false);
     std::vector<u8> saved(disk.image.end()-512,disk.image.end());
     auto sb=disk.image.data()+8192;REQUIRE((sb[1312]&10)==flags&&sb[209]==1);
+    if(trim)REQUIRE(sb[1313]&4);
     void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
     auto before=disk.io.writes;
     sb[209]=0;
@@ -38,6 +41,17 @@ int main(int argc,char**argv){
     sb[1216]=1;
     REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==before);
     sb[1216]=0;
+    if(std::strstr(argv[5],"large-")){
+        REQUIRE(sb[48]==0&&sb[49]==0&&sb[50]==1&&sb[51]==0);
+        auto alternate=disk.image.data()+65536;
+        // Neither a random location nor inconsistent structural fields
+        // are permitted, even for the 64 KiB native first copy.
+        for(int k:{992,52,144}){
+            alternate[k]^=1;
+            REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==before);
+            alternate[k]^=1;
+        }
+    }
     OK(c->mount(&h,&v,&info));u64 errors=1;OK(drv.v->check(v,0,&errors));REQUIRE(!errors);
     std::vector<u8> original;
     char buf[16]{};
@@ -79,6 +93,7 @@ int main(int argc,char**argv){
     OK(drv.df->plan(v,"/",10,&plan));OK(drv.df->execute(v,plan,&moved));REQUIRE(moved>=7);
     OK(drv.df->verify(v,plan));drv.df->release_plan(v,plan);
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    if(trim)REQUIRE(sb[1313]&4);
     OK(c->read(v,path,0,buf,7));REQUIRE(!std::memcmp(buf,"checked",7));
     if(suj){
         std::vector<u8> actual(original.size());
