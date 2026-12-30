@@ -188,6 +188,6 @@ printf 'after!' > "$mnt/plain"
 sync
 umount "$mnt"
 attached=0
-sh tests/freebsd-snap-check.sh "$device"
+sh tests/freebsd-snap-check.sh "$device" 1
 detach
 gzip -1 returned/journal-snap.img

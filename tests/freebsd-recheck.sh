@@ -245,7 +245,10 @@ done
 # Check the live SUJ file and the journal-free saved view separately.
 for image in returned/jpoint-*.img returned/jrestore-*.img;do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
-    sh tests/freebsd-snap-check.sh "$device"
+    case "$image" in
+        *jpoint-*) sh tests/freebsd-snap-check.sh "$device" 2 ;;
+        *jrestore-*) check_clean ;;
+    esac
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test "$(stat -f '%z' "$mnt/.sujournal")" -eq 4194304
