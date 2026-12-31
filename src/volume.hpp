@@ -75,6 +75,10 @@ struct Volume : Session {
         return ok;
     }
     bool be=false,classic=false;
+    // No vendor marker is written. Require an explicit mount selection
+    // and independently verify the geometry and every native alternate.
+    static constexpr u32 netbsd=128,openbsd=256;
+    u32 vendor=0;
     u32 B=0,F=0,R=0,total=0,ipg=0,fpg=0,groups=0,cgbytes=0,sblk=0,cblk=0,iblk=0,dblk=0;
     Buffer sb,cgs;
     // All numeric fields in UFS metadata use the volume's byte order.
@@ -159,12 +163,28 @@ struct Volume : Session {
         const bool original=classic&&original_geometry();
         if(original)dirty=false;
         if(dirty&&readonly(h))return busy;
-        if(!layout_only&&!dirty&&free!=u64(field(196))*R+field(204)&&(!original||readonly(h)))return corrupt;
+        const u32 option=readonly(h)?0:mount_options(h);
+        const bool requested=option==netbsd||option==openbsd;
+        if(!classic&&sb.p[211]==0x80&&!r64(sb.p+992)&&r64(sb.p+1000)==super&&
+           field(1324)==2&&field(1320)==60&&field(1356)==1&&field(860)==B&&
+           B==16384&&F==4096&&field(1312)==0&&r64(sb.p+1080)==total&&
+           (field(1316)==4||(!be&&field(1316)==0))){
+            vendor=field(1316)?netbsd:openbsd;
+            if(!readonly(h)&&option!=vendor)return denied;
+            if(dirty||layout_only||r64(sb.p+1104)||field(1112))return unsupported;
+            for(u32 off=1116;off<1196;off+=4)if(field(off))return unsupported;
+            // NetBSD keeps fs_old_cstotal at its original newfs values
+            // with FS_FLAGS_UPDATED. Verify the live totals below against
+            // each group, its summary and all allocation and inode maps.
+            const u64 blocks=r64(sb.p+1016),frags=r64(sb.p+1032);
+            if(blocks>total/R||frags>total||free!=blocks*R+frags)return corrupt;
+        }else if(requested)return unsupported;
+        if(vendor!=netbsd&&!layout_only&&!dirty&&free!=u64(field(196))*R+field(204)&&(!original||readonly(h)))return corrupt;
         const bool early=!be&&old_positions(sb.p+1320)&&early_geometry(sb.p);
         info={sizeof(Info),be?2u:early?berkeley:1u,255,B,u64(total)*F,free*F};
         if(!classic){memcpy(label,sb.p+680,32);label[32]=0;}
         else label[0]=0;
-        if(original&&readonly(h)&&!layout_only)TRY(audit(false));
+        if((original||vendor)&&readonly(h)&&!layout_only)TRY(audit(false));
         if(!readonly(h)){
             if(!classic&&dirty&&field(1116)&&!validated_copy){
                 const int rc=restored_header(restore_primary);
@@ -174,7 +194,6 @@ struct Volume : Session {
             }
             if(!editable())return denied;
             if(layout_only)return original?ok:unsupported;
-            const u32 option=mount_options(h);
             if(option==8||option==72)return start_salvage(option==72);
             TRY(audit(dirty,false,original,prior_restore));
         }

@@ -107,7 +107,9 @@ Read the current FreeBSD flag word with `system.ufs1.features`. Supply the desir
 
 ### NetBSD and OpenBSD media
 
-The vendor jobs create 64 MB FFSv1 filesystems with 16 KB blocks and 4 KB fragments using the guest newfs. They check each image, populate it through the kernel, unmount it and check and remount it before both provider builds perform cold reads. NetBSD 10.2 runs on amd64 and sparc64, and OpenBSD 7.8 runs on amd64. These jobs cover native vendor reads. They do not establish general write compatibility or historical big-endian Berkeley support.
+The vendor jobs create 64 MB FFSv1 filesystems with 16 KB blocks and 4 KB fragments using the guest newfs. They check each image, populate it through the kernel, unmount it and check and remount it before both provider builds perform cold reads. NetBSD 10.2 runs on amd64 and sparc64, and OpenBSD 7.8 runs on amd64. Both builds modify hard-linked data, create and rename entries, add hard links and symbolic links, allocate indirect data, truncate and unlink. Each native kernel checks and mounts both edited images, updates a link, checks the image again and remounts it.
+
+Select `options_format_id` of `ufs1` and the exact option `netbsd` or `openbsd` for exclusive editing of these clean layouts. Reading needs no option. The provider verifies current summary totals, maps, ownership and the original alternate superblocks. NetBSD's 64-bit counters take precedence over the old counters when the updated format is active. Both layouts retain their own alternate copies and inode fields. These options do not create vendor filesystems. FreeBSD-specific flags, tuning, snapshots, resizing, quotas, defragmentation and dirty recovery are excluded. Other vendor geometries and historical big-endian Berkeley operation remain unverified.
 
 ### Berkeley tuning
 

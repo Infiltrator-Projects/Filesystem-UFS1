@@ -46,9 +46,12 @@ static int mount(const Host*h,void**out,Info*info){
     if(!empty||next_id==UINTPTR_MAX)return busy;
     void*p=h->allocate(h->context,sizeof(Volume));if(!p)return nomem;
     auto*v=new(p)Volume(*h);
-    const bool selection=Volume::mount_options(*h)==32;
+    const u32 option=Volume::mount_options(*h);
+    const bool selection=option==32;
+    const bool vendor=option==Volume::netbsd||option==Volume::openbsd;
     int rc=selection?v->open_alternate():v->open();
-    if(!selection&&!readonly(*h)&&(rc==missing||rc==unsupported||rc==corrupt||rc==denied)){
+    if(!selection&&!vendor&&!v->vendor&&!readonly(*h)&&
+       (rc==missing||rc==unsupported||rc==corrupt||rc==denied)){
         v->~Volume();v=new(p)Volume(*h);
         const int alt=v->try_alternates();
         if(alt!=missing)rc=alt;
@@ -108,18 +111,18 @@ static int query(void*handle,Info*out){
 }
 static int label(void*handle,char*out,u32 cap,u32*size){
     if(size)*size=0;
-    ACTIVE;return v.classic?unsupported:text(out,cap,size,v.label);
+    ACTIVE;return v.classic||v.vendor?unsupported:text(out,cap,size,v.label);
 }
 static int set_label(void*handle,const char*name){
     if(!name)return invalid;
-    ACTIVE;if(v.restricted())return denied;
+    ACTIVE;if(v.vendor)return unsupported;if(v.restricted())return denied;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     return v.set_label(name);
 }
 static int resize_volume(void*handle,u64 bytes,u32 flags){
     if(flags)return unsupported;
-    ACTIVE;if(v.restricted())return denied;
+    ACTIVE;if(v.vendor)return unsupported;if(v.restricted())return denied;
     if(readonly(v.h))return denied;
     if(v.opened||v.plan_id||cancelled(v.h))return busy;
     if(!bytes||bytes>v.h.volume_bytes||bytes%v.h.logical_sector_bytes)return invalid;
@@ -171,7 +174,8 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
 static int check(void*handle,u32 flags,u64*errors){
     if(!errors)return invalid;
     *errors=0;if(flags>1)return unsupported;
-    ACTIVE;if(flags)return v.compatibility_times(false,*errors);
+    ACTIVE;if(flags&&v.vendor)return unsupported;
+    if(flags)return v.compatibility_times(false,*errors);
     int rc=v.check();
     if(rc==corrupt)*errors=1;
     return rc;
@@ -201,7 +205,7 @@ static int allocation(void*handle,u64 at,Region*out,u32 cap,u32*written){
 static int plan(void*handle,const char*path,u32 policy,void**out){
     if(!out)return invalid;
     *out=nullptr;if(policy!=0&&policy!=10)return invalid;
-    ACTIVE;if(v.restricted())return denied;
+    ACTIVE;if(v.vendor)return unsupported;if(v.restricted())return denied;
     if(v.held_unlinked||v.plan_id||next_id==UINTPTR_MAX||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));int rc=v.plan(n,policy);
     if(rc){v.clear_plan();return rc;}
@@ -244,6 +248,7 @@ static int repair(void*handle,u32 flags,u64*repairs){
     if(readonly(v.h)||v.shared_snapshot)return denied;
     if(v.failed)return io;
     if(v.plan_id||cancelled(v.h))return busy;
+    if(flags&&v.vendor)return unsupported;
     if(flags)return v.compatibility_times(true,*repairs);
     if(!v.dirty)return v.check();
     TRY(v.recover(*repairs,true));
@@ -269,7 +274,7 @@ static int scrub(void*handle,u32 flags,u64*errors){
     return ok;
 }
 static int trim(void*handle,u64 offset,u64 length){
-    ACTIVE;
+    ACTIVE;if(v.vendor)return unsupported;
     const auto&h=v.h;
     if(v.classic)return unsupported;
     if(readonly(h)||v.shared_snapshot)return denied;
@@ -329,7 +334,7 @@ static int mode(void*handle,const char*path,Meta*m){
 }
 static int set_mode(void*handle,const char*path,const Meta*m){
     if(!m||m->structure_bytes<sizeof(Meta))return invalid;
-    ACTIVE;
+    ACTIVE;if(v.vendor)return unsupported;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     if(!v.classic&&Volume::internal_path(path))return denied;
@@ -352,7 +357,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     if(!size)return invalid;
     *size=0;
     if(!key||(!out&&capacity))return invalid;
-    ACTIVE;Node n;TRY(v.find(path,n));
+    ACTIVE;if(v.vendor)return unsupported;Node n;TRY(v.find(path,n));
     if(Volume::tuning_key(key))return v.read_tuning(n,key,out,capacity,size);
     if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
         if(v.classic&&v.restricted()){
@@ -379,7 +384,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 size,u32 flags){
     if(!key||(!data&&size))return invalid;
     if(flags)return unsupported;
-    ACTIVE;if(v.restricted())return denied;
+    ACTIVE;if(v.vendor)return unsupported;if(v.restricted())return denied;
     if(!v.classic&&Volume::internal_path(path))return denied;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
@@ -399,12 +404,12 @@ static int get_acl(void*h,const char*p,void*out,u32 cap,u32*size){
     if(!size||(!out&&cap))return invalid;
     *size=0;auto handle=h;ACTIVE;Node n;TRY(v.find(p,n));
     if(!v.classic&&(v.field(1312)&Volume::nfs4_flag))TRY(v.nfs_permission(n,0x1000));
-    return v.classic?unsupported:v.read_acl(n,out,cap,size);
+    return v.classic||v.vendor?unsupported:v.read_acl(n,out,cap,size);
 }
 static int set_acl(void*h,const char*p,const void*data,u32 bytes){
     if(!data&&bytes)return invalid;
     auto handle=h;ACTIVE;
-    if(v.classic)return unsupported;
+    if(v.classic||v.vendor)return unsupported;
     if(v.restricted()||Volume::internal_path(p))return denied;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
@@ -418,24 +423,24 @@ constexpr IfsFsMetadataOpsV2 metadata{{2,sizeof(metadata),2,0,
 #endif
 static int snapshot_list(void*handle,u32 index,IfsFsSnapshotV2*out){
     if(!out)return invalid;
-    ACTIVE;return v.snapshot_at(index,*out);
+    ACTIVE;if(v.vendor)return unsupported;return v.snapshot_at(index,*out);
 }
 static int snapshot_create(void*handle,const char*name,u64*id){
     if(!id)return invalid;
-    *id=0;ACTIVE;if(v.restricted())return denied;
+    *id=0;ACTIVE;if(v.vendor)return unsupported;if(v.restricted())return denied;
     if(readonly(v.h))return denied;
     if(v.opened||v.plan_id||cancelled(v.h))return busy;
     return v.snapshot_create(name,id);
 }
 static int snapshot_remove(void*handle,u64 id){
-    ACTIVE;if(v.restricted())return denied;
+    ACTIVE;if(v.vendor)return unsupported;if(v.restricted())return denied;
     if(readonly(v.h))return denied;
     if(v.opened||v.plan_id||cancelled(v.h))return busy;
     return v.snapshot_remove(id);
 }
 static int snapshot_revert(void*handle,u64 id,u32 flags){
     if(flags)return unsupported;
-    LEASE;if(v.restricted())return denied;
+    LEASE;if(v.vendor)return unsupported;if(v.restricted())return denied;
     if(v.failed)return io;
     if(!v.retry_rows.p)TRY(v.available());
     if(readonly(v.h))return denied;

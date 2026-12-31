@@ -31,8 +31,39 @@ check(){
     fsck_ffs -fn "$raw" > "$work/check" 2>&1 || rc=$?
     cat "$work/check"
     test "$rc" = 0
-    if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|UNREFERENCED' "$work/check";then exit 1;fi
+    if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|WRONG|BAD CG|SUMMARY INFORMATION BAD|MISSING|UNALLOCATED|UNREFERENCED' "$work/check";then exit 1;fi
 }
+if [ "${1:-}" = verify ];then
+    for profile in portable aggressive;do
+        gzip -dc "$out/$profile-return.img.gz" > "$image"
+        test "$(wc -c < "$image" | tr -d '[:space:]')" = 67108864
+        "$tool" vnd0 "$image"
+        attached=1
+        check
+        mount -t ffs "$device" "$mnt"
+        mounted=1
+        test "$(cat "$mnt/vendor/text")" = "shared-$os"
+        test "$(cat "$mnt/second")" = "shared-$os"
+        test "$(cat "$mnt/provider-link")" = provider
+        test "$(cat "$mnt/provider-sym")" = provider
+        test "$(cat "$mnt/exchange/renamed")" = provider
+        test ! -e "$mnt/exchange/temp"
+        test ! -e "$mnt/gone"
+        test "$(tail -c 8 "$mnt/exchange/large")" = boundary
+        test "$(wc -c < "$mnt/vendor/large" | tr -d '[:space:]')" = 16385
+        printf 'returned' > "$mnt/provider-link"
+        umount "$mnt"
+        mounted=0
+        check
+        mount -t ffs -o ro "$device" "$mnt"
+        mounted=1
+        test "$(cat "$mnt/provider-sym")" = returned
+        test "$(cat "$mnt/exchange/renamed")" = returned
+        detach
+        echo "$os $arch $profile checked provider edits, wrote through a hard link and remounted PASS"
+    done
+    exit 0
+fi
 dd if=/dev/zero of="$image" bs=1048576 count=64
 if [ "$os" = NetBSD ];then
     newfs -F -O 1 -b 16384 -f 4096 "$image"

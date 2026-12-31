@@ -6,11 +6,14 @@
     // FreeBSD counts consecutive directory allocations in memory.
     // Never store that mount-local hint in a reserved on-disk field.
     Buffer consecutive_dirs;
+    u32 current_total(u32 column)const{
+        return vendor==netbsd?u32(r64(sb.p+1008+8*column)):field(192+4*column);
+    }
     int placement_start(Stage&s){
         if(classic&&!original_geometry())return ok;
         if(!classic&&!consecutive_dirs.p)TRY(consecutive_dirs.alloc(h,groups));
         TRY(s.rotors.alloc(h,groups*sizeof(Rotor),false));
-        s.group=field(724)%groups;s.free_blocks=field(196);
+        s.group=field(724)%groups;s.free_blocks=current_total(1);
         for(u32 g=0;g<groups;g++){
             const auto p=cg(g);
             rotors(s)[g]={r32(p+40)%limit(g),r32(p+44)%limit(g),r32(p+48)%ipg,r32(p+28)};
@@ -53,7 +56,7 @@
         u32 tier=1;while(tier<=child/2)tier*=2;
         const u64 offset=u64(span)*(2*(child-tier)+1)/(2*tier);
         const u32 first=(!depth&&parent!=2)?home:(u64(home)+groups-span/2+offset)%groups;
-        const u32 files=field(200)/groups,blocks=s.free_blocks/groups,dirs=field(192)/groups;
+        const u32 files=current_total(2)/groups,blocks=s.free_blocks/groups,dirs=current_total(0)/groups;
         const u32 min_files=max(1,files-files/4),min_blocks=max(1,blocks-blocks/4);
         const u32 ceiling=min(ipg,u64(dirs)+(1ull<<depth));
         const u64 space=u64(blocks)*B,size=u64(fpg)*F;
@@ -82,7 +85,7 @@
         u32 first=parent/ipg;
         if(directory&&!classic)first=modern_directory(s,parent);
         else if(directory){
-            const u32 average=field(200)/groups;
+            const u32 average=current_total(2)/groups;
             u32 fewest=ipg;
             for(u32 g=0;g<groups;g++){
                 const auto p=cg(g);

@@ -2,7 +2,7 @@
 #include "host.hpp"
 #include <sys/stat.h>
 int main(int argc,char**argv){
-    REQUIRE(argc==5);
+    REQUIRE(argc==6);
     Driver d(argv[1],"ufs1");
     Disk disk(512);
     struct stat st{};
@@ -27,5 +27,51 @@ int main(int argc,char**argv){
         REQUIRE(!std::memcmp(out,"\0\0\0\0\0\0\0\0indirect",16));
         OK(d.c->unmount(v));REQUIRE(!disk.io.writes&&!disk.allocated);
     }
+    const bool net=!std::strcmp(argv[3],"NetBSD");
+    auto rw=disk.host();REQUIRE(d.c->mount(&rw,&v,&info)!=0&&!v);
+    rw.options_format_id="ufs1";
+    rw.options_data=net?"openbsd":"netbsd";rw.options_bytes=net?7:6;
+    REQUIRE(d.c->mount(&rw,&v,&info)!=0&&!v);
+    rw.options_data=net?"netbsd":"openbsd";rw.options_bytes=net?6:7;
+    REQUIRE(!disk.io.writes&&!disk.allocated);
+    // No preference may excuse an inconsistent current total, summary
+    // or alternate geometry. Check the primary in both byte orders.
+    const auto original=disk.image;
+    for(u32 pos:{8192+1016,8192+1024,16384+52,44*4096+4}){
+        disk.image[pos]^=1;
+        REQUIRE(d.c->mount(&rw,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
+        disk.image[pos]^=1;
+    }
+    OK(d.c->mount(&rw,&v,&info));
+    u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+    REQUIRE(d.v->resize(v,disk.image.size(),0)==IFS_FS_UNSUPPORTED);
+    const u32 flags=2;
+    REQUIRE(m->set_xattr(v,"/","system.ufs1.features",&flags,4,0)==IFS_FS_UNSUPPORTED);
+    OK(d.c->write(v,"/second",0,"shared",6));
+    OK(d.c->create(v,"/exchange",IFS_FS_ENTRY_DIRECTORY));
+    OK(d.c->create(v,"/exchange/temp",IFS_FS_ENTRY_FILE));
+    OK(d.c->write(v,"/exchange/temp",0,"provider",8));
+    OK(m->hardlink(v,"/exchange/temp","/provider-link"));
+    OK(m->symlink(v,"/provider-sym","exchange/renamed"));
+    OK(d.c->rename(v,"/exchange/temp","/exchange/renamed"));
+    OK(d.c->create(v,"/exchange/large",IFS_FS_ENTRY_FILE));
+    std::vector<u8> payload(14*16384+8,'x');
+    std::memcpy(payload.data()+14*16384,"boundary",8);
+    OK(d.c->write(v,"/exchange/large",0,payload.data(),payload.size()));
+    OK(d.c->truncate(v,"/vendor/large",16384+1));
+    OK(d.c->create(v,"/gone",IFS_FS_ENTRY_FILE));OK(d.c->remove(v,"/gone"));
+    OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+    OK(d.c->unmount(v));REQUIRE(disk.io.writes&&!disk.allocated);
+    for(u32 g=0;g<4;g++){
+        u32 pos=g*16777216+16384;
+        REQUIRE(!std::memcmp(original.data()+pos,disk.image.data()+pos,8192));
+    }
+    OK(d.c->mount(&h,&v,&info));char out[16]{};
+    OK(d.c->read(v,"/exchange/large",14*16384,out,8));REQUIRE(!std::memcmp(out,"boundary",8));
+    OK(d.c->read(v,"/provider-link",0,out,8));REQUIRE(!std::memcmp(out,"provider",8));
+    OK(d.c->read(v,"/vendor/text",0,out,6));REQUIRE(!std::memcmp(out,"shared",6));
+    OK(d.c->unmount(v));REQUIRE(!disk.allocated);
+    f=std::fopen(argv[5],"wbx");REQUIRE(f);
+    REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
     std::printf("Read native %s %s UFS1, hard link, short symlink and indirect data twice PASS\n",argv[3],argv[4]);
 }

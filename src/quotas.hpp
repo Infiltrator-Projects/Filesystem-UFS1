@@ -4,6 +4,9 @@
     static u32 mount_options(const Host&host,Credentials*out=nullptr){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return 0;
         if(!ifs_fs_format_id_equal(host.options_format_id,id))return UINT32_MAX;
+        if(!host.options_data)return UINT32_MAX;
+        if(host.options_bytes==6&&same(host.options_data,"netbsd",6))return netbsd;
+        if(host.options_bytes==7&&same(host.options_data,"openbsd",7))return openbsd;
         if(backup_sector(host))return 32;
         if(host.options_bytes==7&&same(host.options_data,"salvage",7))return 8;
         if(host.options_bytes==13&&same(host.options_data,"salvage,clear",13))return 72;
@@ -39,6 +42,8 @@
     int configure_quotas(){
         Credentials parsed{};
         const auto policy=mount_options(h,&parsed);if(policy==UINT32_MAX)return unsupported;
+        if(vendor||policy==netbsd||policy==openbsd)
+            return policy==vendor||(!policy&&readonly(h))?ok:unsupported;
         if(parsed.release){
             if(dirty)return unsupported;
             if(parsed.release==14){if(classic||!editable())return unsupported;}

@@ -42,13 +42,15 @@
            cblk<sblk+ceildiv(super,F)||iblk<cblk+ceildiv(cgbytes,F)||
            dblk!=iblk+ceildiv(u64(ipg)*128ull,F)||dblk%R||sblk%R||
            field(152)!=dblk||field(156)!=align(16u*groups,F)||first_data()>=limit(0)||
-           r64(sb.p+1000)!=super||r64(sb.p+1096)!=dblk||r64(sb.p+992)!=super||
+           r64(sb.p+1000)!=super||r64(sb.p+1096)!=dblk||r64(sb.p+992)!=(vendor?0u:super)||
            r64(sb.p+1080)!=total||field(40)!=r64(sb.p+1088)||
            field(40)!=total-first_data()-u64(groups-1)*(dblk-sblk))return false;
         for(u32 g=0;g<groups;g++){
             auto p=cg(g);
             const u32 end=174+ipg/8+ceildiv(fpg,8);
-            if(fixed_group(p)||limit(g)<=dblk||r16(p+16)!=1||r16(p+18)!=ipg||r32(p+84)!=168||
+            // OpenBSD records the final group as ncyl % cpg.
+            const u32 cylinders=vendor==openbsd&&g+1==groups&&limit(g)==fpg?0u:1u;
+            if(fixed_group(p)||limit(g)<=dblk||r16(p+16)!=cylinders||r16(p+18)!=ipg||r32(p+84)!=168||
                r32(p+88)!=172||r32(p+92)!=174||r32(p+96)!=174+ipg/8||
                r32(p+100)>cgbytes||end>cgbytes)return false;
             if(contig){
@@ -249,7 +251,8 @@
             if(!destination)TRY(write((base(g)+cblk)*F,cg(g),cgbytes));
         }
         for(u32 j=0;j<4;j++){
-            w32(sb.p+192+j*4,all[j]);if(!classic)w64(sb.p+1008+j*8,all[j]);
+            if(vendor!=netbsd)w32(sb.p+192+j*4,all[j]);
+            if(!classic)w64(sb.p+1008+j*8,all[j]);
         }
         info.free_bytes=(u64(all[1])*R+all[3])*F;
         return destination?ok:write(u64(dblk)*F,summary.p,summary.size);
@@ -276,6 +279,12 @@
         // Never advertise a clean FreeBSD unmount while a zero-link
         // inode still has a live descriptor. Berkeley has no such flag.
         sb.p[209]=clean&&!held_unlinked;
+        if(vendor){
+            // Both kernels keep the original geometry copies. Offset 992
+            // is not FreeBSD fs_sblockactualloc on either layout.
+            if(primary)TRY(write(super,sb.p,super));
+            return flush();
+        }
         for(u32 g=primary?1u:groups;g-->0;){
             const u64 pos=primary?super:(base(g)+sblk)*F;
             w64(sb.p+992,pos);TRY(write(pos,sb.p,super));
@@ -554,6 +563,7 @@
             }
             const u32 type=r16(p)&0170000;
             const u32 flags=r32(p+100);
+            if(vendor&&(flags||r32(p+4)||r64(p+120)))return unsupported;
             if(classic){
                 if(flags||r64(p+8)>INT32_MAX||type==0010000||r16(p+2)>32767)return unsupported;
             }else if((type!=0040000&&!orphan&&r32(p+4))||(flags&~known_flags))return unsupported;
@@ -643,6 +653,20 @@
                 // Original Berkeley backups describe the mkfs geometry.
                 // Free-space totals and the time on the primary can age.
                 if(!agrees(backup.p,!be&&early_geometry(sb.p)&&old_positions(sb.p+1320)))return corrupt;
+                continue;
+            }
+            if(vendor){
+                // Original alternates predate the first kernel mount.
+                // Exclude only time, counters, mount path, in-core pointer
+                // slots and the old OpenBSD feature/max-block fields.
+                if(backup.p[209]!=1||backup.p[211]!=(vendor==netbsd?0x80:0)||
+                   (vendor==openbsd&&r32(backup.p+860)))return corrupt;
+                for(u32 k=0;k<1376;k++){
+                    if((k>=32&&k<36)||(k>=192&&k<208)||(k>=212&&k<680)||
+                       (k>=824&&k<848)||(k>=1008&&k<1040)||(k>=1072&&k<1080)||
+                       (vendor==openbsd&&(k==211||(k>=860&&k<864))))continue;
+                    if(sb.p[k]!=backup.p[k])return corrupt;
+                }
                 continue;
             }
             // FreeBSD newfs writes one final copy of the primary at
@@ -736,7 +760,7 @@
         if(!same(current.p,claims.p,claims.size))return corrupt;
         u32 all[4]{};bool stale=false;TRY(accounting(summary.p,all,stale));
         for(u32 i=0;i<4;i++)
-            if(all[i]!=field(192+4*i)||(!classic&&all[i]!=r64(sb.p+1008+8*i)))stale=true;
+            if((vendor!=netbsd&&all[i]!=field(192+4*i))||(!classic&&all[i]!=r64(sb.p+1008+8*i)))stale=true;
         return stale?corrupt:ok;
     }
     int check(){
@@ -947,7 +971,7 @@
     }
     // Berkeley keeps a reserved word after each signed second. FreeBSD
     // uses that word for nanoseconds and the seconds field is unsigned.
-    bool clock_fits(u64 ns)const{return ns/1000000000<=(classic?u64(INT32_MAX):u64(UINT32_MAX));}
+    bool clock_fits(u64 ns)const{return ns/1000000000<=((classic||vendor)?u64(INT32_MAX):u64(UINT32_MAX));}
     void inode_clock(u8*p,u32 first,u64 ns)const{
         if(!h.realtime_ns||!clock_fits(ns))return;
         for(u32 offset=first;offset<=32;offset+=8){
@@ -1104,7 +1128,7 @@
     // Update the depth hint throughout a moved subtree. A bounded queue
     // avoids recursive calls on the firmware stack.
     int reparent(Stage&s,u32 root,u32 parent){
-        if(classic)return names(s,root,nullptr,0,nullptr,parent);
+        if(classic||vendor)return names(s,root,nullptr,0,nullptr,parent);
         Buffer ordered;TRY(ordered.alloc(h,u64(slots())*4));
         auto q=(u32*)ordered.p;u32 tail=1;q[0]=root;
         w32(s.table.p+128ull*root+4,r32(s.table.p+128ull*parent+4)+1);
@@ -1163,6 +1187,7 @@
         s.release_inode=f.ino;return commit(s,false);
     }
     int change(const Change&ch,bool internal=false,u32 ino=0){
+        if(vendor&&(internal||(ch.op==Edit::create&&ch.offset!=dir&&ch.offset!=file)))return unsupported;
         if(!classic&&!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
         const u64 stamp=now(h);if(!clock_fits(stamp))return invalid;
         const bool symbolic=ch.op==Edit::symlink;
@@ -1235,7 +1260,7 @@
             inode_clock(p,16,stamp);if(!classic)w32(p+108,gen?gen:1);
             mark(imap,i,true);
             if(folder){
-                if(!classic)w32(p+4,r32(s.table.p+parent*128ull+4)+1);
+                if(!classic&&!vendor)w32(p+4,r32(s.table.p+parent*128ull+4)+1);
                 TRY(names(s,i,nullptr,0,nullptr,parent,true));
             }else if(symbolic){
                 const u32 bytes=len(ch.to);
