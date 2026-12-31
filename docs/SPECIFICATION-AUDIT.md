@@ -180,7 +180,7 @@ Compare ffs_snapshot.c, the on-disk snapshot list and mksnap_ffs. Physical saved
 | S-07 | Tested | Interrupted restore | Retain source pages through publication and retry the same selection after six barriers and five transfer failures on kernel snapshots. | [kernel-restore.cpp](../tests/kernel-restore.cpp) |
 | S-08 | Tested | Final superblock recovery | Revalidate copies and rebuilt state after retiring the retained sector. Require an explicit repair for this state. | [test_contract.cpp](../tests/test_contract.cpp) |
 | S-09 | Tested | Allocation and low-space behaviour | Create snapshots in existing directories. Fit two views of a 21 MB file on 32 MB with SUJ and quotas, retire 16 MB in place, transfer ownership in either removal order and verify cold rollback. Exercise twenty views with a 34 MB retirement. Private metadata and staging space are still required. | [snapshots.hpp](../src/snapshots.hpp), [space](../tests/snapshot-space.hpp), [transfer](../tests/snapshot-transfer.hpp), [twenty](../tests/snapshot-many.cpp), [FreeBSD](../tests/freebsd-recheck.sh) |
-| S-10 | Partial | Live snapshot concurrency | Offline exclusive operations cannot demonstrate native concurrent writer and unlink semantics. | [snapshots.hpp](../src/snapshots.hpp) |
+| S-10 | Partial | Live snapshot concurrency | The FreeBSD exchange starts two writers while extracting an earlier view, checks both changed ranges, unlinks the open live file and verifies every byte of both views. The provider itself requires exclusive access. Live kernel scheduling and the full concurrency matrix remain unverified. | [native exchange](../tests/freebsd-recheck.sh), [snapshots.hpp](../src/snapshots.hpp) |
 
 ## Boot and limits of operating-system qualification
 

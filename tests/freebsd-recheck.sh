@@ -188,7 +188,7 @@ for image in returned/links-*.img;do
 done
 for image in returned/transfer-*.img;do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
-    check_clean
+    sh tests/freebsd-snap-check.sh "$device" 2 transfer
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test "$(stat -f '%z' "$mnt/large")" = 5242880
@@ -196,12 +196,30 @@ for image in returned/transfer-*.img;do
     printf KERNELIO | dd of="$mnt/large" bs=8 seek=131072 conv=notrunc
     sync
     test "$(dd if="$mnt/large" bs=8 skip=131072 count=1 2>/dev/null)" = KERNELIO
-    # Let the kernel transfer the retained suffix to the second view.
-    for name in first later;do
-        dd if="$mnt/$name" of="/tmp/transfer-$name.img" bs=1m count=32
-        rm "$mnt/$name"
-        sync
-    done
+    # Read the older image as the kernel replaces two disjoint ranges.
+    # Keep one writable descriptor open across removal of its only name.
+    exec 8<> "$mnt/large"
+    dd if=/dev/zero of="$mnt/large" bs=16384 seek=128 count=64 conv=notrunc &
+    a=$!
+    dd if=/dev/zero of="$mnt/large" bs=16384 seek=192 count=64 conv=notrunc &
+    b=$!
+    dd if="$mnt/first" of=/tmp/transfer-first.img bs=1m count=32
+    wait "$a"
+    wait "$b"
+    sync
+    dd if="$mnt/large" of=/tmp/live-ranges bs=1m skip=2 count=2
+    dd if=/dev/zero of=/tmp/zero-ranges bs=1m count=2
+    cmp /tmp/live-ranges /tmp/zero-ranges
+    rm /tmp/live-ranges /tmp/zero-ranges
+    rm "$mnt/first"
+    rm "$mnt/large"
+    printf 'retained' >&8
+    test ! -e "$mnt/large"
+    exec 8>&-
+    sync
+    dd if="$mnt/later" of=/tmp/transfer-later.img bs=1m count=32
+    rm "$mnt/later"
+    sync
     umount "$mnt"
     mounted=0
     check_clean
@@ -211,7 +229,12 @@ for image in returned/transfer-*.img;do
         mount -t ufs -o ro "/dev/$device" "$mnt"
         mounted=1
         word=ORIGINAL
-        if [ "$name" = later ];then word='SECOND!!';fi
+        expected=0d1832f974667eb80604060d167044e33e59c2e976a179145a620dd7399aebf9
+        if [ "$name" = later ];then
+            word='SECOND!!'
+            expected=d787b33ff25a43c482f22a580469d49d2e5be33ebad1d4fd94d0a65a595cd8ab
+        fi
+        test "$(sha256 -q "$mnt/large")" = "$expected"
         test "$(head -c 8 "$mnt/large")" = "$word"
         test "$(stat -f '%z' "$mnt/large")" = 22020096
         test "$(stat -f '%z' "$mnt/.sujournal")" = 0

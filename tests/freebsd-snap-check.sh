@@ -51,7 +51,12 @@ if [ "$2" = 1 ];then
     rm "$dir/mount/point"
 else
     test "$2" = 2
-    test "$(head -c 6 "$dir/mount/value")" = edited
+    if [ "${3:-}" = transfer ];then
+        test "$(head -c 8 "$dir/mount/large")" = LIVEDATA
+        test "$(stat -f '%z' "$dir/mount/large")" = 5242880
+    else
+        test "$(head -c 6 "$dir/mount/value")" = edited
+    fi
     rm "$dir/mount/first" "$dir/mount/later"
 fi
 umount "$dir/mount"
