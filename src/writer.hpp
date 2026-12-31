@@ -1001,9 +1001,15 @@
             TRY(s.small_root.alloc(h,512,false));memcpy(s.small_root.p,packed.p,512);
             inode_clock(root,24,now(h));return ok;
         }
-        return resize(s,root,bytes,{Edit::write,nullptr,nullptr,0,packed.p,bytes});
+        return resize(s,folder,bytes,{Edit::write,nullptr,nullptr,0,packed.p,bytes});
     }
-    int resize(Stage&s,u8*p,u64 bytes,const Change&ch){
+    // SUJ replay edits the audited corrections table. Normal writes
+    // use the staged table. A pointer difference between those unrelated
+    // buffers cannot identify the allocation group.
+    int resize(Stage&s,u32 ino,u64 bytes,const Change&ch,Buffer*corrected=nullptr){
+        auto&table=corrected?*corrected:s.table;
+        if(ino>=slots()||!table.p||table.size<128ull*(ino+1ull))return corrupt;
+        auto p=table.p+128ull*ino;
         const u64 old=r64(p+8),n=ceildiv(bytes,B),old_n=ceildiv(old,B),fan=B/4;
         if(bytes>(classic?u64(INT32_MAX):r64(sb.p+1328))||n>12+fan+fan*fan+fan*fan*fan)return full;
         u64 units=r32(p+104)/(F/512);
@@ -1030,14 +1036,14 @@
                     if(r32(page.p+4*i))live=true;
                 }
                 if(!live){w32(ptr,0);return ok;}
-                const u32 dst=placed_block(s,p,j,ptr,0,R,true);if(!dst)return full;
+                const u32 dst=placed_block(s,ino,r16(p),j,ptr,0,R,true);if(!dst)return full;
                 TRY(write(u64(dst)*F,page.p,B));w32(ptr,dst);units+=R;
                 return ok;
             }
             const u32 was=fragments(old,j),need=fragments(bytes,j);
             if(f){retire(s,f,was);units-=was;}
             if(!need){w32(ptr,0);return ok;}
-            u32 dst=placed_block(s,p,j,ptr,index,need);if(!dst)return full;
+            u32 dst=placed_block(s,ino,r16(p),j,ptr,index,need);if(!dst)return full;
             memset(data.p,0,need*F);
             const u64 preserve=f?min(min(bytes,old)-start,B):0;
             if(f&&was&&(lo>start||hi<start+preserve))TRY(read(u64(f)*F,data.p,preserve));
@@ -1065,7 +1071,7 @@
             const u64 bytes=request-1;
             if(!allocated(i)||bytes>=r64(p+8))return corrupt;
             u8 times[16];memcpy(times,p+24,16);
-            TRY(resize(s,p,bytes,{Edit::shrink,nullptr,nullptr,bytes}));
+            TRY(resize(s,i,bytes,{Edit::shrink,nullptr,nullptr,bytes},&corrections));
             memcpy(p+24,times,16);
         }
         if(cancelled(h))return busy;
@@ -1138,12 +1144,12 @@
             if(r16(p+2)!=(n.type==dir?2:1)||s.retain_inode)return corrupt;
             // rmdir removes both dot entries immediately. A live
             // descriptor still owns the inode until its last close.
-            if(n.type==dir)TRY(resize(s,p,0,{Edit::unlink,nullptr}));
+            if(n.type==dir)TRY(resize(s,n.id,0,{Edit::unlink,nullptr}));
             s.retain_inode=n.id;
             w16(p+2,0);inode_clock(p,32,stamp);
         }else{
             if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&(classic||n.size>=60)))
-                TRY(resize(s,p,0,{Edit::unlink,nullptr}));
+                TRY(resize(s,n.id,0,{Edit::unlink,nullptr}));
             drop_inode(s,n.id);clear_inode(p);
         }
         return ok;
@@ -1156,7 +1162,7 @@
         if((r16(p)&0170000)!=(f.directory?0040000:0100000)||r16(p+2)||
            (!classic&&r32(p+108)!=f.generation))return corrupt;
         if(f.directory&&(r64(p+8)||r32(p+104)))return corrupt;
-        TRY(resize(s,p,0,{Edit::unlink,nullptr}));
+        TRY(resize(s,f.ino,0,{Edit::unlink,nullptr}));
         drop_inode(s,f.ino);clear_inode(p);
         s.release_inode=f.ino;return commit(s,false);
     }
@@ -1238,7 +1244,7 @@
             }else if(symbolic){
                 const u32 bytes=len(ch.to);
                 if(!classic&&bytes<60){w64(p+8,bytes);memcpy(p+40,ch.to,bytes);}
-                else TRY(resize(s,p,bytes,{Edit::write,ch.path,nullptr,0,ch.to,bytes}));
+                else TRY(resize(s,i,bytes,{Edit::write,ch.path,nullptr,0,ch.to,bytes}));
             }
             if(!classic&&!internal&&!symbolic){
                 if(field(1312)&acl_flag)TRY(inherit_acl(s,parent,i,folder));
@@ -1290,7 +1296,7 @@
                 const u64 size=ch.op==Edit::write?max(n.size,ch.offset+ch.count):ch.offset;
                 if(size==n.size&&ch.op==Edit::shrink)return ok;
                 if(ch.op==Edit::write)clear_privilege(p);
-                TRY(resize(s,p,size,ch));
+                TRY(resize(s,n.id,size,ch));
             }
         }
         return commit(s,false);

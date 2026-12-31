@@ -142,11 +142,11 @@
     // For FreeBSD, prefer neighbouring full blocks in the current
     // section. Start short files near their inode, reserve the metadata
     // zone as a preference, then spread large-file sections by free space.
-    u32 modern_preference(Stage&s,const u8*inode,u64 logical,const u8*ptr,
+    u32 modern_preference(Stage&s,u32 ino,u16 mode,u64 logical,const u8*ptr,
                           u32 index,bool indirect)const{
-        const u32 home=((inode-s.table.p)/128)/ipg;
+        const u32 home=ino/ipg;
         const u32 section=field(92)?field(92):B/4;
-        const bool directory=(r16(inode)&0170000)==0040000;
+        const bool directory=(mode&0170000)==0040000;
         const u32 prior=index?r32(ptr-4):0;
         if(!indirect&&prior&&index%section&&prior%R==0&&u64(prior)+R<total)
             return prior+R;
@@ -163,12 +163,12 @@
         const auto zone=r64(sb.p+880);
         return group*fpg+dblk+(zone<limit(group)-dblk?zone:0);
     }
-    u32 placed_block(Stage&s,const u8*inode,u64 logical,const u8*ptr,u32 index,u32 need,bool indirect=false)const{
+    u32 placed_block(Stage&s,u32 ino,u16 mode,u64 logical,const u8*ptr,u32 index,u32 need,bool indirect=false)const{
         if(!s.rotors.p)return take(s.map.p,need);
         if(!need||need>R)return 0;
-        const u32 ino=(inode-s.table.p)/128;
+        if(ino>=slots())return 0;
         const auto preferred=classic?preferred_block(s,ino,logical,ptr,index):
-            modern_preference(s,inode,logical,ptr,index,indirect);
+            modern_preference(s,ino,mode,logical,ptr,index,indirect);
         const u32 home=preferred<total?preferred/fpg:ino/ipg;
         return groups_in_order(home,[&](u32 g,bool local)->u32{
             auto&r=rotors(s)[g];const u32 base=g*fpg,span=limit(g);

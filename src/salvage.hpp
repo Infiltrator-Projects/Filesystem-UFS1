@@ -426,7 +426,7 @@
                 if(!pass)TRY(packed.alloc(h,align(at,512)));
                 else w16(packed.p+last+4,packed.size-last);
             }
-            TRY(resize(s,p,packed.size,{Edit::write,nullptr,nullptr,0,packed.p,u32(packed.size)}));
+            TRY(resize(s,d,packed.size,{Edit::write,nullptr,nullptr,0,packed.p,u32(packed.size)}));
         }
         // Publish an interrupted cycle cut before linking its new root.
         // Install a new destination before advertising it in root.

@@ -181,7 +181,7 @@
         }
         for(u32 k=0;k<2;k++)if(changed[k]){
             auto&q=quotas[k];auto p=s.table.p+128ull*q.ino;
-            TRY(resize(s,p,sizes[k],{Edit::write,nullptr,nullptr,0,images[k].p,sizes[k]}));
+            TRY(resize(s,q.ino,sizes[k],{Edit::write,nullptr,nullptr,0,images[k].p,sizes[k]}));
             if(r32(p+104)!=quota_sectors(sizes[k]))return corrupt;
         }
         return ok;
@@ -237,6 +237,6 @@
         Stage s;TRY(prepare(s));s.quota_edit=true;
         auto p=s.table.p+128ull*n.id;
         if(r64(p+8)!=n.size||r16(p+2)!=1)return corrupt;
-        TRY(resize(s,p,max(n.size,at+20),{Edit::write,nullptr,nullptr,at,row,20}));
+        TRY(resize(s,n.id,max(n.size,at+20),{Edit::write,nullptr,nullptr,at,row,20}));
         return commit(s,false);
     }

@@ -83,7 +83,7 @@
             if(off<B){
                 Buffer first;TRY(first.alloc(h,off+payload.size));
                 memcpy(first.p,header,12);memcpy(first.p+off,payload.p,payload.size);
-                return resize(s,p,first.size,{Edit::write,nullptr,nullptr,0,first.p,u32(first.size)});
+                return resize(s,b.node.id,first.size,{Edit::write,nullptr,nullptr,0,first.p,u32(first.size)});
             }
             // The global header occupies a full first block once the
             // sparse file extends past it. Stage this block independently.
@@ -92,7 +92,7 @@
             TRY(write(u64(place)*F,first.p,B));w32(p+40,place);
             w64(p+8,B);w32(p+104,B/512);
         }
-        return resize(s,p,max(r64(p+8),off+payload.size),
+        return resize(s,b.node.id,max(r64(p+8),off+payload.size),
                       {Edit::write,nullptr,nullptr,off,payload.p,u32(payload.size)});
     }
     // FreeBSD's on-disk POSIX.1e oldacl uses a 32-bit tag, 32-bit ID
@@ -214,7 +214,6 @@
         if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
         if(b.width==width)return ok;
         Stage s;TRY(prepare(s));
-        auto p=s.table.p+128ull*b.node.id;
         Buffer entry;TRY(entry.alloc(h,12+width));
         // Validate the old stride and every retained value before writing
         // a new header. A failure leaves the old inode and map in place.
@@ -236,13 +235,13 @@
                 if(used)TRY(data(b.node,at+12,entry.p+12,used));
                 memset(entry.p+12+used,0,width-used);
                 const u64 offset=12+u64(i)*(12+width);
-                TRY(resize(s,p,offset+entry.size,{Edit::write,nullptr,nullptr,offset,entry.p,u32(entry.size)}));
+                TRY(resize(s,b.node.id,offset+entry.size,{Edit::write,nullptr,nullptr,offset,entry.p,u32(entry.size)}));
             }
             return ok;
         };
-        TRY(walk(false));TRY(resize(s,p,0,{Edit::shrink,nullptr}));
+        TRY(walk(false));TRY(resize(s,b.node.id,0,{Edit::shrink,nullptr}));
         u8 head[12]{};w32(head,attr_magic);w32(head+4,3);w32(head+8,width);
-        TRY(resize(s,p,12,{Edit::write,nullptr,nullptr,0,head,12}));
+        TRY(resize(s,b.node.id,12,{Edit::write,nullptr,nullptr,0,head,12}));
         TRY(walk(true));return commit(s,false);
     }
     int remove_attribute(const Node&n,const char*key,u32 bytes){
