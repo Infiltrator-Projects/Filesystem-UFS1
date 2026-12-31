@@ -536,6 +536,7 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
     std::printf("UFS1 snapshot restore six barriers and three interrupted writes, order %u sectors %u flags %u PASS\n",variant,sector,flags);
 }
 #include "resize.hpp"
+#include "summary-growth.hpp"
 #include "quotas.hpp"
 #include "credentials.hpp"
 #include "freebsd-access.hpp"
@@ -563,6 +564,7 @@ int main(int argc,char**argv){
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_STREAMS,2,2));
     REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
     test_resize(driver);
+    for(u32 order:{1u,2u})for(u32 features:{0u,2u,10u})summary_growth(driver,order,features);
     for(u32 variant:{3u,4u})berkeley_tail(driver,variant);
     for(u32 variant=3;variant<=14;variant++){
         Disk disk(512,15884u*512);auto h=disk.host();

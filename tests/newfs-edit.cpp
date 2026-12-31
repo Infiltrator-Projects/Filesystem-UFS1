@@ -21,6 +21,9 @@ int main(int argc,char**argv){
         // The kernel left a formatted 64 MB filesystem in a larger host.
         d.image.resize(96ull<<20,0x5a);h=d.host();ro=d.host(true);
     }
+    if(!reversed){
+        h.options_format_id="ufs1";h.options_data="userquota,groupquota";h.options_bytes=20;
+    }
     Info info{};info.structure_bytes=sizeof info;void* v=nullptr;
     u64 errors=0;
     OK(c->mount(&h,&v,&info));OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
@@ -30,7 +33,11 @@ int main(int argc,char**argv){
         OK(driver.v->resize(v,96ull<<20,0));OK(driver.v->query(v,&info));
         REQUIRE(info.total_bytes==96ull<<20);
         OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
+        REQUIRE(c->write(v,"/quota.user",0,"x",1)==IFS_FS_ACCESS);
+        REQUIRE(c->write(v,"/quota.group",0,"x",1)==IFS_FS_ACCESS);
+        OK(c->unmount(v));h=d.host();OK(c->mount(&h,&v,&info));
         std::puts("FreeBSD native newfs 64 to 96 MB growth PASS");
+        std::puts("Both native quota databases remained protected across growth PASS");
     }
     const u64 block=info.block_bytes,fan=block/4;
     const u64 triple=(12+fan+fan*fan)*block;

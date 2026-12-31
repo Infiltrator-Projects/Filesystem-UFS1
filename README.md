@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.85
+## C++20 Common V2 provider 1.0.86
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -140,7 +140,7 @@ Both table sizes and their indirect blocks are charged before either database is
 
 Read or set `system.ufs1.quota.N` on the selected FreeBSD database, where N is a decimal user or group ID from 0 to 4294967294. The property contains eight little-endian 64-bit fields in FreeBSD dqblk order. These are block hard and soft limits, current blocks, inode hard and soft limits, current inodes, then block and inode expiry times. The setter preserves measured usage. Record zero sets grace durations in seconds. A newly crossed soft threshold starts the timer. Narrow files reject limits wider than 32 bits. A restricted mount can query its own user or group memberships. Limit administration requires a privileged mount.
 
-A quota mount can create and remove snapshots and reopen a volume with snapshots. Restore validates the saved quota files before the first live write and uses their original sizes and layouts after the restore. While quotas are active, only the oldest snapshot can be restored. Snapshot creation, charged writes and removal take place under exclusive access. Online privilege services and volume growth during quota enforcement remain outside this interface.
+A quota mount can create and remove snapshots and reopen a volume with snapshots. Restore validates the saved quota files before the first live write and uses their original sizes and layouts after the restore. While quotas are active, only the oldest snapshot can be restored. Snapshot creation, charged writes and removal take place under exclusive access. Volume expansion preserves quota enforcement. The host supplies live privilege decisions.
 
 On an exclusive Berkeley user quota mount, use the metadata property interface on `/quotas` with flag zero. Substitute the decimal user ID from 0 through 65535 for `N`. All integer fields use VAX byte order. These calls operate on the original quota file. They do not create named attributes.
 
@@ -155,7 +155,9 @@ The caller controls authorisation and delivery of terminal messages. See the ori
 
 ### Offline FreeBSD UFS1 growth
 
-Pass the expanded host window on exclusive mount. Until the resize call the tail is reserved. The requested byte size must fit the host, align to a fragment and leave room for every cylinder group. Growth preserves existing inode numbers, user data and block addresses. It can extend the final partial group and add groups when the current cylinder summary has enough space. Shrink, moving the summary, active snapshots and fixed-group VAX media are excluded.
+Pass the expanded host window on exclusive mount. Until the resize call the tail is reserved. The requested byte size must fit the host, align to a fragment and leave room for every cylinder group. Growth preserves inode numbers and user data. It can extend the final partial group and add groups. The summary stays at its original start. If it needs more fragments, a separate verified relocation can clear direct extents from its tail before the geometry switch. This can change physical block addresses even if a later growth step fails. On soft updates and SUJ media, relocation is confined to the first root extent at that boundary. Recovery requires a byte match between the two reserved copies and the original allocation totals. Unresolved indirect, journal and quota file conflicts, shrink, active snapshots and fixed-group VAX media are excluded.
+
+The 257-group test grows the summary from 4096 to 8192 bytes, keeps a mounted user quota database protected, checks the old directory contents and writes a new file after resizing. Both byte orders run on plain, soft updates and SUJ layouts. Each durable barrier is interrupted separately. The conflict test changes a byte in the old root copy and requires a refusal before any repair write.
 
 The driver prepares new inode tables and group metadata beyond the old end. It orders the transition using the native synchronous-check flag, then updates the joining map, summaries and replicas before publishing a clean primary. Cold repair validates the tree, both geometries and free totals. The fault suite covers individual write and flush failures on six layouts. Torn sectors and arbitrary device reorderings remain unqualified.
 
@@ -254,7 +256,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.85-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.86-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

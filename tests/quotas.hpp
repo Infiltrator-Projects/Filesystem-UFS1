@@ -50,7 +50,10 @@ static void test_quotas(Driver&driver,u32 variant,bool wide){
     auto files=[&](const char*path,u32 id){return record(path,id,classic?16:5*size,classic?2:size);};
     REQUIRE(c->remove(v,accounts)==IFS_FS_ACCESS);
     REQUIRE(c->write(v,accounts,0,"z",1)==IFS_FS_ACCESS);
-    REQUIRE(ops->resize(v,quota.volume_bytes,0)==IFS_FS_UNSUPPORTED);
+    if(classic)REQUIRE(ops->resize(v,quota.volume_bytes,0)==IFS_FS_UNSUPPORTED);
+    else{
+        auto written=disk.io.writes;OK(ops->resize(v,quota.volume_bytes,0));REQUIRE(disk.io.writes==written);
+    }
     if(!classic){
         REQUIRE(assign("/file",7,4)==IFS_FS_ACCESS);
         REQUIRE(!files(accounts,7)&&!files(groups,4));

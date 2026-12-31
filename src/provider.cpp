@@ -122,7 +122,6 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
     ACTIVE;if(v.restricted())return denied;
     if(readonly(v.h))return denied;
     if(v.opened||v.plan_id||cancelled(v.h))return busy;
-    if(v.accounting_enabled())return unsupported;
     if(!bytes||bytes>v.h.volume_bytes||bytes%v.h.logical_sector_bytes)return invalid;
     // Prepare and validate against fresh on-disk structures. Keep the
     // old session untouched until a new generation is durable.
@@ -130,9 +129,12 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
     TRY(edit.open());TRY(edit.available());
     TRY(edit.resize_volume(v,bytes));
     if(!v.failed)return ok;
-    const Host host=v.h;
+    const Host host=v.h;const auto identity=v.identity;const bool replace=v.replace_allowed;
+    const u32 policy=(v.quotas[0].ino?1u:0u)|(v.quotas[1].ino?2u:0u);
     v.~Volume();auto*next=new(&v)Volume(host);
     int rc=next->open();
+    if(!rc&&policy)rc=next->bind_quotas(policy);
+    next->identity=identity;next->replace_allowed=replace;
     if(!rc)rc=next->available();
     if(rc)next->failed=true;
     return rc;

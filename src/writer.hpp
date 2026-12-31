@@ -656,7 +656,7 @@
             for(u32 k=0;k<1376;k++){
                 auto inside=[&](u32 lo,u32 end){return k>=lo&&k<end;};
                 if(resizing&&inside(1312,1316)&&r32(backup.p+1312)==(field(1312)&~needs_fsck))continue;
-                if(growing&&(inside(36,48)||inside(176,180)||inside(872,880)||inside(1080,1096)))continue;
+                if(growing&&(inside(36,48)||inside(156,160)||inside(176,180)||inside(872,880)||inside(1080,1096)))continue;
                 if((primary_copy&&inside(848,856))||(prior_restore&&k==209))continue;
                 if((replay||soft)&&inside(1104,1116))continue;
                 if(replay&&inside(1216,1220))continue;
@@ -674,15 +674,31 @@
         }
         if(rebuild&&!classic){
             if(resizing){
-                // Reconcile no ownership changes on this path. Both
-                // the tree and every derived global count must agree.
+                // An older alternate proves exactly how much of the
+                // expanded summary was still marked free before group
+                // zero was published. The inode audit above has excluded
+                // every live reference to these fragments.
                 Buffer current;TRY(current.alloc(h,claims.size));gather(current.p);
-                if(!same(current.p,claims.p,claims.size))return corrupt;
-                u32 totals[4]{};
-                for(u32 g=0;g<groups;g++){
-                    auto t=count(g);for(u32 i=0;i<4;i++)totals[i]+=t.numbers[i];
+                if(prior_end){
+                    const u32 previous=dblk+align(16ull*ceildiv(prior_end,fpg),F)/F;
+                    if(previous>first_data())return corrupt;
+                    for(u32 f=previous;f<first_data();f++)mark(current.p,f,false);
                 }
-                for(u32 i=0;i<4;i++)if(totals[i]!=field(192+i*4)||totals[i]!=r64(sb.p+1008+i*8))return corrupt;
+                Buffer saved;TRY(saved.alloc(h,current.size));gather(saved.p);
+                auto totals_match=[&](){
+                    scatter(current.p);u32 totals[4]{};
+                    for(u32 g=0;g<groups;g++){
+                        auto t=count(g);for(u32 i=0;i<4;i++)totals[i]+=t.numbers[i];
+                    }
+                    scatter(saved.p);
+                    for(u32 i=0;i<4;i++)
+                        if(totals[i]!=field(192+i*4)||totals[i]!=r64(sb.p+1008+i*8))return false;
+                    return true;
+                };
+                if(!same(current.p,claims.p,claims.size)||!totals_match()){
+                    bool moving=false;TRY(verify_summary_move(inodes.p,claims.p,current.p,moving));
+                    if(!moving||!totals_match())return corrupt;
+                }
             }
             if(replay||soft){
                 if(replay)TRY(detached_trees(proof,claims.p));
@@ -870,7 +886,7 @@
     void retire(Stage&s,u32 f,u32 count){
         for(u32 i=0;i<count;i++)mark(s.retire.p,f+i,true);
     }
-    int commit(Stage&s,bool relocation){
+    int commit(Stage&s,bool relocation,bool move_root=false){
         if(cancelled(h))return busy;
         // Freezing kernel-owned holes changes the snapshot inode's sector
         // count. Include those sectors in both quotas and the reserve check.
@@ -893,7 +909,15 @@
         recent.ino=0; // No positive lookup survives an inode-table replacement.
         TRY(flush()); // Staged data and indirect pointers are durable.
         failed=true;
-        TRY(publish(false,true));TRY(publish(false,false));
+        if(move_root){
+            // Keep the old geometry authoritative while the root
+            // pointer switches. A kernel must first check this image.
+            if(!journalled()){const auto epoch=now(h)/1000000000;w64(sb.p+1208,epoch?epoch:1);}
+            w32(sb.p+1312,field(1312)|needs_fsck);
+        }
+        TRY(publish(false,true));
+        if(move_root)w32(sb.p+1312,field(1312)&~needs_fsck);
+        TRY(publish(false,false));
         if(relocation){
             scatter(s.map.p);
             TRY(counts());TRY(flush()); // Both sets reserved.

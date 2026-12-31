@@ -1,5 +1,6 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
-    // An extension never moves an existing inode or an allocated block.
+    // A separate relocation may free direct data after the pinned summary.
+    // The geometry switch never moves a live inode or data block.
     // Stage the new groups past the old end, then publish a dirty primary.
     // Group zero keeps its old alternate until the joining map, summaries
     // and all other replicas are durable. A cold repair can therefore
@@ -31,22 +32,104 @@
         const u32 before=r32(alt+36),n=r32(alt+44);
         if(!before||before>=total||!n||g>=n||ceildiv(before,fpg)!=n||
            before-u64(n-1)*fpg<=dblk||r64(alt+1080)!=before||
-           r32(alt+40)!=before-first_data()-u64(n-1)*(dblk-sblk)||
+           r32(alt+156)!=align(16ull*n,F)||r32(alt+156)>field(156)||
+           r32(alt+40)!=before-dblk-r32(alt+156)/F-u64(n-1)*(dblk-sblk)||
            r64(alt+1088)!=r32(alt+40)||field(176)!=groups||field(180)!=1||
            r64(sb.p+872)!=total||r32(alt+176)!=n||field(1116))return false;
         if(!g&&(!prior_end||prior_end==before))prior_end=before;
         return prior_end==before;
     }
-    int resize_volume(Volume&live,u64 bytes){
+    // A soft-updates root relocation can have both copies reserved
+    // across one barrier. Only the first root extent at the old summary
+    // boundary is eligible. Verify every byte and reproduce the old
+    // ownership map for comparison with the dirty primary totals.
+    int verify_summary_move(const u8*table,const u8*claims,u8*observed,bool&matched)const{
+        matched=false;
+        if(prior_end||!(field(1312)&softdep)||
+           align(16*ceildiv(h.volume_bytes,u64(F)*fpg),F)<=field(156))return ok;
+        const auto root=table+256;
+        if((r16(root)&0170000)!=0040000||!r64(root+8))return corrupt;
+        const u32 from=first_data(),live=r32(root+40),n=fragments(r64(root+8),0);
+        if(!live||!n||from>total-n||n>R-from%R)return corrupt;
+        u32 extra=0,amount=0;
+        for(u32 f=0;f<total;f++){
+            if(bit(observed,f)==bit(claims,f))continue;
+            if(bit(observed,f))return corrupt;
+            if(!amount)extra=f;
+            if(f!=extra+amount||++amount>n)return corrupt;
+        }
+        if(!amount&&live==from)return ok;
+        if(amount&&(amount!=n||(live!=from&&extra!=from)))return corrupt;
+        const u32 to=live==from?extra:live;
+        if(to<from+n||to>total-n||n>R-to%R)return corrupt;
+        for(u32 k=0;k<n;k++){
+            if(bit(claims,live+k)||!bit(claims,(live==from?to:from)+k))return corrupt;
+        }
+        Buffer block;TRY(block.alloc(h,n*F,false));TRY(read(u64(from)*F,block.p,n*F));
+        TRY(verify(u64(to)*F,block.p,n*F));
+        for(u32 k=0;k<n;k++){mark(observed,from+k,false);mark(observed,to+k,true);}
+        matched=true;return ok;
+    }
+    // Move whole direct extents in a separate, verifiable relocation
+    // before increasing fs_cssize. No data from a retired extent may fund
+    // its own replacement. Reject an unresolved indirect or special claim.
+    int clear_summary_tail(u32 stop){
+        const auto start=first_data();
+        const bool synchronous=field(1312)&softdep;
+        if(synchronous&&r64(sb.p+872)!=total)return unsupported;
+        Stage move;TRY(prepare(move));
+        for(u32 f=start;f<stop;f++)mark(move.map.p,f,false);
+        Buffer block;TRY(block.alloc(h,B,false));
+        for(u32 i=2;i<slots();i++)if(allocated(i)){
+            if(cancelled(h))return busy;
+            auto p=move.table.p+128ull*i;
+            const u32 type=r16(p)&0170000;
+            const u64 bytes=r64(p+8);
+            if(type!=0100000&&type!=0040000&&!(type==0120000&&bytes>=60))continue;
+            for(u32 j=0;j<12&&j*B<bytes;j++){
+                auto ptr=p+40+4*j;const u32 f=r32(ptr);
+                if(!f||f>=stop)continue;
+                const u32 count=fragments(bytes,j);
+                if(f+count<=start)continue;
+                if(f<start||i==journal||quota_inode(i)||(r32(p+100)&snapshot_flag))return unsupported;
+                if(synchronous&&(i!=2||j||f!=start||f+count<stop))return unsupported;
+                TRY(valid(f,count));
+                const auto dst=take(move.map.p,count);if(!dst)return full;
+                TRY(read(u64(f)*F,block.p,count*F));
+                TRY(write(u64(dst)*F,block.p,count*F));TRY(verify(u64(dst)*F,block.p,count*F));
+                w32(ptr,dst);retire(move,f,count);
+            }
+        }
+        for(u32 f=start;f<stop;f++){
+            if(isfree(f))mark(move.map.p,f,true);
+            else if(!bit(move.retire.p,f))return unsupported;
+        }
+        TRY(commit(move,true,synchronous));
+        for(u32 f=start;f<stop;f++)if(!isfree(f))return corrupt;
+        return ok;
+    }
+    int resize_volume(Volume&live,u64 bytes,bool relocated=false){
         if(classic||bytes%F||bytes/F<total||bytes/F>INT32_MAX||field(180)!=1||
            field(176)!=groups||field(1116)||shared_snapshot)return unsupported;
         if(!same(sb.p,live.sb.p,super)||cgs.size!=live.cgs.size||
            !same(cgs.p,live.cgs.p,cgs.size))return busy;
         if(bytes/F==total)return ok;
         const u32 was=groups,before=total,target=bytes/F,n=ceildiv(target,fpg);
-        // The pinned summary area is followed by live data on some disks.
-        if(align(16ull*n,F)!=field(156)||u64(n)*ipg>UINT32_MAX||
-           target-u64(n-1)*fpg<=dblk)return unsupported;
+        const auto needed=align(16ull*n,F);
+        if(needed>UINT32_MAX||needed<field(156)||dblk+needed/F>=limit(0)||
+           u64(n)*ipg>UINT32_MAX||target-u64(n-1)*fpg<=dblk)return unsupported;
+        const bool expand=needed!=field(156);
+        if(expand){
+            const auto stop=dblk+needed/F;
+            for(u32 f=first_data();f<stop;f++)if(!isfree(f)){
+                if(relocated)return corrupt;
+                TRY(live.clear_summary_tail(stop));
+                Volume fresh(live.h);TRY(fresh.open());TRY(fresh.available());
+                return fresh.resize_volume(live,bytes,true);
+            }
+            for(u32 f=first_data();f<stop;f++)mark(avail(0),f,false);
+            w32(sb.p+156,needed);
+        }
         Buffer maps,table,summary;
         TRY(maps.alloc(h,u64(n)*cgbytes));memcpy(maps.p,cgs.p,cgs.size);
         cgs.reset();cgs.owner=&h;cgs.size=maps.size;cgs.p=maps.p;maps.p=nullptr;
@@ -94,6 +177,7 @@
         TRY(publish(false,true));
         w32(sb.p+1312,field(1312)&~needs_fsck);
         TRY(write((base(was-1)+cblk)*F,cg(was-1),cgbytes));
+        if(expand&&was>1)TRY(write((base(0)+cblk)*F,cg(0),cgbytes));
         TRY(write(u64(dblk)*F,summary.p,summary.size));TRY(flush());
         TRY(publish(true,false));TRY(publish(true,true));
         return ok;
