@@ -163,6 +163,59 @@ jobs:
           path: release/*
           if-no-files-found: error
 
+  vendor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: NetBSD
+            arch: amd64
+          - os: NetBSD
+            arch: sparc64
+          - os: OpenBSD
+            arch: amd64
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: NetBSD native FFSv1
+        if: matrix.os == 'NetBSD'
+        uses: vmactions/netbsd-vm@21339cf88be0feed8dbf0021713e38f0af80efb0
+        with:
+          release: "10.2"
+          arch: ${{ matrix.arch == 'amd64' && 'x86_64' || matrix.arch }}
+          sync: scp
+          copyback: true
+          run: sh tests/ffs-guest.sh
+      - name: OpenBSD native FFS1
+        if: matrix.os == 'OpenBSD'
+        uses: vmactions/openbsd-vm@e134fcc94e49365caeaf8934e490b79381d4b1b4
+        with:
+          release: "7.8"
+          sync: scp
+          copyback: true
+          run: sh tests/ffs-guest.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ffs-${{ matrix.os }}-${{ matrix.arch }}
+          path: ffs-images/*.img.gz
+          retention-days: 1
+          if-no-files-found: error
+      - name: Read clean native kernel edits from both builds
+        env:
+          FFS_OS: ${{ matrix.os }}
+          FFS_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          gzip -dc "ffs-images/$FFS_OS-$FFS_ARCH.img.gz" > "$RUNNER_TEMP/ffs.img"
+          make -j2
+          make -j2 PROFILE=aggressive
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/ffs-return.cpp -ldl -o build/ffs-return
+          for so in build/UFS1.so build/native/UFS1.so; do
+            build/ffs-return "$so" "$RUNNER_TEMP/ffs.img" "$FFS_OS" "$FFS_ARCH"
+          done
   vax:
     name: VAX-11/780 Berkeley 4.${{ matrix.minor }}BSD exchange
     runs-on: ubuntu-24.04
@@ -265,7 +318,7 @@ jobs:
         run: bash tests/uefi.sh .boot .boot-common/include .candidate
 
   publish:
-    needs: [qualify, signed-boot, vax]
+    needs: [qualify, signed-boot, vax, vendor]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Linux, X64, linux-native]
     timeout-minutes: 40
@@ -316,7 +369,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 UFS1 driver and offline installer. Distribute directories across cylinder groups, keep file data near its inode and reuse slots after group exhaustion. Check both byte orders and FreeBSD inode numbers. See the specification audit for limits."
+              --notes "Freestanding Common V2 driver and offline installer. Change soft updates and TRIM on clean FreeBSD UFS1 volumes with primary or all-copy tuning. Verify with tunefs and fsck_ffs. Exercise native NetBSD amd64, NetBSD sparc64 and OpenBSD amd64 file, link and indirect block reads. See the specification audit for limits on vendor writes, conversions and hardware qualification."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

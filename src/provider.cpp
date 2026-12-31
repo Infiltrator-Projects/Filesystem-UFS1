@@ -353,7 +353,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     *size=0;
     if(!key||(!out&&capacity))return invalid;
     ACTIVE;Node n;TRY(v.find(path,n));
-    if(Volume::tuning_key(key))return v.read_tuning(n,out,capacity,size);
+    if(Volume::tuning_key(key))return v.read_tuning(n,key,out,capacity,size);
     if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
         if(v.classic&&v.restricted()){
             Volume::QuotaOp operation;u32 uid=0;

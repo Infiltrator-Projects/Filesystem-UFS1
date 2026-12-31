@@ -44,5 +44,37 @@ static void tune_modern(Driver&d,u32 variant,u32 sector){
         OK(c->mount(&rw,&v,&info));OK(tune(all));check();OK(c->unmount(v));
         REQUIRE(disk.image==expected&&!disk.allocated);
     }
+    const char *feature="system.ufs1.features",*copies="system.ufs1.features_all";
+    auto set=[&](const char*key,u32 value){return m->set_xattr(v,"/",key,&value,4,0);};
+    auto flags=[&](u32 want){
+        u32 actual=0;
+        REQUIRE(m->get_xattr(v,"/",feature,nullptr,0,&used)==IFS_FS_NO_SPACE&&used==4);
+        OK(m->get_xattr(v,"/",feature,&actual,4,&used));REQUIRE(actual==want&&used==4);
+        REQUIRE(read(8192,1312)==want);
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+    };
+    OK(c->mount(&rw,&v,&info));flags(0);
+    for(u32 bad:{1u,8u,10u,16u,0x100u,0x4020u})REQUIRE(set(copies,bad)==IFS_FS_INVALID);
+    REQUIRE(disk.image==expected);
+    OK(set(feature,2));flags(2);OK(c->unmount(v));
+    REQUIRE(!std::memcmp(expected.data()+16384,disk.image.data()+16384,expected.size()-16384));
+    OK(c->mount(&ro,&v,&info));flags(2);REQUIRE(set(copies,0)==IFS_FS_ACCESS);OK(c->unmount(v));
+    OK(c->mount(&rw,&v,&info));OK(set(copies,0x402));flags(0x402);OK(c->unmount(v));
+    const auto on=disk.image;
+    for(u32 g=0;g<groups;g++)
+        REQUIRE(read((u64(g)*read(8192,188)+read(8192,8))*read(8192,52),1312)==0x402);
+    for(u32 fault=1;fault<=groups+1;fault++){
+        disk.image=expected;OK(c->mount(&rw,&v,&info));
+        disk.fail_flush=disk.io.flushes+fault;REQUIRE(set(copies,0x402)==IFS_FS_IO_ERROR);
+        REQUIRE(c->unmount(v)==IFS_FS_IO_ERROR);disk.fail_flush=0;
+        OK(c->mount(&rw,&v,&info));OK(set(copies,0x402));flags(0x402);OK(c->unmount(v));
+        REQUIRE(disk.image==on&&!disk.allocated);
+    }
+    OK(c->mount(&rw,&v,&info));OK(set(copies,0));flags(0);OK(c->unmount(v));
+    REQUIRE(disk.image==expected);
+    OK(d.v->format(&rw,variant,"JOURNAL",10));OK(c->mount(&rw,&v,&info));
+    REQUIRE(set(copies,0)==IFS_FS_INVALID&&set(copies,8)==IFS_FS_INVALID);
+    OK(set(copies,0x40a));flags(0x40a);OK(c->unmount(v));
+    OK(c->mount(&rw,&v,&info));OK(set(copies,10));flags(10);OK(c->unmount(v));
     std::printf("FreeBSD UFS1 tunefs %u %u primary, all copies and interrupted flushes PASS\n",variant,sector);
 }

@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.87
+## C++20 Common V2 provider 1.0.88
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -102,6 +102,12 @@ The optional historical comparison compiles the original `dirpref`, `hashalloc` 
 ### FreeBSD tuning
 
 On the root, `system.ufs1.tunefs` changes the primary and `system.ufs1.tunefs_all` updates all copies. Supply five little-endian 32-bit words in [tunefs](https://github.com/freebsd/freebsd-src/blob/releng/14.5/sbin/tunefs/tunefs.c) option order `-m -e -o -f -s`. These specify minimum free space (0–99 percent), maximum blocks per file per group, optimisation (0 for time or 1 for space), expected file size and expected files per directory. Counts must be positive signed 32-bit values. Each replica keeps its location and counters. The operation requires an unrestricted, clean, exclusive mount without snapshots or open handles.
+
+Read the current FreeBSD flag word with `system.ufs1.features`. Supply the desired little-endian 32-bit value to that property for primary-only updates, or to `system.ufs1.features_all` to change each copy. Only soft updates (0x2, tunefs -n) and TRIM (0x400, tunefs -t) may change. A journal requires soft updates. Changing TRIM leaves the journal state of every copy intact. Enabling the flag controls the next native mount and does not issue device commands from the provider. The same exclusion and retry rules apply as for allocation tuning.
+
+### NetBSD and OpenBSD media
+
+The vendor jobs create 64 MB FFSv1 filesystems with 16 KB blocks and 4 KB fragments using the guest newfs. They check each image, populate it through the kernel, unmount it and check and remount it before both provider builds perform cold reads. NetBSD 10.2 runs on amd64 and sparc64, and OpenBSD 7.8 runs on amd64. These jobs cover native vendor reads. They do not establish general write compatibility or historical big-endian Berkeley support.
 
 ### Berkeley tuning
 
@@ -262,7 +268,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.87-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.88-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

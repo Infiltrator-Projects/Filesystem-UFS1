@@ -663,12 +663,8 @@
                 if(inside(32,36)||inside(192,208)||(rebuild&&(k==209||inside(680,712)))||
                    inside(212,680)||inside(888,896)||inside(992,1000)||inside(1008,1040)||
                    inside(1072,1080)||inside(1116,1196)||inside(1208,1216)||inside(1352,1356))continue;
-                // tunefs can enable SUJ on the primary after newfs has
-                // finished its backups. Only the known feature bits vary.
-                if(inside(1312,1316)&&journalled()&&!(r32(backup.p+1312)&~(softdep|trim_flag|acl_flag|nfs4_flag))&&
-                   !((field(1312)^r32(backup.p+1312))&(acl_flag|nfs4_flag)))continue;
-                // Primary-only tunefs preserves valid, older allocation hints
-                // in backups. No geometry or feature bit is exempted here.
+                if(inside(1312,1316)&&alternate_features(backup.p))continue;
+                // Only recognised tunable values may vary independently.
                 if(backup.p[k]!=sb.p[k]&&!tune_difference(k,backup.p))return corrupt;
             }
         }

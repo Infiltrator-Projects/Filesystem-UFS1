@@ -298,10 +298,8 @@
             if(in(32,36)||in(192,208)||k==209||in(212,712)||in(848,856)||
                in(888,896)||in(992,1000)||in(1008,1040)||in(1072,1080)||
                in(1116,1196)||in(1208,1216)||in(1352,1356))continue;
-            // tunefs may leave the original non-SUJ flags on newfs copies.
-            if(earlier&&in(1312,1316)&&journalled()&&
-               !(r32(p+1312)&~(softdep|trim_flag|acl_flag|nfs4_flag))&&
-               !((field(1312)^r32(p+1312))&(acl_flag|nfs4_flag)))continue;
+            if(earlier&&in(1312,1316)&&alternate_features(p))continue;
+            if(earlier&&tune_difference(k,p))continue;
             if(sb.p[k]!=p[k])return false;
         }
         return true;

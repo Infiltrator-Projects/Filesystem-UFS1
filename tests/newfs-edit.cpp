@@ -95,6 +95,8 @@ int main(int argc,char**argv){
         }
         ids.mask=IFS_FS_METADATA_ATTRIBUTES;ids.attributes=0x10000;
         OK(m->set(v,"/charged",&ids));
+        const u32 features=0x402;
+        OK(m->set_xattr(v,"/","system.ufs1.features_all",&features,sizeof features,0));
         const u32 tune[]={6,512,1,16384,48};
         OK(m->set_xattr(v,"/","system.ufs1.tunefs_all",tune,sizeof tune,0));
         OK(c->unmount(v));
