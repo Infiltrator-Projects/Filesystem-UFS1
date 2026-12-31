@@ -92,6 +92,80 @@ static void tune_modern(Driver&d,u32 variant,u32 sector){
         OK(c->mount(&rw,&v,&info));OK(set(copies,mode==16?256:16));OK(set(copies,0));
         OK(c->unmount(v));REQUIRE(disk.image==expected);
     }
+    const char *zone="system.ufs1.metaspace",*zones="system.ufs1.metaspace_all";
+    const u32 ratio=read(8192,56),frag=read(8192,52),fpg=read(8192,188);
+    const u32 reserve=32*ratio,rounded=reserve+ratio-1,ceiling=fpg/2/ratio*ratio;
+    auto verify_zone=[&](u32 want,bool every){
+        u32 actual=0;
+        REQUIRE(m->get_xattr(v,"/",zone,nullptr,0,&used)==IFS_FS_NO_SPACE&&used==4);
+        OK(m->get_xattr(v,"/",zones,&actual,4,&used));REQUIRE(used==4&&actual==want);
+        for(u32 i=0;i<=(every?groups:0);i++){
+            const u64 pos=i?(u64(i-1)*fpg+read(8192,8))*frag:8192;
+            REQUIRE(read(pos,880+(variant==2?4:0))==want);
+            REQUIRE(!read(pos,880+(variant==2?0:4)));
+        }
+        check();
+    };
+    OK(c->mount(&rw,&v,&info));verify_zone(0,true);
+    REQUIRE(set(zone,0x80000000)==IFS_FS_INVALID);
+    REQUIRE(m->set_xattr(v,"/",zones,values,8,0)==IFS_FS_INVALID);
+    REQUIRE(disk.image==expected);
+    OK(set(zone,INT32_MAX));verify_zone(ceiling,false);
+    OK(set(zone,rounded));verify_zone(reserve,false);OK(c->unmount(v));
+    REQUIRE(!std::memcmp(expected.data()+16384,disk.image.data()+16384,expected.size()-16384));
+    OK(c->mount(&ro,&v,&info));verify_zone(reserve,false);
+    REQUIRE(set(zones,0)==IFS_FS_ACCESS);OK(c->unmount(v));
+    OK(c->mount(&rw,&v,&info));OK(set(zones,rounded));verify_zone(reserve,true);
+    const auto emitted=disk.io.writes;OK(set(zones,reserve));REQUIRE(disk.io.writes==emitted);
+    OK(c->unmount(v));
+    const auto tuned=disk.image;
+    for(bool flush:{false,true})for(u32 fault=1;fault<=groups+1;fault++){
+        disk.image=expected;OK(c->mount(&rw,&v,&info));
+        if(flush)disk.fail_flush=disk.io.flushes+fault;
+        else disk.fail_write=disk.io.writes+fault;
+        REQUIRE(set(zones,rounded)==IFS_FS_IO_ERROR);
+        REQUIRE(c->unmount(v)==IFS_FS_IO_ERROR);disk.fail_write=disk.fail_flush=0;
+        OK(c->mount(&rw,&v,&info));OK(set(zones,rounded));verify_zone(reserve,true);
+        OK(c->unmount(v));REQUIRE(disk.image==tuned&&!disk.allocated);
+    }
+    OK(c->mount(&rw,&v,&info));OK(set(zones,ratio-1));verify_zone(0,true);
+    OK(c->unmount(v));REQUIRE(disk.image==expected);
+    disk.image=tuned;
+    OK(c->mount(&rw,&v,&info));
+    const u32 block=frag*ratio;
+    std::vector<u8> data(14*block,0xa6),back(data.size());
+    OK(c->create(v,"/adjacent",IFS_FS_ENTRY_FILE));OK(c->write(v,"/adjacent",0,data.data(),data.size()));
+    OK(c->unmount(v));
+    const u64 inode=u64(read(8192,16))*frag+3*128;
+    const u32 first=read(inode,40),index=read(inode,88);
+    REQUIRE(first==read(8192,20)+reserve);
+    for(u32 k=1;k<12;k++)REQUIRE(read(inode,40+4*k)==first+k*ratio);
+    REQUIRE(index==first+12*ratio);
+    REQUIRE(read(u64(index)*frag,0)==index+ratio&&read(u64(index)*frag,4)==index+2*ratio);
+    OK(c->mount(&ro,&v,&info));verify_zone(reserve,true);
+    OK(c->read(v,"/adjacent",0,back.data(),back.size()));REQUIRE(data==back);OK(c->unmount(v));
+    std::printf("FreeBSD UFS1 %u %u metadata zone, retries and first indirect placement PASS\n",variant,sector);
+    // Leave a two-fragment hole and block the next fragment of a
+    // different file. Compare both the chosen run and the next policy.
+    for(u32 policy:{0u,1u})for(u32 minfree:{2u,8u}){
+        disk.image=expected;OK(c->mount(&rw,&v,&info));
+        values[0]=minfree;values[2]=policy;OK(tune(all));
+        for(const char*file:{"/gap","/grow","/stop"}){
+            OK(c->create(v,file,IFS_FS_ENTRY_FILE));
+            OK(c->write(v,file,0,data.data(),std::strcmp(file,"/gap")?frag:2*frag));
+        }
+        OK(c->remove(v,"/gap"));
+        OK(c->write(v,"/grow",frag,data.data(),frag));OK(c->unmount(v));
+        const auto moved=read(inode+128,40);
+        REQUIRE(moved&&((moved%ratio!=0)==(policy==1)));
+        const u32 next=minfree==2?1:0;
+        REQUIRE(read(8192,128)==next);
+        values[2]=next;OK(c->mount(&ro,&v,&info));check();
+        OK(c->read(v,"/grow",0,back.data(),2*frag));
+        REQUIRE(!std::memcmp(back.data(),data.data(),2*frag));
+        OK(c->unmount(v));
+    }
+    std::printf("FreeBSD UFS1 %u %u blocked fragment growth and both optimisation switches PASS\n",variant,sector);
     OK(d.v->format(&rw,variant,"JOURNAL",10));OK(c->mount(&rw,&v,&info));
     REQUIRE(set(copies,0)==IFS_FS_INVALID&&set(copies,8)==IFS_FS_INVALID);
     OK(set(copies,0x40a));flags(0x40a);OK(c->unmount(v));

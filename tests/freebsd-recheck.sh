@@ -20,11 +20,29 @@ for profile in portable aggressive;do
     if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/check.log; then exit 1; fi
     tunefs -p "/dev/$device" > /tmp/tuning.log 2>&1
     cat /tmp/tuning.log
-    for setting in 'n enabled' 't enabled' 'e 512' 'm 6%' 's 48' 'o space' 'f 16384';do
+    for setting in 'n enabled' 't enabled' 'e 512' 'm 6%' 'k 128' 's 48' 'o space' 'f 16384';do
         flag=${setting% *}
         value=${setting#* }
         grep -F "(-$flag)" /tmp/tuning.log | grep -E "[[:space:]]$value[[:space:]]*$"
     done
+    # Change the same field with FreeBSD. Check the result independently
+    # in the unmounted primary and all alternate superblocks.
+    tunefs -A -k 95 "/dev/$device"
+    readword(){ od -An -tu4 -j "$1" -N 4 "$image" | tr -d '[:space:]'; }
+    ratio=$(readword 8248)
+    frag=$(readword 8244)
+    groups=$(readword 8236)
+    fpg=$(readword 8380)
+    sblk=$(readword 8200)
+    want=$((95 / ratio * ratio))
+    copy=-1
+    while [ "$copy" -lt "$groups" ]; do
+        pos=8192
+        if [ "$copy" -ge 0 ];then pos=$(((copy*fpg+sblk)*frag));fi
+        test "$(od -An -tu8 -j "$((pos+880))" -N 8 "$image" | tr -d '[:space:]')" = "$want"
+        copy=$((copy+1))
+    done
+    echo "FreeBSD $profile read provider metadata space and set $want fragments on all copies"
     # Read the inode count from the unmounted little-endian newfs
     # image, then ask the kernel for the two inode numbers independently.
     ipg=$(od -An -tu4 -j 8376 -N 4 "$image" | tr -d '[:space:]')

@@ -924,7 +924,7 @@
     // fragments in memory before modifying the live allocation map.
     struct Stage {
         Buffer table,map,inodes,retire,small_root,snapshot_pages,rotors;
-        u32 group=0,free_blocks=0,created_group=UINT32_MAX;
+        u32 group=0,free_blocks=0,created_group=UINT32_MAX,optim=0;
         bool created_dir=false,retained_shares=false;
         u32 retain_inode=0,release_inode=0;
         bool quota_edit=false;
@@ -1090,6 +1090,7 @@
         if(bytes>(classic?u64(INT32_MAX):r64(sb.p+1328))||n>12+fan+fan*fan+fan*fan*fan)return full;
         u64 units=r32(p+104)/(F/512);
         Buffer data;TRY(data.alloc(h,B));
+        u32 after_indirect=0;
         // Copy only branches intersecting the change, the old partial tail
         // or the new end. Empty subtrees consume no indirect blocks.
         auto update=[&](auto&self,u8*ptr,u64 j,u64 span,unsigned level,u32 index)->int{
@@ -1105,21 +1106,39 @@
                 if(f){
                     TRY(read(u64(f)*F,page.p,B));retire(s,f,R);units-=R;
                 }
+                // A write into the first single-indirect range must leave a
+                // live page. Reserve it in the private map before its leaves,
+                // so the last direct block, index and first leaf can be
+                // adjacent. Only write the index once its children are ready.
+                u32 dst=0;
+                if(!classic&&!vendor&&s.rotors.p&&level==1&&j==12&&hi>lo&&ch.data){
+                    const u32 last=r32(p+84);
+                    const u32 next=last&&u64(last)+R<total?last+R:0;
+                    dst=placed_block(s,ino,r16(p),j,ptr,0,R,true,next);
+                    if(!dst)return full;
+                    const u32 home=ino/ipg;
+                    if(dst/fpg==home&&dst%fpg>=data_start(home)&&u64(dst)+R<total)
+                        after_indirect=dst+R;
+                }
                 bool live=false;
                 const u64 step=span/fan;
                 for(u32 i=0;i<fan&&j+i*step<max(n,old_n);i++){
                     TRY(self(self,page.p+4*i,j+i*step,step,level-1,i));
                     if(r32(page.p+4*i))live=true;
                 }
-                if(!live){w32(ptr,0);return ok;}
-                const u32 dst=placed_block(s,ino,r16(p),j,ptr,0,R,true);if(!dst)return full;
+                if(!live){if(dst)return corrupt;w32(ptr,0);return ok;}
+                if(!dst)dst=placed_block(s,ino,r16(p),j,ptr,0,R,true);
+                if(!dst)return full;
                 TRY(write(u64(dst)*F,page.p,B));w32(ptr,dst);units+=R;
                 return ok;
             }
             const u32 was=fragments(old,j),need=fragments(bytes,j);
             if(f){retire(s,f,was);units-=was;}
             if(!need){w32(ptr,0);return ok;}
-            u32 dst=placed_block(s,ino,r16(p),j,ptr,index,need);if(!dst)return full;
+            const bool whole=f&&need>was&&was<R&&grow_fragment(s,f,was,need);
+            u32 dst=placed_block(s,ino,r16(p),j,ptr,index,need,false,j==12?after_indirect:0,whole);
+            if(!dst&&whole)dst=placed_block(s,ino,r16(p),j,ptr,index,need);
+            if(!dst)return full;
             memset(data.p,0,need*F);
             const u64 preserve=f?min(min(bytes,old)-start,B):0;
             if(f&&was&&(lo>start||hi<start+preserve))TRY(read(u64(f)*F,data.p,preserve));

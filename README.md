@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.96
+## C++20 Common V2 provider 1.0.97
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -99,7 +99,9 @@ Directory cursors retain their place on a short name buffer. Removing an empty o
 
 The offline writer uses the [FreeBSD cylinder-group allocation policy](https://github.com/freebsd/freebsd-src/blob/releng/14.5/sys/ufs/ffs/ffs_alloc.c) as its reference. It distributes directories according to their depth, sibling count, free blocks, available inodes and the directory-size hints set by tunefs. A new file starts in its parent’s group if possible. Full groups trigger a search in increasing powers of two followed by a linear sweep. The writer reuses freed inode slots.
 
-The allocator prefers adjacent blocks within each file section and uses the native metadata zone as a placement hint. It looks for a short run of free fragments before splitting a whole block. The cylinder-group cursors are part of the staged update. The consecutive-directory count belongs to the mounted session. The offline writer reserves both copies while replacing data, so its allocation choices can differ from a running kernel.
+The allocator prefers adjacent blocks within each file section and uses the native metadata zone as a placement hint. For a sequential write spanning the direct pointers, it tries to put the first single-indirect block between the last direct block and its next data block. A group change retains the preference for a metadata or data location. A full zone can be used for either purpose. The cylinder-group cursors are part of the staged update. The consecutive-directory count belongs to the mounted session. The offline writer reserves both copies while replacing data, so its allocation choices can differ from a running kernel.
+
+When a file’s last fragment cannot grow in place, space optimisation first searches existing partial runs. Time optimisation first tries a whole block and leaves the unused suffix free. The next request uses the updated policy. A low free-fragment count can switch space to time above a five percent reserve. A count within two percentage points of the reserve switches time to space. These decisions use the last published fragment totals and remain private until the staged update commits.
 
 ### Berkeley allocation
 
@@ -112,6 +114,8 @@ The optional historical comparison compiles the original `dirpref`, `hashalloc` 
 ### FreeBSD tuning
 
 On the root, `system.ufs1.tunefs` changes the primary and `system.ufs1.tunefs_all` updates all copies. Supply five little-endian 32-bit words in [tunefs](https://github.com/freebsd/freebsd-src/blob/releng/14.5/sbin/tunefs/tunefs.c) option order `-m -e -o -f -s`. These specify minimum free space (0–99 percent), maximum blocks per file per group, optimisation (0 for time or 1 for space), expected file size and expected files per directory. Counts must be positive signed 32-bit values. Each replica keeps its location and counters. The operation requires an unrestricted, clean, exclusive mount without snapshots or open handles.
+
+The FreeBSD root properties `system.ufs1.metaspace` and `system.ufs1.metaspace_all` follow `tunefs -k` and `tunefs -A -k`. Set one little-endian 32-bit **fragment count**, from 0 through 2147483647. The value rounds down to a whole block and is capped at half a cylinder group, also rounded down. Read either property to obtain the effective primary count. The on-disk field is a 64-bit number in the volume byte order. A value of zero disables the preference. Changing the preference leaves free space and existing file locations intact. The same exclusive-mount restrictions apply.
 
 Read the current FreeBSD flag word with `system.ufs1.features`. Supply the desired little-endian 32-bit value to that property for primary-only updates, or to `system.ufs1.features_all` to change each copy. Supported changes are soft updates (0x2, tunefs -n), TRIM (0x400, tunefs -t), POSIX.1e ACLs (0x10, tunefs -a) and NFSv4 ACLs (0x100, tunefs -N). Select only one ACL mode at a time. A mode change checks for all three system ACL backing files first. If an access, default or NFSv4 ACL store is present, the request returns busy before any write. Existing ACLs are never converted or silently disabled. A journal requires soft updates. Changing TRIM leaves the journal state of every copy intact. Enabling the flag controls the next native mount and does not issue device commands from the provider. The same exclusion and retry rules apply as for allocation tuning.
 
@@ -288,7 +292,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.96-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.97-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

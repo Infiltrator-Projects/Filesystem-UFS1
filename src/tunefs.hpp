@@ -5,8 +5,11 @@
     static bool features_key(const char*key){
         return equal(key,"system.ufs1.features")||equal(key,"system.ufs1.features_all");
     }
+    static bool metaspace_key(const char*key){
+        return equal(key,"system.ufs1.metaspace")||equal(key,"system.ufs1.metaspace_all");
+    }
     static bool tuning_key(const char*key){
-        return features_key(key)||equal(key,"system.ufs1.tunefs")||equal(key,"system.ufs1.tunefs_all");
+        return features_key(key)||metaspace_key(key)||equal(key,"system.ufs1.tunefs")||equal(key,"system.ufs1.tunefs_all");
     }
     static constexpr u32 tune_offsets[5]={60,64,88,92,128};
     static bool tunable(u32 off){
@@ -44,7 +47,15 @@
         return format_flags(before)&&format_flags(now)&&
                !((before^now)&~(softdep|trim_flag|suj|acl_flag|nfs4_flag))&&(!(before&suj)||(now&suj));
     }
+    // FreeBSD stores the metadata preference in fragments, as an
+    // aligned signed 64-bit count. No vendor or Berkeley field aliases.
+    bool valid_metaspace(const u8*p)const{
+        const u64 count=r64(p+880);
+        return count<=fpg/2&&count%R==0;
+    }
     bool tune_difference(u32 at,const u8*other)const{
+        if(!classic&&!vendor&&at>=880&&at<888)
+            return valid_metaspace(sb.p)&&valid_metaspace(other);
         const auto off=at&~3u;
         return modern_tune_value(off,field(off))&&modern_tune_value(off,r32(other+off));
     }
@@ -54,10 +65,11 @@
     u32 tuning_size()const{return classic&&identity.release!=43?16:20;}
     int read_tuning(const Node&n,const char*key,void*out,u32 capacity,u32*size)const{
         if(!tuning_supported(n))return unsupported;
-        if(features_key(key)){
-            if(classic)return unsupported;
+        if(features_key(key)||metaspace_key(key)){
+            if(classic||vendor)return unsupported;
+            if(metaspace_key(key)&&!valid_metaspace(sb.p))return corrupt;
             *size=4;if(capacity<4)return full;
-            fs::w32((u8*)out,field(1312));return ok;
+            fs::w32((u8*)out,features_key(key)?field(1312):u32(r64(sb.p+880)));return ok;
         }
         *size=tuning_size();if(capacity<*size)return full;
         for(u32 k=0;k<*size/4;k++)fs::w32((u8*)out+k*4,field(classic?tune_offsets[k]:modern_offsets[k]));
@@ -65,8 +77,14 @@
     }
     int write_modern_tuning(const char*key,const u8*input){
         if(field(1116)||shared_snapshot||dirty)return busy;
-        const bool features=features_key(key);
-        if(features){
+        const bool features=features_key(key),space=metaspace_key(key);
+        u32 fragments=0;
+        if(space){
+            const u32 value=fs::r32(input);
+            if(value>INT32_MAX)return invalid;
+            if(!valid_metaspace(sb.p))return corrupt;
+            fragments=min(value,fpg/2)/R*R;
+        }else if(features){
             // tunefs -n, -t, -a and -N. Refuse to change a journal or
             // reinterpret existing access, default or NFSv4 ACL stores.
             const u32 desired=fs::r32(input),changed=desired^field(1312);
@@ -84,14 +102,16 @@
         TRY(verify(super,sb.p,super));TRY(audit(false));
         for(u32 g=0;g<groups;g++)TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
         Buffer prior,image;TRY(prior.alloc(h,super,false));TRY(image.alloc(h,super,false));
-        const bool all=equal(key,"system.ufs1.tunefs_all")||equal(key,"system.ufs1.features_all");
+        const bool all=equal(key,"system.ufs1.tunefs_all")||equal(key,"system.ufs1.features_all")||
+                       equal(key,"system.ufs1.metaspace_all");
         for(u32 copy=0;copy<=(all?groups:0u);copy++){
             if(cancelled(h))return busy;
             const u64 pos=copy?(base(copy-1)+sblk)*F:super;
             if(copy)TRY(read(pos,prior.p,super));else memcpy(prior.p,sb.p,super);
             // Keep each copy's own fs_sblockactualloc, counters and time.
             memcpy(image.p,prior.p,super);
-            if(features){
+            if(space)w64(image.p+880,fragments);
+            else if(features){
                 const u32 old=r32(prior.p+1312);
                 const u32 mask=trim_flag|acl_flag|nfs4_flag|(journalled()?0u:softdep);
                 w32(image.p+1312,(old&~mask)|(fs::r32(input)&mask));
@@ -106,8 +126,9 @@
     int write_tuning(const Node&n,const char*key,const void*data,u32 length){
         if(!tuning_supported(n))return unsupported;
         if(opened||held_unlinked)return busy;
-        if(classic&&features_key(key))return unsupported;
-        if(!data||length!=(features_key(key)?4:tuning_size()))return invalid;
+        const bool single=features_key(key)||metaspace_key(key);
+        if((classic||vendor)&&single)return unsupported;
+        if(!data||length!=(single?4:tuning_size()))return invalid;
         if(!classic)return write_modern_tuning(key,(const u8*)data);
         const bool all=equal(key,"system.ufs1.tunefs_all");
         Buffer next,backup;TRY(next.alloc(h,super,false));memcpy(next.p,sb.p,super);

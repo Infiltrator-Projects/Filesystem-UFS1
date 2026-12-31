@@ -13,7 +13,7 @@
         if(classic&&!original_geometry())return ok;
         if(!classic&&!consecutive_dirs.p)TRY(consecutive_dirs.alloc(h,groups));
         TRY(s.rotors.alloc(h,groups*sizeof(Rotor),false));
-        s.group=field(724)%groups;s.free_blocks=current_total(1);
+        s.group=field(724)%groups;s.free_blocks=current_total(1);s.optim=field(128);
         for(u32 g=0;g<groups;g++){
             const auto p=cg(g);
             rotors(s)[g]={r32(p+40)%limit(g),r32(p+44)%limit(g),r32(p+48)%ipg,r32(p+28)};
@@ -22,6 +22,7 @@
     }
     void placement_save(Stage&s){
         if(!s.rotors.p)return;
+        if(!classic&&!vendor)w32(sb.p+128,s.optim);
         if(classic)w32(sb.p+724,s.group);
         else if(s.created_group<groups){
             auto&n=consecutive_dirs.p[s.created_group];
@@ -145,6 +146,11 @@
     // For FreeBSD, prefer neighbouring full blocks in the current
     // section. Start short files near their inode, reserve the metadata
     // zone as a preference, then spread large-file sections by free space.
+    u32 data_start(u32 g)const{
+        if(vendor||!valid_metaspace(sb.p))return dblk;
+        const u32 count=u32(r64(sb.p+880));
+        return count<limit(g)-dblk?dblk+count:dblk;
+    }
     u32 modern_preference(Stage&s,u32 ino,u16 mode,u64 logical,const u8*ptr,
                           u32 index,bool indirect)const{
         const u32 home=ino/ipg;
@@ -163,24 +169,43 @@
                 if(rotors(s)[g].free>=max(1,average)){group=g;break;}
             }
         }
-        const auto zone=r64(sb.p+880);
-        return group*fpg+dblk+(zone<limit(group)-dblk?zone:0);
+        return group*fpg+data_start(group);
     }
-    u32 placed_block(Stage&s,u32 ino,u16 mode,u64 logical,const u8*ptr,u32 index,u32 need,bool indirect=false)const{
+    // FreeBSD ffs_realloccg changes policy only when the old fragment
+    // cannot grow in place. Preserve the old bytes until publication.
+    // A time-oriented move starts in a whole block but claims only the
+    // needed prefix. Space-oriented moves reuse partial runs first.
+    bool grow_fragment(Stage&s,u32 old,u32 was,u32 need)const{
+        if(classic||vendor||!s.rotors.p||s.optim>1||field(60)>99)return false;
+        bool blocked=old%R+need>R||u64(old)+need>total;
+        for(u32 j=was;!blocked&&j<need;j++)blocked=!bit(s.map.p,old+j);
+        if(!blocked)return false;
+        const bool time=s.optim==0;
+        const u64 usable=field(40),reserve=field(60),frags=current_total(3);
+        if(time){
+            if(reserve<=2||frags>=usable*(reserve-2)/100)s.optim=1;
+        }else if(reserve>5&&frags<=usable*reserve/200)s.optim=0;
+        return time&&need<R;
+    }
+    u32 placed_block(Stage&s,u32 ino,u16 mode,u64 logical,const u8*ptr,u32 index,u32 need,bool indirect=false,u32 adjacent=0,bool whole_only=false)const{
         if(!s.rotors.p)return take(s.map.p,need);
         if(!need||need>R)return 0;
         if(ino>=slots())return 0;
-        const auto preferred=classic?preferred_block(s,ino,logical,ptr,index):
+        const auto preferred=adjacent?adjacent:classic?preferred_block(s,ino,logical,ptr,index):
             modern_preference(s,ino,mode,logical,ptr,index,indirect);
         const u32 home=preferred<total?preferred/fpg:ino/ipg;
         return groups_in_order(home,[&](u32 g,bool local)->u32{
             auto&r=rotors(s)[g];const u32 base=g*fpg,span=limit(g);
-            const u32 pref=local?preferred%fpg:0;
+            // On a group miss keep the metadata/data preference in the
+            // new group. The scan may still wrap into either zone.
+            u32 pref=local?preferred%fpg:0;
+            if(!local&&!classic&&!vendor&&preferred<total)
+                pref=preferred%fpg<data_start(home)?dblk:data_start(g);
             auto claim=[&](u32 n,bool whole){
                 for(u32 i=0;i<need;i++)mark(s.map.p,base+n+i,false);
                 if(whole){if(r.free)--r.free;if(s.free_blocks)--s.free_blocks;}
                 if(!classic){
-                    if(whole&&n>=dblk)r.block=n;
+                    if(whole&&n>=data_start(g))r.block=n;
                     if(need<R)r.fragment=n&~7u;
                 }
                 return base+n;
@@ -192,7 +217,7 @@
             };
             // alloccg uses the shortest available partial run before
             // splitting a whole block. Search from the indicated map byte.
-            if(need<R){
+            if(need<R&&!whole_only){
                 const u32 start=(pref?pref:r.fragment)&~7u;
                 u32 best=R,where=0;
                 for(u32 off=0;off<align(span,R)&&best>need;off+=R){
