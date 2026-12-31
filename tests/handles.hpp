@@ -72,5 +72,37 @@ static void handle_tests(Driver&d,u32 variant){
     OK(f->pread(v,a,0,data,1,&bytes));REQUIRE(!bytes);
     REQUIRE(f->open(second,"/alias",w,&other)==IFS_FS_ACCESS&&!other);
     OK(f->close(v,a));OK(c->unmount(second));OK(c->unmount(v));REQUIRE(!disk.allocated);
+    // Exhaust space with an unaligned positioned transfer. Commit just
+    // the returned prefix, then read it through an independent mount.
+    OK(c->mount(&rw,&v,&info));
+    OK(f->open(v,"/alias",w|r,&a));
+    const u32 request=disk.image.size();
+    std::vector<u8> payload(request);
+    for(u32 i=0;i<request;i++)payload[i]=u8((i*13u)^(i>>10));
+    disk.fail_write=disk.io.writes+1;
+    REQUIRE(f->pwrite(v,a,13,payload.data(),request,&bytes)!=IFS_FS_OK&&!bytes);
+    disk.fail_write=0;
+    OK(f->pwrite(v,a,13,payload.data(),request,&bytes));
+    REQUIRE(bytes&&bytes<request);
+    const u32 first=bytes;
+    u32 total=bytes;
+    for(u32 k=0;k<64;k++){
+        int rc=f->pwrite(v,a,13+total,payload.data()+total,request-total,&bytes);
+        if(rc==IFS_FS_NO_SPACE){REQUIRE(!bytes);break;}
+        REQUIRE(!rc&&bytes&&bytes<request-total);total+=bytes;REQUIRE(k!=63);
+    }
+    OK(f->pwrite(v,a,13+total-3,"endmore",7,&bytes));REQUIRE(bytes==3);
+    std::memcpy(payload.data()+total-3,"end",3);
+    OK(f->close(v,a));OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    OK(f->open(v,"/alias",r,&a));
+    std::vector<u8> copy(total+32);
+    OK(f->pread(v,a,0,copy.data(),copy.size(),&bytes));
+    REQUIRE(bytes==total+13&&!std::memcmp(copy.data()+13,payload.data(),total));
+    for(int i=0;i<13;i++)REQUIRE(!copy[i]);
+    OK(f->close(v,a));OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(c->unmount(v));
+    OK(c->mount(&rw,&v,&info));OK(f->open(v,"/alias",w,&a));
+    OK(f->resize(v,a,0));OK(f->pwrite(v,a,0,"again",5,&bytes));REQUIRE(bytes==5);
+    OK(f->close(v,a));OK(c->unmount(v));REQUIRE(!disk.allocated);
+    std::printf("UFS1 %u short write %u, full at %u, cold data, truncate and retry PASS\n",variant,first,total);
     std::printf("UFS1 %u open inode, directory cursor, two zero-link inodes, replacement and last close PASS\n",variant);
 }

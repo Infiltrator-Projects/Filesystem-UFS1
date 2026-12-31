@@ -71,8 +71,13 @@ for image in returned/salvaged-*.img; do
     test -p "$mnt/pipe"
     test "$(stat -f '%i' "$mnt/first")" = "$(stat -f '%i' "$mnt/other")"
     test "$(stat -f '%i' "$mnt/first")" != "$(stat -f '%i' "$mnt/second")"
-    test "$(tail -c 6 "$mnt/first")" = double
-    test "$(tail -c 6 "$mnt/second")" = double
+    block=$(od -An -tu4 -j 8240 -N 4 "$image" | tr -d '[:space:]')
+    double_at=$(((12+block/4)*block+11))
+    for file in first second;do
+        test "$(dd if="$mnt/$file" bs=1 skip="$double_at" count=6 2>/dev/null)" = double
+    done
+    test "$(tail -c 6 "$mnt/first")" = triple
+    test "$(tail -c 6 "$mnt/second")" = triple
     printf checked > "$mnt/other"
     test "$(cat "$mnt/short")" = checked
     test "$(head -c 8 "$mnt/second")" = original
@@ -80,7 +85,7 @@ for image in returned/salvaged-*.img; do
     check_salvage
     mount -t ufs -o ro "/dev/$device" "$mnt"; mounted=1
     test "$(cat "$mnt/first")" = checked
-    test "$(tail -c 6 "$mnt/second")" = double
+    test "$(tail -c 6 "$mnt/second")" = triple
     detach
     echo "FreeBSD native fsck, recovered directory, private data after kernel truncation and cold remount $image PASS"
 done

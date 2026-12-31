@@ -1300,6 +1300,9 @@
             if(folder){
                 if(!classic&&!vendor)w32(p+4,r32(s.table.p+parent*128ull+4)+1);
                 TRY(names(s,i,nullptr,0,nullptr,parent,true));
+            }else if(internal&&ch.count){
+                if(ch.offset!=file||!ch.data)return invalid;
+                TRY(resize(s,i,ch.count,{Edit::write,ch.path,nullptr,0,ch.data,ch.count}));
             }else if(symbolic){
                 const u32 bytes=len(ch.to);
                 if(!classic&&bytes<60){w64(p+8,bytes);memcpy(p+40,ch.to,bytes);}

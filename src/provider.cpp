@@ -401,6 +401,8 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(!v.classic&&Volume::prefix(key,Volume::quota_prefix))return v.write_limits(n,key,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::width_prefix))
         return v.resize_attribute(n,key+sizeof(Volume::width_prefix)-1,data,size);
+    if(!v.classic&&Volume::prefix(key,Volume::drop_prefix))
+        return v.drop_attribute(n,key+sizeof(Volume::drop_prefix)-1,size);
     if(!v.classic&&Volume::prefix(key,Volume::remove_prefix))
         return v.remove_attribute(n,key+sizeof(Volume::remove_prefix)-1,size);
     if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.classic?v.set_quota(n,key,data,size):v.put_property(n,key,data,size);

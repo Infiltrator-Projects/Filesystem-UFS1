@@ -16,7 +16,7 @@ static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
     };
     auto base=disk.image.data(),sb=base+8192;
     const u32 F=word(sb+52),B=word(sb+48),ipg=word(sb+184),fpg=word(sb+188);
-    const u64 far=(12+B/4)*u64(B)+11;
+    const u64 fan=B/4,far=(12+fan)*B+11,deep=(12+fan+fan*fan)*B+23;
     auto inode=[&](u32 id){return base+(u64(id/ipg)*fpg+word(sb+16))*F+128*(id%ipg);};
     auto page=[&](u32 id){return base+u64(word(inode(id)+40))*F;};
     auto row=[&](u32 folder,const char*name)->u8*{
@@ -38,6 +38,7 @@ static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
     for(auto name:{"/first","/second"}){
         OK(c->create(v,name,IFS_FS_ENTRY_FILE));OK(c->write(v,name,0,"original",8));
         OK(c->write(v,name,12*B,"single",6));OK(c->write(v,name,far,"double",6));
+        OK(c->write(v,name,deep,"triple",6));
     }
     OK(meta->hardlink(v,"/first","/other"));OK(c->unmount(v));
     const auto writes=disk.io.writes;
@@ -76,8 +77,9 @@ static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
             OK(c->read(v,name,0,out,8));REQUIRE(!std::memcmp(out,"original",8));
             OK(c->read(v,name,12*B,out,6));REQUIRE(!std::memcmp(out,"single",6));
             OK(c->read(v,name,far,out,6));REQUIRE(!std::memcmp(out,"double",6));
+            OK(c->read(v,name,deep-2,out,8));REQUIRE(!std::memcmp(out,"\0\0triple",8));
         }
-        for(u32 k:{40u,88u,92u})REQUIRE(word(inode(a)+k)!=word(inode(b)+k));
+        for(u32 k:{40u,88u,92u,96u})REQUIRE(word(inode(a)+k)!=word(inode(b)+k));
         REQUIRE(word(inode(a)+2,2)==2&&word(inode(b)+2,2)==1);
         OK(d.v->check(v,0,&fixed));REQUIRE(!fixed);OK(c->unmount(v));REQUIRE(!disk.allocated);
     };
@@ -89,6 +91,6 @@ static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
         REQUIRE(c->unmount(v)==IFS_FS_IO_ERROR&&!disk.allocated);disk.fail_flush=disk.fail_write=0;
         OK(c->mount(&opt,&v,&info));OK(d.v->repair(v,0,&fixed));OK(c->unmount(v));verify();
     }
-    std::printf("FreeBSD UFS1 sector %u big endian %u reconnected %s, cloned three shared trees, %llu cold retries PASS\n",
+    std::printf("FreeBSD UFS1 sector %u big endian %u reconnected %s, cloned direct through triple-indirect data, %llu cold retries PASS\n",
         disk.sector,u32(be),path,(unsigned long long)(faults?2*steps:0));
 }

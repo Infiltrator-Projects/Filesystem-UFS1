@@ -80,19 +80,33 @@ static int file_read(void*handle,void*token,u64 off,void*dst,u32 cap,u32*got){
     const u32 take=min(n.size-off,cap);
     TRY(v.data(n,off,dst,take));*got=take;return ok;
 }
-static int file_modify(void*handle,void*token,const Change&ch){
+static int file_modify(void*handle,void*token,Change ch,u32*written=nullptr){
     ACTIVE;auto f=*handle_slot(v,token);
     if(!f||f->directory)return invalid;
     if(!(f->flags&IFS_FS_OPEN_WRITE)||readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(current_inode(v,*f,n));
-    return v.change(ch,false,f->ino);
+    for(;;){
+        const int rc=v.change(ch,false,f->ino);
+        if(rc==ok){if(written)*written=ch.count;return ok;}
+        // Only an unpublished capacity failure can be retried. The inode
+        // and generation stay pinned under the same mount guard. Never
+        // retry an I/O failure, cancellation or interrupted publication.
+        if(!written||rc!=full||v.failed||ch.count<=1)return rc;
+        if(cancelled(v.h))return busy;
+        const u64 end=ch.offset+ch.count;
+        if(ch.offset<n.size&&n.size<end)ch.count=n.size-ch.offset;
+        else{
+            const u64 half=ch.offset+ch.count/2;
+            const u64 boundary=half-half%v.B;
+            ch.count=boundary>ch.offset?boundary-ch.offset:ch.count/2;
+        }
+    }
 }
 static int file_write(void*h,void*t,u64 off,const void*src,u32 bytes,u32*done){
     if(!done)return invalid;
     *done=0;if((bytes&&!src)||off>UINT64_MAX-bytes)return invalid;
-    TRY(file_modify(h,t,{Edit::write,nullptr,nullptr,off,src,bytes}));
-    *done=bytes;return ok;
+    return file_modify(h,t,{Edit::write,nullptr,nullptr,off,src,bytes},done);
 }
 static int file_resize(void*h,void*t,u64 size){return file_modify(h,t,{Edit::shrink,nullptr,nullptr,size});}
 static int file_sync(void*handle,void*token,u32 flags){

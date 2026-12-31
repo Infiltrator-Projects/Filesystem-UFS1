@@ -41,6 +41,10 @@ int main(int argc,char**argv){
     OK(m->set_acl(v,"/folder/sub/test",a.data(),a.size()));
     OK(m->get(v,"/folder/sub/test",&meta));REQUIRE((meta.mode&0777)==0740);
     OK(m->hardlink(v,"/folder/sub/test","/alias"));
+    u32 width=1023;
+    OK(m->set_xattr(v,"/","system.ufs1.extattr_size.user.prepared",&width,4,0));
+    OK(m->set_xattr(v,"/","system.ufs1.extattr_size.user.gone",&width,4,0));
+    OK(m->set_xattr(v,"/","system.ufs1.extattr_drop.user.gone",nullptr,0,0));
     OK(m->set_xattr(v,"/alias","user.colour","cerulean",8,0));
     REQUIRE(m->get_xattr(v,"/folder/sub/test","user.colour",nullptr,0,&got)==IFS_FS_NO_SPACE&&got==8);
     OK(m->set_xattr(v,"/folder/sub/test","user.colour","blue",4,0));

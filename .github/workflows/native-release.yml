@@ -404,7 +404,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Retain complete file blocks across multiple low-space snapshots with SUJ and both quota databases. Transfer ownership when a view is deleted. Test twenty generations, rollback, 65500 links, overflow refusal and reuse. Verify native FreeBSD reads and writes."
+              --notes "Freestanding Common V2 driver and offline installer. Initialise and retire unused extended attribute stores. Report short writes through file handles on a full disk. Separate duplicate blocks through triple indirection, with 400 cold recovery trials and native FreeBSD verification."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

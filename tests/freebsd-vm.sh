@@ -129,6 +129,10 @@ for image in attributes/*.img; do
     ino=$(stat -f '%i' "$mnt/alias")
     test "$(stat -f '%i' "$mnt/folder/sub/test")" = "$ino"
     test "$(stat -f '%Lp' "$mnt/alias")" = 740
+    prepared="$mnt/.attribute/user/prepared"
+    extattrctl showattr "$prepared" | grep 'version 3, size 1023'
+    test "$(stat -f '%z' "$prepared")" = 12
+    test ! -e "$mnt/.attribute/user/gone"
     store="$mnt/.attribute/user/colour"
     extattrctl showattr "$store" | grep 'version 3, size 256'
     test "$(dd if="$store" bs=1 skip=$((24+ino*268)) count=4 2>/dev/null)" = blue

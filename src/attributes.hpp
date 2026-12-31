@@ -5,7 +5,7 @@
     static constexpr char access_key[]="system.posix1e.acl_access";
     static constexpr char default_key[]="system.posix1e.acl_default";
     static constexpr u32 max_extattr=64*1024;
-    struct Store {Node node;u32 width=0;bool fresh=false;};
+    struct Store {Node node;u32 width=0;bool fresh=false;char path[96]{};};
     static bool prefix(const char*s,const char*p){
         while(*p)if(*s++!=*p++)return false;
         return true;
@@ -21,14 +21,19 @@
         if(!*name||len(name)>64||equal(name,".")||equal(name,".."))return invalid;
         for(auto s=name;*s;s++)if(*s=='/')return invalid;
         const char*ns=user?"/.attribute/user":"/.attribute/system";
-        char path[96];const u32 count=len(ns);
+        auto path=b.path;const u32 count=len(ns);
         memcpy(path,ns,count);path[count]='/';memcpy(path+count+1,name,len(name)+1);
         const char*parts[]={"/.attribute",ns,path};
         for(unsigned i=0;i<3;++i){
             const u32 type=i<2?dir:file;
             int rc=find(parts[i],b.node,nullptr,false,true);
             if(rc==missing&&create){
-                TRY(change({Edit::create,parts[i],nullptr,type},true));
+                // Publish the v3 header in the same inode-table change as
+                // its directory entry. A later failed slot write may leave
+                // a valid empty store, never an uninitialised visible file.
+                u8 head[12]{};w32(head,attr_magic);w32(head+4,3);w32(head+8,width);
+                if(!width||width>max_extattr)return invalid;
+                TRY(change({Edit::create,parts[i],nullptr,type,head,i==2?12u:0u},true));
                 TRY(find(parts[i],b.node,nullptr,false,true));b.fresh=i==2;
             }else if(rc)return rc;
             if(b.node.type!=type||b.node.uid||b.node.mode&0022)return denied;
@@ -36,7 +41,6 @@
         }
         u8 inode_data[128];TRY(inode(b.node.id,inode_data));
         if(r16(inode_data+2)!=1)return denied;
-        if(b.fresh){b.width=width;return ok;}
         u8 head[12];
         if(b.node.size<12)return corrupt;
         TRY(data(b.node,0,head,sizeof head));
@@ -75,22 +79,6 @@
             w32(payload.p,1);w32(payload.p+4,bytes);
             w32(payload.p+8,r32(s.table.p+128ull*id+108));
             if(bytes)memcpy(payload.p+12,value,bytes);
-        }
-        if(b.fresh){
-            // Place the global header and the first slot in the same
-            // staged block if possible. Avoid materialising the hole.
-            u8 header[12]{};w32(header,attr_magic);w32(header+4,3);w32(header+8,b.width);
-            if(off<B){
-                Buffer first;TRY(first.alloc(h,off+payload.size));
-                memcpy(first.p,header,12);memcpy(first.p+off,payload.p,payload.size);
-                return resize(s,b.node.id,first.size,{Edit::write,nullptr,nullptr,0,first.p,u32(first.size)});
-            }
-            // The global header occupies a full first block once the
-            // sparse file extends past it. Stage this block independently.
-            const u32 place=take(bitmap(s),R);if(!place)return full;
-            Buffer first;TRY(first.alloc(h,B));memcpy(first.p,header,12);
-            TRY(write(u64(place)*F,first.p,B));w32(p+40,place);
-            w64(p+8,B);w32(p+104,B/512);
         }
         return resize(s,b.node.id,max(r64(p+8),off+payload.size),
                       {Edit::write,nullptr,nullptr,off,payload.p,u32(payload.size)});
@@ -195,6 +183,7 @@
     // backing file, so a width change must migrate every live generation.
     static constexpr char width_prefix[]="system.ufs1.extattr_size.";
     static constexpr char remove_prefix[]="system.ufs1.extattr_remove.";
+    static constexpr char drop_prefix[]="system.ufs1.extattr_drop.";
     static bool acl_backing(const char*key){
         return equal(key,access_key)||equal(key,default_key)||equal(key,nfs4_key);
     }
@@ -210,7 +199,7 @@
         if(!width||width>max_extattr)return invalid;
         if(acl_backing(key))return denied;
         if(opened||held_unlinked)return busy;
-        Store b;TRY(backing(key,0,b,false));
+        Store b;TRY(backing(key,width,b,true));
         if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
         if(b.width==width)return ok;
         Stage s;TRY(prepare(s));
@@ -243,6 +232,30 @@
         u8 head[12]{};w32(head,attr_magic);w32(head+4,3);w32(head+8,width);
         TRY(resize(s,b.node.id,12,{Edit::write,nullptr,nullptr,0,head,12}));
         TRY(walk(true));return commit(s,false);
+    }
+    // Removing the backing file is separate from removing one value.
+    // An empty value still belongs to its inode. Only unused slots or
+    // generations proved stale by the current inode table can be dropped.
+    int drop_attribute(const Node&n,const char*key,u32 bytes){
+        if(n.id!=2||bytes)return invalid;
+        if(acl_backing(key))return denied;
+        if(opened||held_unlinked)return busy;
+        Store b;TRY(backing(key,0,b,false));
+        if(b.node.attrs&(immutable|append_only|no_unlink|snapshot_flag)||quota_inode(b.node.id))return denied;
+        Buffer inodes;TRY(table(inodes));
+        const u64 stride=b.width+12;
+        if(b.node.size>12+stride*slots())return unsupported;
+        for(u32 i=0;i<slots();++i){
+            const u64 offset=12+u64(i)*stride;
+            if(offset>=b.node.size)break;
+            if(cancelled(h))return busy;
+            if(b.node.size-offset<12)return corrupt;
+            u8 hdr[12];TRY(data(b.node,offset,hdr,12));
+            if(!r32(hdr))continue;
+            if(i<2||r32(hdr)!=1||r32(hdr+4)>b.width||r32(hdr+4)>b.node.size-offset-12)return corrupt;
+            if(allocated(i)&&r32(hdr+8)==r32(inodes.p+128ull*i+108))return busy;
+        }
+        return change({Edit::unlink,b.path},true);
     }
     int remove_attribute(const Node&n,const char*key,u32 bytes){
         if(bytes)return invalid;
