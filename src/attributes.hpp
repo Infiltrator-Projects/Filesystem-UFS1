@@ -26,10 +26,10 @@
         const char*parts[]={"/.attribute",ns,path};
         for(unsigned i=0;i<3;++i){
             const u32 type=i<2?dir:file;
-            int rc=find(parts[i],b.node);
+            int rc=find(parts[i],b.node,nullptr,false,true);
             if(rc==missing&&create){
                 TRY(change({Edit::create,parts[i],nullptr,type},true));
-                TRY(find(parts[i],b.node));b.fresh=i==2;
+                TRY(find(parts[i],b.node,nullptr,false,true));b.fresh=i==2;
             }else if(rc)return rc;
             if(b.node.type!=type||b.node.uid||b.node.mode&0022)return denied;
             if(create&&(b.node.attrs&(immutable|append_only)))return denied;
@@ -190,4 +190,69 @@
         u32 temp=mode;TRY(acl_mode(original,temp,true));
         Store b;TRY(backing(access_key,0,b,false));
         return put_slot(s,child,b,original,bytes);
+    }
+    // V3 extattr administration. The width is a property of a whole
+    // backing file, so a width change must migrate every live generation.
+    static constexpr char width_prefix[]="system.ufs1.extattr_size.";
+    static constexpr char remove_prefix[]="system.ufs1.extattr_remove.";
+    static bool acl_backing(const char*key){
+        return equal(key,access_key)||equal(key,default_key)||equal(key,nfs4_key);
+    }
+    int attribute_width(const Node&n,const char*key,void*out,u32 cap,u32*size){
+        if(n.id!=2)return invalid;
+        Store b;TRY(backing(key,0,b,false));
+        *size=4;if(cap<4)return full;
+        fs::w32((u8*)out,b.width);return ok;
+    }
+    int resize_attribute(const Node&n,const char*key,const void*value,u32 bytes){
+        if(n.id!=2||!value||bytes!=4)return invalid;
+        const u32 width=fs::r32((const u8*)value);
+        if(!width||width>max_extattr)return invalid;
+        if(acl_backing(key))return denied;
+        if(opened||held_unlinked)return busy;
+        Store b;TRY(backing(key,0,b,false));
+        if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
+        if(b.width==width)return ok;
+        Stage s;TRY(prepare(s));
+        auto p=s.table.p+128ull*b.node.id;
+        Buffer entry;TRY(entry.alloc(h,12+width));
+        // Validate the old stride and every retained value before writing
+        // a new header. A failure leaves the old inode and map in place.
+        auto walk=[&](bool copy){
+            for(u32 i=2;i<slots();++i){
+                const u64 at=12+u64(i)*(12+b.width);
+                if(at>=b.node.size)break;
+                if(!allocated(i))continue;
+                if(cancelled(h))return busy;
+                if(b.node.size-at<12)return corrupt;
+                TRY(data(b.node,at,entry.p,12));
+                if(!r32(entry.p))continue;
+                if(r32(entry.p)!=1)return corrupt;
+                if(r32(entry.p+8)!=r32(s.table.p+128ull*i+108))continue;
+                const u32 used=r32(entry.p+4);
+                if(i==b.node.id||used>b.width||used>b.node.size-at-12)return corrupt;
+                if(used>width)return full;
+                if(!copy)continue;
+                if(used)TRY(data(b.node,at+12,entry.p+12,used));
+                memset(entry.p+12+used,0,width-used);
+                const u64 offset=12+u64(i)*(12+width);
+                TRY(resize(s,p,offset+entry.size,{Edit::write,nullptr,nullptr,offset,entry.p,u32(entry.size)}));
+            }
+            return ok;
+        };
+        TRY(walk(false));TRY(resize(s,p,0,{Edit::shrink,nullptr}));
+        u8 head[12]{};w32(head,attr_magic);w32(head+4,3);w32(head+8,width);
+        TRY(resize(s,p,12,{Edit::write,nullptr,nullptr,0,head,12}));
+        TRY(walk(true));return commit(s,false);
+    }
+    int remove_attribute(const Node&n,const char*key,u32 bytes){
+        if(bytes)return invalid;
+        if(acl_backing(key)||n.id==journal||quota_inode(n.id)||
+           n.attrs&(immutable|append_only|snapshot_flag))return denied;
+        u32 used=0;int rc=fetch_slot(n,key,nullptr,0,&used);
+        if(rc&&rc!=full)return rc;
+        Store b;TRY(backing(key,0,b,false));
+        if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
+        Stage s;TRY(prepare(s));TRY(put_slot(s,n.id,b,nullptr,0,true));
+        inode_clock(s.table.p+128ull*n.id,32,now(h));return commit(s,false);
     }

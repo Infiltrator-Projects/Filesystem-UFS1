@@ -18,6 +18,13 @@ for profile in portable aggressive;do
     fsck_ffs -f -n "/dev/$device" > /tmp/check.log 2>&1 || { cat /tmp/check.log; exit 1; }
     cat /tmp/check.log
     if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/check.log; then exit 1; fi
+    tunefs -p "/dev/$device" > /tmp/tuning.log 2>&1
+    cat /tmp/tuning.log
+    for setting in 'e 512' 'm 6%' 's 48' 'o space' 'f 16384';do
+        flag=${setting% *}
+        value=${setting#* }
+        grep -F "(-$flag)" /tmp/tuning.log | grep -E "[[:space:]]$value[[:space:]]*$"
+    done
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test "$(cat "$mnt/native/text")" = FreeBSD-test

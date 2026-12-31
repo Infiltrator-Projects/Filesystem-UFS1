@@ -667,7 +667,9 @@
                 // finished its backups. Only the known feature bits vary.
                 if(inside(1312,1316)&&journalled()&&!(r32(backup.p+1312)&~(softdep|trim_flag|acl_flag|nfs4_flag))&&
                    !((field(1312)^r32(backup.p+1312))&(acl_flag|nfs4_flag)))continue;
-                if(backup.p[k]!=sb.p[k])return corrupt;
+                // Primary-only tunefs preserves valid, older allocation hints
+                // in backups. No geometry or feature bit is exempted here.
+                if(backup.p[k]!=sb.p[k]&&!tune_difference(k,backup.p))return corrupt;
             }
         }
         if(rebuild&&!classic){
@@ -1168,7 +1170,7 @@
             if((n.attrs&append_only)&&(ch.op!=Edit::write||ch.offset!=n.size))return denied;
             if((n.attrs&no_unlink)&&(ch.op==Edit::rename||ch.op==Edit::unlink))return denied;
         }
-        if(create)TRY(permission_parent(parent));
+        if(create)TRY(permission_parent(parent,nullptr,folder));
         if(ch.op==Edit::unlink||ch.op==Edit::rename)TRY(permission_parent(parent,&n));
         if(ch.op==Edit::write||ch.op==Edit::shrink){
             if(n.type!=file)return invalid;
@@ -1196,6 +1198,9 @@
             if(classic){
                 w16(p+4,identity.effective);
                 w16(p+6,r16(s.table.p+parent*128ull+6));
+            }else if(!internal){
+                w32(p+112,identity.effective);
+                w32(p+116,r32(s.table.p+parent*128ull+116));
             }
             inode_clock(p,16,stamp);if(!classic)w32(p+108,gen?gen:1);
             mark(imap,i,true);
@@ -1221,8 +1226,10 @@
                 Node other;u32 dest=0;int rc=find(ch.to,other,&dest);
                 if(rc!=ok&&rc!=missing)return rc;
                 const bool replace=rc==ok;
-                TRY(permission_parent(dest,replace?&other:nullptr));
+                TRY(permission_parent(dest,replace?&other:nullptr,n.type==dir));
                 if(n.type==dir&&parent!=dest)TRY(permission(n,2));
+                if(!classic&&link&&restricted()&&identity.effective!=n.uid)return denied;
+                if(!classic&&replace&&n.type==dir&&restricted())TRY(permission_parent(dest,nullptr,true));
                 if(replace){
                     if(link)return exists;
                     if(other.id==n.id)return ok;

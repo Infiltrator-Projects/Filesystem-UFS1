@@ -350,18 +350,21 @@ struct Volume : Session {
     mutable Lookup recent{};
 #include "credentials.hpp"
 #include "namei.hpp"
-    int find(const char*path,Node&n,u32*parent=nullptr,bool follow_last=false)const{
+    int find(const char*path,Node&n,u32*parent=nullptr,bool follow_last=false,bool store=false)const{
         if(parent)*parent=2;
         if(!path||*path!='/')return invalid;
         if(classic)return bsd_find(path,n,parent,follow_last);
         const char*root_path=path;
-        if(recent.ino&&equal(path+1,recent.name)){
+        if(restricted()&&!store&&internal_path(path))return denied;
+        if(!restricted()&&recent.ino&&equal(path+1,recent.name)){
             n.id=recent.ino;n.type=file;n.mode=recent.mode;n.uid=recent.uid;
             n.gid=recent.gid;n.size=recent.size;n.attrs=recent.attrs;
             memcpy(n.name,recent.name,len(recent.name)+1);return ok;
         }
         TRY(node(2,"/",n));if(!path[1])return ok;
         while(*path){
+            if(n.type!=dir)return invalid;
+            if(!store)TRY(permission(n,1));
             char name[256];TRY(component(path,name));u32 target=0;
             TRY(entries(n,[&](u32 i,const char*s){
                 if(equal(s,name)){if(target)return corrupt;target=i;}return ok;
@@ -369,7 +372,7 @@ struct Volume : Session {
             if(parent)*parent=n.id;
             if(!target)return *path&&parent?invalid:missing;
             TRY(node(target,name,n));
-            if(!readonly(h)&&!*path&&n.type==file&&equal(root_path+1,name)){
+            if(!restricted()&&!readonly(h)&&!*path&&n.type==file&&equal(root_path+1,name)){
                 recent.ino=target;recent.mode=n.mode;recent.size=n.size;
                 recent.uid=n.uid;recent.gid=n.gid;recent.attrs=n.attrs;
                 memcpy(recent.name,name,len(name)+1);

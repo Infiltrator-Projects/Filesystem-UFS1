@@ -17,6 +17,14 @@
         const char*options[]={"","userquota","groupquota","userquota,groupquota",
             "rename_replace","userquota,rename_replace","groupquota,rename_replace",
             "userquota,groupquota,rename_replace"};
+        for(u32 i=1;i<8;i++){
+            const u32 n=len(options[i]);
+            if(host.options_bytes>n+1&&p[n]==','&&same(p,options[i],n)&&
+               parsed.parse(p+n+1,host.options_bytes-n-1)&&parsed.release==14){
+                if(out)*out=parsed;
+                return i|16;
+            }
+        }
         for(u32 i=1;i<8;i++)
             if(host.options_bytes==len(options[i])&&same(host.options_data,options[i],host.options_bytes))return i;
         return UINT32_MAX;
@@ -31,7 +39,11 @@
     int configure_quotas(){
         Credentials parsed{};
         const auto policy=mount_options(h,&parsed);if(policy==UINT32_MAX)return unsupported;
-        if(parsed.release&&(!classic||!original_geometry()||dirty))return unsupported;
+        if(parsed.release){
+            if(dirty)return unsupported;
+            if(parsed.release==14){if(classic||!editable())return unsupported;}
+            else if(!classic||!original_geometry())return unsupported;
+        }
         replace_allowed=classic||(policy&4);
         const u32 options=policy&3;if(!options){identity=parsed;return ok;}
         if(dirty||(classic?(options!=1):field(1116)!=0))return unsupported;

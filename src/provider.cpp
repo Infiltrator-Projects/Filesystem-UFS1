@@ -351,7 +351,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     *size=0;
     if(!key||(!out&&capacity))return invalid;
     ACTIVE;Node n;TRY(v.find(path,n));
-    if(v.classic&&Volume::tuning_key(key))return v.read_tuning(n,out,capacity,size);
+    if(Volume::tuning_key(key))return v.read_tuning(n,out,capacity,size);
     if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
         if(v.classic&&v.restricted()){
             Volume::QuotaOp operation;u32 uid=0;
@@ -359,6 +359,13 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
             if(uid!=v.identity.effective)return denied;
         }
         if(v.classic)return v.get_quota(n,key,out,capacity,size);
+        if(v.restricted()){
+            if(!Volume::prefix(key,"user."))return denied;
+            if(v.field(1312)&Volume::nfs4_flag)TRY(v.nfs_permission(n,0x40));
+            else TRY(v.permission(n,4));
+        }
+        if(Volume::prefix(key,Volume::width_prefix))
+            return v.attribute_width(n,key+sizeof(Volume::width_prefix)-1,out,capacity,size);
         if(equal(key,Volume::access_key)&&!(v.field(1312)&Volume::nfs4_flag))return v.read_acl(n,out,capacity,size);
         return v.fetch_slot(n,key,out,capacity,size);
     }
@@ -374,7 +381,11 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
-    if(v.classic&&Volume::tuning_key(key))return v.write_tuning(n,key,data,size);
+    if(Volume::tuning_key(key))return v.write_tuning(n,key,data,size);
+    if(!v.classic&&Volume::prefix(key,Volume::width_prefix))
+        return v.resize_attribute(n,key+sizeof(Volume::width_prefix)-1,data,size);
+    if(!v.classic&&Volume::prefix(key,Volume::remove_prefix))
+        return v.remove_attribute(n,key+sizeof(Volume::remove_prefix)-1,size);
     if(!equal(key,IFS_FS_DEVICE_PROPERTY))return v.classic?v.set_quota(n,key,data,size):v.put_property(n,key,data,size);
     if(!data||size!=sizeof(IfsFsDeviceNumberV2))return invalid;
     IfsFsDeviceNumberV2 number;memcpy(&number,data,sizeof number);
@@ -383,13 +394,14 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
 static int get_acl(void*h,const char*p,void*out,u32 cap,u32*size){
     if(!size||(!out&&cap))return invalid;
     *size=0;auto handle=h;ACTIVE;Node n;TRY(v.find(p,n));
+    if(!v.classic&&(v.field(1312)&Volume::nfs4_flag))TRY(v.nfs_permission(n,0x1000));
     return v.classic?unsupported:v.read_acl(n,out,cap,size);
 }
 static int set_acl(void*h,const char*p,const void*data,u32 bytes){
     if(!data&&bytes)return invalid;
     auto handle=h;ACTIVE;
     if(v.classic)return unsupported;
-    if(Volume::internal_path(p))return denied;
+    if(v.restricted()||Volume::internal_path(p))return denied;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(p,n));

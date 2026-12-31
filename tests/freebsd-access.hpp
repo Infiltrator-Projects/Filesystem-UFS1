@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "host.hpp"
+static void freebsd_access(Driver&d,u32 order,u32 policy){
+    Disk disk(512,32u<<20);auto root=disk.host(),caller=root,ro=disk.host(true);
+    auto c=d.c;auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    const char*account="freebsd=70001:70001:80002:90003:90004";
+    auto as=[&](Host&h,const char*id){
+        h.options_format_id="ufs1";h.options_data=id;h.options_bytes=std::strlen(id);
+    };
+    auto put=[&](u8*p,u32 n,u32 bytes=4){
+        for(u32 k=0;k<bytes;k++){p[order==2?bytes-1-k:k]=n;n>>=8;}
+    };
+    OK(d.v->format(&root,order,"ACL",policy));
+    Info info{sizeof(Info)};void*v=nullptr;OK(c->mount(&root,&v,&info));
+    OK(c->create(v,"/space",IFS_FS_ENTRY_DIRECTORY));
+    OK(c->create(v,"/space/read",IFS_FS_ENTRY_FILE));
+    OK(c->write(v,"/space/read",0,"a",1));
+    OK(c->create(v,"/space/none",IFS_FS_ENTRY_FILE));
+    OK(c->create(v,"/space/group",IFS_FS_ENTRY_FILE));
+    OK(c->create(v,"/locked",IFS_FS_ENTRY_DIRECTORY));
+    OK(c->create(v,"/locked/child",IFS_FS_ENTRY_FILE));
+    IfsFsMetadataV2 meta{sizeof(meta)};meta.mode=01777;meta.group=90003;
+    meta.mask=IFS_FS_METADATA_MODE|IFS_FS_METADATA_GROUP;OK(m->set(v,"/space",&meta));
+    meta.mask=IFS_FS_METADATA_MODE;meta.mode=0700;OK(m->set(v,"/locked",&meta));
+    if(policy==16){
+        auto rule=[&](const char*path,u32 tag,u32 subject,u32 bits,u32 mask){
+            u8 acl[388]{};put(acl,5);
+            auto entry=[&](u32 index,u32 tag,u32 id,u32 mode){
+                auto e=acl+4+index*12;put(e,tag);put(e+4,id);put(e+8,mode,2);
+            };
+            entry(0,1,UINT32_MAX,6);
+            entry(tag==2?1:2,tag,subject,bits);
+            entry(tag==2?2:1,4,UINT32_MAX,0);
+            entry(3,16,UINT32_MAX,mask);entry(4,32,UINT32_MAX,7);
+            OK(m->set_acl(v,path,acl,sizeof acl));
+        };
+        rule("/space/read",2,70001,6,4);
+        rule("/space/none",2,70001,0,7);
+        rule("/space/group",8,90004,6,6);
+    }else if(policy==256){
+        auto rule=[&](const char*path,u32 who,u32 deny,u32 allow){
+            u8 acl[4088]{};put(acl,254);put(acl+4,4);
+            auto ace=[&](u32 index,u32 tag,u32 id,u32 bits,u32 kind){
+                auto e=acl+24+16*index;put(e,tag);put(e+4,id);put(e+8,bits);
+                put(e+12,kind,2);
+            };
+            ace(0,who,who==2?70001:90004,deny,512);
+            ace(1,who,who==2?70001:90004,allow,256);
+            ace(2,64,UINT32_MAX,24,512);
+            ace(3,64,UINT32_MAX,24,256);
+            OK(m->set_acl(v,path,acl,sizeof acl));
+        };
+        rule("/space/read",2,16,24);rule("/space/none",2,24,24);
+        rule("/space/group",8,0,24);
+    }else{
+        meta.mode=0600;OK(m->set(v,"/space/none",&meta));
+        meta.mask|=IFS_FS_METADATA_GROUP;meta.mode=0660;meta.group=90004;
+        OK(m->set(v,"/space/group",&meta));
+    }
+    OK(c->unmount(v));
+    for(auto id:{"freebsd=0:0","freebsd=1:4294967295:2","freebsd=2:-1:4","freebsd=3:4:5:","bsd43=1:2:3"}){
+        as(caller,id);REQUIRE(c->mount(&caller,&v,&info)==IFS_FS_UNSUPPORTED&&!v);
+    }
+    as(caller,account);as(ro,account);OK(c->mount(&caller,&v,&info));
+    Entry e{sizeof(Entry)};char byte=0;auto writes=disk.io.writes;
+    REQUIRE(c->stat(v,"/locked/child",&e)==IFS_FS_ACCESS);
+    REQUIRE(c->stat(v,"/.attribute",&e)==IFS_FS_ACCESS);
+    OK(c->read(v,"/space/read",0,&byte,1));REQUIRE(byte=='a');
+    REQUIRE(c->write(v,"/space/read",0,"b",1)==IFS_FS_ACCESS);
+    REQUIRE(c->read(v,"/space/none",0,&byte,0)==IFS_FS_ACCESS);
+    REQUIRE(c->write(v,"/space/none",0,"c",1)==IFS_FS_ACCESS);
+    REQUIRE(c->remove(v,"/space/read")==IFS_FS_ACCESS);
+    REQUIRE(m->set_acl(v,"/space/read",&byte,1)==IFS_FS_ACCESS);
+    REQUIRE(writes==disk.io.writes);
+    OK(c->write(v,"/space/group",0,"g",1));
+    OK(c->create(v,"/space/owned",IFS_FS_ENTRY_FILE));
+    OK(m->get(v,"/space/owned",&meta));REQUIRE(meta.owner==70001&&meta.group==90003);
+    OK(c->write(v,"/space/owned",0,"w",1));OK(c->unmount(v));
+    OK(c->mount(&ro,&v,&info));OK(c->read(v,"/space/group",0,&byte,1));REQUIRE(byte=='g');
+    OK(c->read(v,"/space/owned",0,&byte,1));REQUIRE(byte=='w');OK(c->unmount(v));
+    OK(c->mount(&caller,&v,&info));OK(c->remove(v,"/space/owned"));
+    u64 issues=1;OK(d.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    std::printf("FreeBSD identity, access policy %u, order %u, access masks, named subjects and sticky parent PASS\n",policy,order);
+}

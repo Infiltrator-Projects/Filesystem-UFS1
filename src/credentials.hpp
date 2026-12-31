@@ -1,5 +1,5 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
-    // A trusted host may bind one Berkeley credential to this mount.
+    // A trusted host may bind one BSD credential to this mount.
     // No process state, account database or on-disk identity marker.
     struct Credentials {
         u32 release=0,real=0,effective=0,primary=0,count=0,groups[16]{};
@@ -9,15 +9,17 @@
             return false;
         }
         bool parse(const char*p,u32 size){
-            if(size<11||(!same(p,"bsd42=",6)&&!same(p,"bsd43=",6)))return false;
-            release=p[4]=='2'?42:43;
-            u32 fields=0,at=6;
+            u32 at=6;
+            if(size>=13&&same(p,"freebsd=",8)){release=14;at=8;}
+            else if(size>=11&&(same(p,"bsd42=",6)||same(p,"bsd43=",6)))release=p[4]=='2'?42:43;
+            else return false;
+            u32 fields=0;
             for(;;){
                 if(at==size||p[at]<'0'||p[at]>'9')return false;
-                u32 value=0;
+                u64 value=0;
                 do{
                     value=value*10+u32(p[at++]-'0');
-                    if(value>65535)return false;
+                    if(value>(release==14?UINT32_MAX-1u:65535u))return false;
                 }while(at<size&&p[at]>='0'&&p[at]<='9');
                 if(!fields)real=value;
                 else if(fields==1)effective=value;
@@ -33,21 +35,7 @@
         }
     } identity;
     bool restricted()const{return identity.effective!=0;}
-    int permission(const Node&n,u32 bits)const{
-        if(!restricted())return ok;
-        const u32 shift=identity.effective==n.uid?6:identity.member(n.gid)?3:0;
-        return ((n.mode>>shift)&bits)==bits?ok:denied;
-    }
-    int permission_parent(u32 parent,const Node*victim=nullptr)const{
-        if(!restricted())return ok;
-        Node folder;TRY(node(parent,"",folder));
-        if(folder.type!=dir)return invalid;
-        TRY(permission(folder,3));
-        // 4.3BSD ufs_namei.c and the separate rename replacement check.
-        if(victim&&identity.release==43&&(folder.mode&01000)&&
-           folder.uid!=identity.effective&&victim->uid!=identity.effective)return denied;
-        return ok;
-    }
+#include "freebsd_access.hpp"
     int permission_metadata(const Node&n,const Meta&m)const{
         if(!restricted())return ok;
         if(n.uid!=identity.effective||(m.mask&IFS_FS_METADATA_CHANGED))return denied;

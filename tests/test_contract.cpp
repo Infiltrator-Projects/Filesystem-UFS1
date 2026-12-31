@@ -538,6 +538,8 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
 #include "resize.hpp"
 #include "quotas.hpp"
 #include "credentials.hpp"
+#include "freebsd-access.hpp"
+#include "attribute-admin.hpp"
 #include "flags-time.hpp"
 #include "berkeley-tail.hpp"
 #include "berkeley-salvage.hpp"
@@ -588,7 +590,10 @@ int main(int argc,char**argv){
         REQUIRE(get(disk.image.data()+8192+44,4)==1);select_backup(driver,disk,h,true);
     }
     salvage_destination(driver);
+    for(u32 sector:{512u,4096u})for(u32 variant:{1u,2u})tune_modern(driver,variant,sector);
     for(u32 variant:{1u,2u,3u,4u})inode_limits(driver,variant);
+    for(u32 variant:{1u,2u})attribute_admin(driver,variant);
+    for(u32 variant:{1u,2u})for(u32 policy:{0u,16u,256u})freebsd_access(driver,variant,policy);
     for(u32 variant:{3u,4u})credentials_tests(driver,variant);
     for(u32 variant:{1u,2u,3u,4u}){test_quotas(driver,variant,false);if(variant<3)test_quotas(driver,variant,true);}
     for(u32 variant=3;variant<=14;variant++)berkeley_limits(driver,variant);

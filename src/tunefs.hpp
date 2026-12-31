@@ -26,17 +26,54 @@
         }
         return true;
     }
+    // FreeBSD sbin/tunefs: -m -e -o -f -s. The locations of the two
+    // allocation hints differ from the Berkeley rotational parameters.
+    static constexpr u32 modern_offsets[5]={60,92,128,1196,1200};
+    static bool modern_tune_value(u32 off,u32 value){
+        if(off==60)return value<=99;
+        if(off==128)return value<=1;
+        return (off==92||off==1196||off==1200)&&value&&value<=INT32_MAX;
+    }
+    bool tune_difference(u32 at,const u8*other)const{
+        const auto off=at&~3u;
+        return modern_tune_value(off,field(off))&&modern_tune_value(off,r32(other+off));
+    }
+    bool tuning_supported(const Node&n)const{
+        return n.id==2&&(classic?(!be&&original_geometry()):editable());
+    }
+    u32 tuning_size()const{return classic&&identity.release!=43?16:20;}
     int read_tuning(const Node&n,void*out,u32 capacity,u32*size)const{
-        if(n.id!=2||!classic||be||!original_geometry())return unsupported;
-        *size=identity.release==43?20:16;
-        if(capacity<*size)return full;
-        for(u32 k=0;k<*size/4;k++)fs::w32((u8*)out+k*4,field(tune_offsets[k]));
+        if(!tuning_supported(n))return unsupported;
+        *size=tuning_size();if(capacity<*size)return full;
+        for(u32 k=0;k<*size/4;k++)fs::w32((u8*)out+k*4,field(classic?tune_offsets[k]:modern_offsets[k]));
         return ok;
     }
+    int write_modern_tuning(const char*key,const u8*input){
+        if(field(1116)||shared_snapshot||dirty)return busy;
+        for(u32 k=0;k<5;k++)if(!modern_tune_value(modern_offsets[k],fs::r32(input+4*k)))return invalid;
+        TRY(verify(super,sb.p,super));TRY(audit(false));
+        for(u32 g=0;g<groups;g++)TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
+        Buffer prior,image;TRY(prior.alloc(h,super,false));TRY(image.alloc(h,super,false));
+        const bool all=equal(key,"system.ufs1.tunefs_all");
+        for(u32 copy=0;copy<=(all?groups:0u);copy++){
+            if(cancelled(h))return busy;
+            const u64 pos=copy?(base(copy-1)+sblk)*F:super;
+            if(copy)TRY(read(pos,prior.p,super));else memcpy(prior.p,sb.p,super);
+            // Keep each copy's own fs_sblockactualloc, counters and time.
+            memcpy(image.p,prior.p,super);
+            for(u32 k=0;k<5;k++)w32(image.p+modern_offsets[k],fs::r32(input+4*k));
+            if(same(prior.p,image.p,super))continue;
+            TRY(verify(pos,prior.p,super));failed=true;
+            TRY(write(pos,image.p,super));TRY(flush());TRY(verify(pos,image.p,super));
+            if(!copy)memcpy(sb.p,image.p,super);
+        }
+        TRY(check());failed=false;return ok;
+    }
     int write_tuning(const Node&n,const char*key,const void*data,u32 length){
-        if(n.id!=2||!classic||be||!original_geometry())return unsupported;
+        if(!tuning_supported(n))return unsupported;
         if(opened||held_unlinked)return busy;
-        if(!data||length!=(identity.release==43?20u:16u))return invalid;
+        if(!data||length!=tuning_size())return invalid;
+        if(!classic)return write_modern_tuning(key,(const u8*)data);
         const bool all=equal(key,"system.ufs1.tunefs_all");
         Buffer next,backup;TRY(next.alloc(h,super,false));memcpy(next.p,sb.p,super);
         for(u32 k=0;k<length/4;k++){

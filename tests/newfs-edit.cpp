@@ -79,6 +79,8 @@ int main(int argc,char**argv){
         OK(m->set(v,"/charged",&ids));OK(c->write(v,"/charged",0,data.data(),5609));
         OK(m->hardlink(v,"/charged","/charged-link"));
         REQUIRE(c->write(v,"/charged",0,data.data(),65536)==IFS_FS_ACCESS);
+        const u32 tune[]={6,512,1,16384,48};
+        OK(m->set_xattr(v,"/","system.ufs1.tunefs_all",tune,sizeof tune,0));
         OK(c->unmount(v));
     }
     OK(c->mount(&ro,&v,&info));
