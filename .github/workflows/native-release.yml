@@ -218,6 +218,8 @@ jobs:
             if [[ "$so" == build/native/* ]];then profile=aggressive;fi
             build/ffs-return "$so" "$RUNNER_TEMP/ffs.img" "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile.img"
             gzip -1c "$RUNNER_TEMP/$profile.img" > "ffs-images/$profile-return.img.gz"
+            build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-format.img"
+            gzip -1c "$RUNNER_TEMP/$profile-format.img" > "ffs-images/$profile-format-return.img.gz"
           done
       - name: NetBSD verify returned FFSv1
         if: matrix.os == 'NetBSD'
@@ -389,7 +391,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Restore middle and newest FreeBSD snapshots with user and group quota accounting. Preserve limits and expiry times and test six cold interruptions, both byte orders and both quota formats. Validate charges against an independent native FreeBSD tree walk."
+              --notes "Freestanding Common V2 driver and offline installer. Format NetBSD FFSv1 in both byte orders and OpenBSD FFS1 in little endian with 16 KB blocks, 4 KB fragments and 16 MB groups. Check and edit provider-formatted and native images in each guest, then verify their contents on remount."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

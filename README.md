@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.89
+## C++20 Common V2 provider 1.0.90
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -107,9 +107,9 @@ Read the current FreeBSD flag word with `system.ufs1.features`. Supply the desir
 
 ### NetBSD and OpenBSD media
 
-The vendor jobs create 64 MB FFSv1 filesystems with 16 KB blocks and 4 KB fragments using the guest newfs. They check each image, populate it through the kernel, unmount it and check and remount it before both provider builds perform cold reads. NetBSD 10.2 runs on amd64 and sparc64, and OpenBSD 7.8 runs on amd64. Both builds modify hard-linked data, create and rename entries, add hard links and symbolic links, allocate indirect data, truncate and unlink. Each native kernel checks and mounts both edited images, updates a link, checks the image again and remounts it.
+The vendor jobs create 64 MB FFSv1 filesystems with 16 KB blocks and 4 KB fragments using the guest newfs. They check each image, populate it through the kernel, unmount it and check and remount it before both provider builds perform cold reads. NetBSD 10.2 runs on amd64 and sparc64, and OpenBSD 7.8 runs on amd64. Both builds modify hard-linked data, create and rename entries, add hard links and symbolic links, allocate indirect data, truncate and unlink. Each native kernel checks and mounts images from both formatters and both provider builds, updates a link, checks the image again and remounts it.
 
-Select `options_format_id` of `ufs1` and the exact option `netbsd` or `openbsd` for exclusive editing of these clean layouts. Reading needs no option. The provider verifies current summary totals, maps, ownership and the original alternate superblocks. NetBSD's 64-bit counters take precedence over the old counters when the updated format is active. Both layouts retain their own alternate copies and inode fields. These options do not create vendor filesystems. FreeBSD-specific flags, tuning, snapshots, resizing, quotas, defragmentation and dirty recovery are excluded. Other vendor geometries and historical big-endian Berkeley operation remain unverified.
+Select `options_format_id` of `ufs1` and the exact option `netbsd` or `openbsd` for exclusive editing of these clean layouts. Reading needs no option. The provider verifies current summary totals, maps, ownership and the original alternate superblocks. NetBSD's 64-bit counters take precedence over the old counters when the updated format is active. Both layouts retain their own alternate copies and inode fields. For formatting, use the same vendor option, 512-byte logical sectors, an empty label, zero flags and a capacity in complete 16 MB groups. NetBSD accepts selector 1 for little endian or 2 for big endian. OpenBSD accepts selector 1. The formatter preserves the first 8192 bytes. Each group contains 1024 inodes. NetBSD gets cluster summaries and both sets of initial totals. OpenBSD gets the original alternate flags and last-group geometry. The primary becomes available after the data, summaries and alternate copies have been flushed. FreeBSD-specific flags, tuning, snapshots, resizing, quotas, defragmentation and dirty recovery are excluded. Other vendor geometries and historical big-endian Berkeley operation remain unverified.
 
 ### Berkeley tuning
 
@@ -270,7 +270,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.89-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.90-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

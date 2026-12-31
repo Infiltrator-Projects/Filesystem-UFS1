@@ -34,7 +34,7 @@ check(){
     if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|WRONG|BAD CG|SUMMARY INFORMATION BAD|MISSING|UNALLOCATED|UNREFERENCED' "$work/check";then exit 1;fi
 }
 if [ "${1:-}" = verify ];then
-    for profile in portable aggressive;do
+    for profile in portable aggressive portable-format aggressive-format;do
         gzip -dc "$out/$profile-return.img.gz" > "$image"
         test "$(wc -c < "$image" | tr -d '[:space:]')" = 67108864
         "$tool" vnd0 "$image"

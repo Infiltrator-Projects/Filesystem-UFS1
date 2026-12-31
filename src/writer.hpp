@@ -61,10 +61,21 @@
         }
         return true;
     }
-    static int format(const Host&host,const char*name,bool big_endian,u32 flags){
+    static int format(const Host&host,const char*name,bool big_endian,u32 flags,u32 target=0){
         const auto n=len(name);if(n>31)return invalid;
         for(unsigned i=0;i<n;i++)if(name[i]<32||name[i]>126||name[i]=='/')return invalid;
         Volume v(host);v.be=big_endian;
+        // Vendor FFSv1 uses 16 MB cylinder groups, 16 KB blocks and
+        // one inode per 16 KB. Use only complete groups with enough
+        // space in group zero for the summary and the root fragment.
+        if(target){
+            const u64 groups=host.volume_bytes/(16*MiB);
+            if(!groups||groups*4096>INT32_MAX||44+ceildiv(groups*16,4096)+1>=4096)return unsupported;
+            v.vendor=target;v.B=16384;v.F=4096;v.R=4;v.ipg=1024;
+            v.fpg=4096;v.groups=groups;v.total=groups*v.fpg;v.cgbytes=v.F;
+            v.sblk=4;v.cblk=8;v.iblk=12;v.dblk=44;
+            return v.initialise(name,0);
+        }
         const bool large=host.volume_bytes>128*MiB;
         v.B=large?65536:16384;v.F=large?8192:4096;v.R=v.B/v.F;
         v.ipg=large?512:256;v.total=host.volume_bytes/v.F;
@@ -107,6 +118,10 @@
         wide(1336,B-1);wide(1344,F-1);set(1352,0x7c269d38u-stamp);
         set(1356,1);set(1360,1);set(1372,magic);
         set(1312,flags);
+        if(vendor){
+            set(60,5);wide(872,0);set(1352,0);
+            if(vendor==netbsd){set(88,4);set(1316,4);}
+        }
         TRY(folder_counts.alloc(h,u64(groups)*4));((u32*)folder_counts.p)[0]=1;
         for(u32 group=0;group<groups;group++){
             if(cancelled(h))return busy;
@@ -115,6 +130,15 @@
             const u32 end=limit(group);
             w32(g+20,end);w32(g+84,168);w32(g+88,172);w32(g+92,174);
             w32(g+96,174+ipg/8);w32(g+100,174+ipg/8+ceildiv(fpg,8));
+            if(vendor){
+                w64(g+136,stamp);
+                if(vendor==openbsd&&group+1==groups)w16(g+16,0);
+                if(vendor==netbsd){
+                    const u32 start=align(r32(g+100),4),map=start+4*field(1316);
+                    w32(g+104,start-4);w32(g+108,map);w32(g+112,end/R);
+                    w32(g+100,map+ceildiv(fpg/R,8));
+                }
+            }
             auto map=avail(group);
             if(!group)*used()=7;
             else for(u32 i=0;i<sblk;i++)mark(map,i,true);
@@ -168,7 +192,21 @@
             TRY(write(u64(start+blocks*R)*F,pointers.p,B));
         }
         TRY(write(u64(root)*F,dirent.p,F));
-        TRY(counts());TRY(flush());TRY(publish(true,false));TRY(publish(true,true));
+        TRY(counts());TRY(flush());
+        if(vendor){
+            // Only the formatter publishes the geometry copies. OpenBSD
+            // keeps its original pre-mount flags and block field there.
+            sb.p[209]=1;
+            if(vendor==netbsd){
+                for(u32 j=0;j<4;j++)set(192+j*4,r64(sb.p+1008+j*8));
+            }else{sb.p[211]=0;set(860,0);}
+            for(u32 group=0;group<groups;group++){
+                if(cancelled(h))return busy;
+                TRY(write((base(group)+sblk)*F,sb.p,super));
+            }
+            TRY(flush());sb.p[211]=0x80;set(860,B);
+        }else TRY(publish(true,false));
+        TRY(publish(true,true));
         Volume fresh(h);return fresh.open();
     }
     void directory_record(u8*p,u32 ino,const char*name,u32 bytes,u8 type){
@@ -243,7 +281,7 @@
                 w32(cg(g)+24+j*4,t.numbers[j]);all[j]+=t.numbers[j];
             }
             for(u32 i=1;i<R;i++)w32(cg(g)+52+4*i,t.runs[i]);
-            if(!classic&&!field(1316)){
+            if(!classic&&(vendor==netbsd||!field(1316))){
                 w32(cg(g)+168,t.numbers[1]);w16(cg(g)+172,t.numbers[1]);
             }
             TRY(clusters(g,true));

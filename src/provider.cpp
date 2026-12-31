@@ -154,6 +154,14 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     for(auto&s:slots)if(s.v)return busy;
     if(ifs_fs_host_legacy_codepage_v2(h)||(h->capabilities&IFS_FS_HOST_MEMBERS))return unsupported;
     if(h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h->options_bytes){
+        const auto vendor=Volume::mount_options(*h);
+        if(vendor==Volume::netbsd||vendor==Volume::openbsd){
+            if(flags||(name&&*name)||h->logical_sector_bytes!=512||
+               (variant!=1&&(variant!=2||vendor==Volume::openbsd))||
+               h->volume_bytes%(16*MiB)||!Volume::fits(h->volume_bytes,512))return unsupported;
+            if(cancelled(*h))return busy;
+            return Volume::format(*h,"",variant==2,0,vendor);
+        }
         Volume::BerkeleyLayout custom{};
         const bool newer=variant==Volume::berkeley43;
         if((!newer&&variant!=Volume::berkeley)||flags>u32(newer)||(name&&*name)||

@@ -5,15 +5,43 @@ int main(int argc,char**argv){
     REQUIRE(argc==6);
     Driver d(argv[1],"ufs1");
     Disk disk(512);
-    struct stat st{};
-    REQUIRE(!lstat(argv[2],&st)&&S_ISREG(st.st_mode)&&u64(st.st_size)==disk.image.size());
-    FILE *f=std::fopen(argv[2],"rb");REQUIRE(f);
-    REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
+    FILE *f=nullptr;
+    const bool net=!std::strcmp(argv[3],"NetBSD");
+    const bool format=!std::strcmp(argv[2],"format");
     auto h=disk.host(true);
     auto m=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);REQUIRE(m);
     Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
     char expected[32]{};
     int size=std::snprintf(expected,sizeof expected,"native-%s",argv[3]);REQUIRE(size>0&&size<32);
+    if(format){
+        auto builder=disk.host();builder.options_format_id="ufs1";
+        builder.options_data=net?"netbsd":"openbsd";builder.options_bytes=net?6:7;
+        const u32 variant=!std::strcmp(argv[4],"sparc64")?2u:1u;
+        auto bad=builder;bad.volume_bytes-=512;
+        REQUIRE(d.v->format(&bad,variant,"",0)==IFS_FS_UNSUPPORTED);
+        REQUIRE(d.v->format(&builder,variant,"label",0)==IFS_FS_UNSUPPORTED);
+        REQUIRE(d.v->format(&builder,variant,"",2)==IFS_FS_UNSUPPORTED);
+        if(!net)REQUIRE(d.v->format(&builder,2,"",0)==IFS_FS_UNSUPPORTED);
+        REQUIRE(!disk.io.writes&&!disk.allocated);
+        std::memset(disk.image.data(),0xa5,8192);
+        OK(d.v->format(&builder,variant,"",0));
+        for(u32 j=0;j<8192;j++)REQUIRE(disk.image[j]==0xa5);
+        OK(d.c->mount(&builder,&v,&info));
+        OK(d.c->create(v,"/vendor",IFS_FS_ENTRY_DIRECTORY));
+        OK(d.c->create(v,"/vendor/text",IFS_FS_ENTRY_FILE));
+        OK(d.c->write(v,"/vendor/text",0,expected,size));
+        OK(m->hardlink(v,"/vendor/text","/second"));
+        OK(m->symlink(v,"/link","vendor/text"));
+        OK(d.c->create(v,"/vendor/large",IFS_FS_ENTRY_FILE));
+        OK(d.c->write(v,"/vendor/large",14*16384,"indirect",8));
+        OK(d.c->unmount(v));REQUIRE(!disk.allocated&&disk.io.writes);
+        disk.io={};
+    }else{
+        struct stat st{};
+        REQUIRE(!lstat(argv[2],&st)&&S_ISREG(st.st_mode)&&u64(st.st_size)==disk.image.size());
+        f=std::fopen(argv[2],"rb");REQUIRE(f);
+        REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
+    }
     for(int i=0;i<2;i++){
         OK(d.c->mount(&h,&v,&info));
         REQUIRE(info.variant==(!std::strcmp(argv[4],"sparc64")?2u:1u)&&info.block_bytes==16384);
@@ -27,7 +55,6 @@ int main(int argc,char**argv){
         REQUIRE(!std::memcmp(out,"\0\0\0\0\0\0\0\0indirect",16));
         OK(d.c->unmount(v));REQUIRE(!disk.io.writes&&!disk.allocated);
     }
-    const bool net=!std::strcmp(argv[3],"NetBSD");
     auto rw=disk.host();REQUIRE(d.c->mount(&rw,&v,&info)!=0&&!v);
     rw.options_format_id="ufs1";
     rw.options_data=net?"openbsd":"netbsd";rw.options_bytes=net?7:6;
@@ -73,5 +100,5 @@ int main(int argc,char**argv){
     OK(d.c->unmount(v));REQUIRE(!disk.allocated);
     f=std::fopen(argv[5],"wbx");REQUIRE(f);
     REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
-    std::printf("Read native %s %s UFS1, hard link, short symlink and indirect data twice PASS\n",argv[3],argv[4]);
+    std::printf("Read %s %s %s UFS1, hard link, short symlink and indirect data twice PASS\n",format?"provider-formatted":"native",argv[3],argv[4]);
 }
