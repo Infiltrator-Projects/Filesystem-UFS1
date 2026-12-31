@@ -389,7 +389,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Change soft updates and TRIM on clean FreeBSD UFS1 volumes with primary or all-copy tuning. Verify with tunefs and fsck_ffs. Edit selected newfs volumes from NetBSD amd64, NetBSD sparc64 and OpenBSD amd64. Return both builds to the native kernels for file, link, indirect allocation, remount and fsck tests. See the specification audit for limits on vendor writes, conversions and hardware qualification."
+              --notes "Freestanding Common V2 driver and offline installer. Restore middle and newest FreeBSD snapshots with user and group quota accounting. Preserve limits and expiry times and test six cold interruptions, both byte orders and both quota formats. Validate charges against an independent native FreeBSD tree walk."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

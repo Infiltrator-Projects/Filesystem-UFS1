@@ -32,6 +32,9 @@ for profile in portable aggressive;do
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test "$(cat "$mnt/native/text")" = FreeBSD-test
+    test -f "$mnt/older" && test ! -s "$mnt/older" || exit 1
+    test ! -e "$mnt/after-save"
+    test ! -e "$mnt/second-view"
     /tmp/ufsquota "$mnt" verify
     test "$(cat "$mnt/second/check")" = multi-group
     parent=$(stat -f '%i' "$mnt/second")

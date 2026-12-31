@@ -291,6 +291,7 @@
     // A dirty primary is never by itself a request to roll back.
     // Keep the session locked and require an explicit revert by inode.
     Buffer retry_rows,retry_headers,restore_primary;
+    u32 restore_quotas=0;
     bool restore_layout(const u8*p,bool earlier=false)const{
         // Counts, times, names, snapshot list and epoch may go backwards.
         for(u32 k=0;k<1376;k++){
@@ -384,11 +385,60 @@
     int complete_restore(u64&number){
         Buffer fresh;TRY(restored_header(fresh));
         if(!same(fresh.p,restore_primary.p,super))return corrupt;
+        if(restore_quotas){
+            Volume checked(h);TRY(checked.open(fresh.p));
+            TRY(checked.bind_quotas(restore_quotas));
+        }
         if(cancelled(h))return busy;
         failed=true;TRY(flush());
         TRY(write(super,fresh.p,super));TRY(flush());TRY(verify(super,fresh.p,super));
         restore_primary.reset();recent.ino=0;TRY(open());
+        if(restore_quotas){TRY(bind_quotas(restore_quotas));restore_quotas=0;}
         failed=false;number=1;return ok;
+    }
+    // Expunged older snapshots remain as zero-length placeholders.
+    // Recount only the owners in the destination inode table. Never
+    // allocate memory proportional to a sparse quota file or high UID.
+    int restore_usage(u8*data,const u32*map,u64 pages,const u8*shared){
+        Buffer rows;TRY(table(rows));
+        for(u32 kind=0;kind<2;kind++){
+            const auto&q=quotas[kind];if(!q.ino)continue;
+            SparseCharges a;TRY(a.ids.alloc(h,u64(slots())*4,false));
+            auto owner=[&](u32 i){return r32(rows.p+128ull*i+112+4*kind);};
+            for(u32 i=2;i<slots();i++)if(allocated(i))a.keys()[a.count++]=owner(i);
+            if(!a.count)return corrupt;
+            a.sort_unique();
+            TRY(a.accounts.alloc(h,u64(a.count)*sizeof(SparseCharges::Account)));
+            for(u32 i=2;i<slots();i++)if(allocated(i)){
+                const auto k=a.lower(owner(i));if(k==a.count)return corrupt;
+                auto&use=a.at(k).after;
+                use.inodes++;use.blocks+=r32(rows.p+128ull*i+104);
+            }
+            const auto inode=rows.p+128ull*q.ino;
+            for(u32 k=0;k<a.count;k++){
+                const auto uid=a.keys()[k];if(uid>=q.rows())return corrupt;
+                const u64 offset=q.header+u64(uid)*q.width;
+                u32 f=0;TRY(pointer(inode,offset/B,f));
+                if(!f||offset%B+q.width>B)return corrupt;
+                const u64 physical=u64(f)*F+offset%B;
+                if(physical+q.width>u64(total)*F||physical%B+q.width>B)return corrupt;
+                const u32 index=map[physical/B];if(!index||index>pages)return corrupt;
+                auto row=data+u64(index-1)*B+physical%B;
+                auto&account=a.at(k);const auto use=account.after;
+                const u32 width=q.width/8;
+                // Only reductions in charged sectors are explained by
+                // expunging snapshots. Limits, timers and the number of
+                // allocated inodes must survive unchanged.
+                const auto old=get(row+2*width,width,q.header||be);
+                if(get(row+5*width,width,q.header||be)!=use.inodes||old<use.blocks)return corrupt;
+                if(old==use.blocks)continue;
+                if(bit(shared,physical/B))return unsupported;
+                memcpy(account.row,row,q.width);
+                TRY(quota_row(q,account.row,uid,use,use,account.row));
+                memcpy(row,account.row,q.width);
+            }
+        }
+        return ok;
     }
     // Resolve the saved and shared parts of a snapshot. Stage
     // and validate its full set of live blocks before the first write.
@@ -555,11 +605,8 @@
         // Validate the database names and layouts in the saved view
         // before writing any live sector. A database may have changed
         // inode number, length or width since this view was taken.
-        const u32 policy=(quotas[0].ino?1u:0u)|(quotas[1].ino?2u:0u);
-        if(policy){
-            if(field(1116)!=id)return unsupported;
-            TRY(restored.bind_quotas(policy));
-        }
+        const u32 policy=restore_quotas|(quotas[0].ino?1u:0u)|(quotas[1].ino?2u:0u);
+        if(policy)TRY(restored.bind_quotas(policy));
         const u64 target_epoch=retry?r64(sb.p+1208):journal_epoch+1;
         if(journalled()){
             if(restored.journal!=journal||target_epoch>INT64_MAX||!target_epoch)return corrupt;
@@ -600,6 +647,8 @@
             w64(restored.sb.p+992,super);TRY(replace(super,restored.sb.p,super));
             Volume checked(ro);TRY(checked.open());TRY(checked.audit(false));
         }
+        if(policy&&field(1116)!=id)
+            TRY(restored.restore_usage(contents.p,map,amount,shared.p));
         for(u64 k=0;k<blocks;k++)if(!map[k]||bit(sources.p,k)){
             for(u64 j=k*R;j<min(total,(k+1)*R);j++)
                 if(!restored.isfree(j))return corrupt;
@@ -682,6 +731,6 @@
         TRY(write(super,restored.sb.p,super));TRY(flush());
         TRY(verify(super,restored.sb.p,super));
         retry_rows.reset();retry_headers.reset();TRY(open());
-        if(policy){quotas[0]=restored.quotas[0];quotas[1]=restored.quotas[1];}
+        if(policy){quotas[0]=restored.quotas[0];quotas[1]=restored.quotas[1];restore_quotas=0;}
         failed=false;return ok;
     }

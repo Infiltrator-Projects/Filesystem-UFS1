@@ -100,6 +100,24 @@ int main(int argc,char**argv){
         const u32 tune[]={6,512,1,16384,48};
         OK(m->set_xattr(v,"/","system.ufs1.tunefs_all",tune,sizeof tune,0));
         OK(c->unmount(v));
+        q.options_data="userquota,groupquota";q.options_bytes=20;
+        OK(c->mount(&q,&v,&info));
+        auto snap=(const IfsFsSnapshotOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_SNAPSHOTS);
+        REQUIRE(snap);
+        u64 older=0,second=0;
+        OK(snap->create(v,"older",&older));OK(snap->create(v,"second-view",&second));
+        OK(c->create(v,"/after-save",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/after-save",0,"new",3));
+        OK(c->unmount(v));OK(c->mount(&q,&v,&info));
+        OK(snap->revert(v,second,0));
+        Entry e{};e.structure_bytes=sizeof e;
+        OK(c->stat(v,"/older",&e));REQUIRE(!e.size_bytes);
+        REQUIRE(c->stat(v,"/after-save",&e)==IFS_FS_NOT_FOUND);
+        REQUIRE(c->write(v,"/quota.user",0,"z",1)==IFS_FS_ACCESS);
+        // Leave the empty placeholder for the native guest. Its block
+        // charge must have been removed from both restored databases.
+        OK(c->unmount(v));
+        std::puts("Restored second FreeBSD newfs snapshot with both quotas PASS");
     }
     OK(c->mount(&ro,&v,&info));
     OK(c->read(v,"/large",0,out.data(),65537));REQUIRE(!std::memcmp(data.data(),out.data(),65537));

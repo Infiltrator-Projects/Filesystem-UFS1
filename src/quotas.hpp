@@ -51,6 +51,11 @@
         }
         replace_allowed=classic||(policy&4);
         const u32 options=policy&3;if(!options){identity=parsed;return ok;}
+        // During a cold restore the live name and inode can be from
+        // different generations. Bind only inside the proved saved view.
+        if(dirty&&!classic&&(retry_rows.p||restore_primary.p)){
+            restore_quotas=options;return ok;
+        }
         if(dirty||(classic&&options!=1))return unsupported;
         TRY(bind_quotas(options));identity=parsed;return ok;
     }

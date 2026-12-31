@@ -76,6 +76,40 @@ static void test_quotas(Driver&driver,u32 variant,bool wide){
         REQUIRE(blocks(accounts,0)==root_blocks&&files(groups,0)==root_files);
         OK(snap->create(v,"first",&id));u64 second=0;OK(snap->create(v,"second",&second));
         OK(snap->remove(v,second));OK(snap->remove(v,id));
+        OK(c->unmount(v));const auto starting=disk.image;OK(c->mount(&quota,&v,&info));
+        REQUIRE(files(accounts,0)==root_files&&blocks(accounts,0)==root_blocks);
+        OK(snap->create(v,"older",&id));OK(snap->create(v,"middle",&second));
+        OK(assign("/file",129,130));
+        u64 newest=0;OK(snap->create(v,"newest",&newest));OK(c->unmount(v));
+        const auto prior=disk.image;
+        for(u32 fault=0;fault<=6;fault++){
+            disk.image=prior;OK(c->mount(&quota,&v,&info));
+            if(!fault)OK(snap->revert(v,second,0));
+            else{
+                disk.fail_flush=disk.io.flushes+fault;
+                REQUIRE(snap->revert(v,second,0)==IFS_FS_IO_ERROR);
+                REQUIRE(c->unmount(v)==IFS_FS_IO_ERROR&&!disk.allocated);disk.fail_flush=0;
+                OK(c->mount(&quota,&v,&info));
+                if(fault<5)OK(snap->revert(v,second,0));
+                else{u64 fixed=0;OK(ops->repair(v,0,&fixed));REQUIRE(fixed==(fault==5?1u:0u));}
+            }
+            REQUIRE(files(accounts,7)==1&&blocks(groups,7)==charge);
+            REQUIRE(blocks(accounts,0)==root_blocks&&files(groups,0)==root_files+1);
+            REQUIRE(record(accounts,7,6*size,size)==400000060);
+            REQUIRE(c->write(v,accounts,0,"a",1)==IFS_FS_ACCESS);
+            Entry empty{sizeof(Entry)};OK(c->stat(v,"/older",&empty));REQUIRE(!empty.size_bytes);
+            OK(c->remove(v,"/older"));OK(c->unmount(v));REQUIRE(!disk.allocated);
+        }
+        disk.image=prior;OK(c->mount(&quota,&v,&info));OK(snap->revert(v,newest,0));
+        REQUIRE(files(accounts,129)==1&&files(groups,130)==1&&!files(accounts,7));
+        const auto sectors=[&](u32 rows){return ((header+rows*width+4095)/4096)*8;};
+        const auto enlarged=root_blocks+sectors(130)+sectors(131)-2*sectors(16);
+        REQUIRE(files(accounts,0)==root_files+2&&blocks(accounts,0)==enlarged);
+        REQUIRE(files(groups,0)==root_files+2&&blocks(groups,0)==enlarged);
+        OK(c->remove(v,"/older"));OK(c->remove(v,"/middle"));OK(assign("/file",7,7));
+        REQUIRE(files(accounts,0)==root_files&&blocks(accounts,0)==enlarged);
+        OK(c->unmount(v));disk.image=starting;OK(c->mount(&quota,&v,&info));
+        std::puts("Quota restore from middle and newest snapshots and six cold interruptions PASS");
         OK(c->unmount(v));OK(c->mount(&quota,&v,&info));
         REQUIRE(files(accounts,0)==root_files&&blocks(accounts,0)==root_blocks);
     }
