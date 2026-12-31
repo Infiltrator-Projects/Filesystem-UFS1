@@ -546,6 +546,7 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
 #include "berkeley-clear.hpp"
 #include "selected-super.hpp"
 #include "tunefs.hpp"
+#include "freebsd-tuning.hpp"
 #include "berkeley-limits.hpp"
 #include "handles.hpp"
 int main(int argc,char**argv){
