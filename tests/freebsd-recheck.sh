@@ -145,6 +145,26 @@ for image in returned/edited-*.img returned/replayed-*.img; do
     echo "FreeBSD verified clean remount and writes on $image"
 done
 
+for image in returned/acl-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    tunefs -p "/dev/$device" > /tmp/acl-tuning.log 2>&1
+    cat /tmp/acl-tuning.log
+    case "$image" in
+        *-posix-*) enabled=a; disabled=N ;;
+        *-nfs4-*) enabled=N; disabled=a ;;
+        *) exit 1 ;;
+    esac
+    grep -F "(-$enabled)" /tmp/acl-tuning.log | grep -E '[[:space:]]enabled[[:space:]]*$'
+    grep -F "(-$disabled)" /tmp/acl-tuning.log | grep -E '[[:space:]]disabled[[:space:]]*$'
+    tunefs -A "-$enabled" disable "/dev/$device"
+    check_clean
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    mounted=1
+    test "$(cat "$mnt/native/text")" = FreeBSD-test
+    detach
+    echo "FreeBSD tunefs read and disabled ACL mode and rechecked $image"
+done
 for image in returned/tight-*.img;do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
     check_clean

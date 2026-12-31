@@ -58,6 +58,14 @@ static void freebsd_access(Driver&d,u32 order,u32 policy){
         meta.mask|=IFS_FS_METADATA_GROUP;meta.mode=0660;meta.group=90004;
         OK(m->set(v,"/space/group",&meta));
     }
+    if(policy){
+        const u64 writes=disk.io.writes;
+        for(u32 proposed:{0u,policy==16?256u:16u}){
+            for(auto property:{"system.ufs1.features","system.ufs1.features_all"})
+                REQUIRE(m->set_xattr(v,"/",property,&proposed,4,0)==IFS_FS_BUSY);
+        }
+        REQUIRE(writes==disk.io.writes);
+    }
     OK(c->unmount(v));
     for(auto id:{"freebsd=0:0","freebsd=1:4294967295:2","freebsd=2:-1:4","freebsd=3:4:5:","bsd43=1:2:3",
                  "sysflags=2,freebsd=0:0:0","sysflags=0,freebsd=42:42:4","sysflags=0,bsd42=0:0:0"}){

@@ -42,7 +42,7 @@
         // on older copies. The inverse SUJ transition is never inferred.
         const u32 before=r32(other+1312),now=field(1312);
         return format_flags(before)&&format_flags(now)&&
-               !((before^now)&~(softdep|trim_flag|suj))&&(!(before&suj)||(now&suj));
+               !((before^now)&~(softdep|trim_flag|suj|acl_flag|nfs4_flag))&&(!(before&suj)||(now&suj));
     }
     bool tune_difference(u32 at,const u8*other)const{
         const auto off=at&~3u;
@@ -67,10 +67,19 @@
         if(field(1116)||shared_snapshot||dirty)return busy;
         const bool features=features_key(key);
         if(features){
-            // tunefs -n and -t. Never change ACL interpretation, drop a
-            // live journal or make a non-journal inode look like one.
-            const u32 desired=fs::r32(input);
-            if(!format_flags(desired)||((desired^field(1312))&~(softdep|trim_flag)))return invalid;
+            // tunefs -n, -t, -a and -N. Refuse to change a journal or
+            // reinterpret existing access, default or NFSv4 ACL stores.
+            const u32 desired=fs::r32(input),changed=desired^field(1312);
+            if(!format_flags(desired)||(changed&~(softdep|trim_flag|acl_flag|nfs4_flag)))
+                return invalid;
+            if(changed&(acl_flag|nfs4_flag)){
+                const char*keys[]={access_key,default_key,nfs4_key};
+                for(auto name:keys){
+                    Store store;const int rc=backing(name,0,store,false);
+                    if(!rc)return busy;
+                    if(rc!=missing)return rc;
+                }
+            }
         }else for(u32 k=0;k<5;k++)if(!modern_tune_value(modern_offsets[k],fs::r32(input+4*k)))return invalid;
         TRY(verify(super,sb.p,super));TRY(audit(false));
         for(u32 g=0;g<groups;g++)TRY(verify((base(g)+cblk)*F,cg(g),cgbytes));
@@ -84,7 +93,7 @@
             memcpy(image.p,prior.p,super);
             if(features){
                 const u32 old=r32(prior.p+1312);
-                const u32 mask=journalled()?trim_flag:(softdep|trim_flag);
+                const u32 mask=trim_flag|acl_flag|nfs4_flag|(journalled()?0u:softdep);
                 w32(image.p+1312,(old&~mask)|(fs::r32(input)&mask));
             }else for(u32 k=0;k<5;k++)w32(image.p+modern_offsets[k],fs::r32(input+4*k));
             if(same(prior.p,image.p,super))continue;

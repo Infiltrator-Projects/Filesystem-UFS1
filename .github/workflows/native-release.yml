@@ -105,6 +105,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/suj-snapshot.cpp -ldl -o build/suj-snapshot
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-cycle.cpp -ldl -o build/snapshot-cycle
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-space.cpp -ldl -o build/snapshot-space
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/acl-tuning.cpp -ldl -o build/acl-tuning
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/kernel-restore.cpp -ldl -o build/kernel-restore
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot.cpp -ldl -o build/snapshot
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/freebsd-salvage.cpp -ldl -o build/freebsd-salvage
@@ -126,6 +127,7 @@ jobs:
             build/group "$so" returned/snap-group.img "returned/pair-$profile.img"
             build/snapshot-cycle "$so" returned/snap.img "returned/point-$profile.img" "returned/frozen-$profile.img" "returned/restored-$profile.img"
             build/snapshot-space "$so" "returned/tight-$profile.img"
+            build/acl-tuning "$so" returned/native.img "returned/acl-posix-$profile.img" "returned/acl-nfs4-$profile.img"
             build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img" "returned/orphan-$profile.img" "returned/truncated-$profile.img" "returned/orphan-directory-$profile.img"
             build/freebsd-return "$so" returned/native.img /native/text
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
@@ -397,7 +399,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Create snapshots in subdirectories and share complete file blocks when a first plain snapshot would exceed free space. Test a 26 MB file on a 32 MB volume, writes across remounts, truncation, removal, rollback and native FreeBSD changes to shared data."
+              --notes "Freestanding Common V2 driver and offline installer. Select POSIX.1e or NFSv4 ACL flags on existing FreeBSD UFS1 volumes without ACL stores. Preserve existing ACL policy when stores exist. Check every interrupted superblock write and flush and verify both modes with FreeBSD tunefs and fsck_ffs."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
