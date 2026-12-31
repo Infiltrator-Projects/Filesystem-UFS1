@@ -551,6 +551,7 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
 #include "freebsd-tuning.hpp"
 #include "berkeley-limits.hpp"
 #include "handles.hpp"
+#include "freebsd-salvage.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
@@ -564,6 +565,11 @@ int main(int argc,char**argv){
     for(u32 variant:{1u,2u,3u,4u})handle_tests(driver,variant);
     REQUIRE(!driver.api->query_group(IFS_FS_GROUP_STREAMS,2,2));
     REQUIRE(driver.v->resize&&(driver.v->header.capabilities&IFS_FS_VOLUME_RESIZE));
+    for(u32 sector:{512u,4096u})for(u32 variant:{1u,2u})for(u32 flags:{0u,2u}){
+        Disk disk(sector,16u<<20);auto h=disk.host();
+        OK(driver.v->format(&h,variant,"SALVAGE",flags));
+        modern_salvage(driver,disk,variant==2,true);
+    }
     test_resize(driver);
     for(u32 order:{1u,2u})for(u32 features:{0u,2u,10u})freebsd_placement(driver,order,features);
     for(u32 order:{1u,2u})for(u32 features:{0u,2u,10u})summary_growth(driver,order,features);

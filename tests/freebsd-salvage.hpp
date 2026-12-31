@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "host.hpp"
+// Work on an isolated formatted image. Keep both original data extents
+// identical so that no inference about unobserved user bytes is needed.
+static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
+    auto c=d.c;auto rw=disk.host(),ro=disk.host(true),opt=rw;
+    auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
+    opt.options_format_id="ufs1";opt.options_data="salvage";opt.options_bytes=7;
+    Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    auto word=[&](const u8*p,u32 bytes=4){
+        u32 n=0;for(u32 j=0;j<bytes;j++)n|=u32(p[be?bytes-1-j:j])<<(8*j);return n;
+    };
+    auto put=[&](u8*p,u32 n,u32 bytes=4){
+        for(u32 j=0;j<bytes;j++)p[be?bytes-1-j:j]=n>>(8*j);
+    };
+    auto base=disk.image.data(),sb=base+8192;
+    const u32 F=word(sb+52),B=word(sb+48),ipg=word(sb+184),fpg=word(sb+188);
+    const u64 far=(12+B/4)*u64(B)+11;
+    auto inode=[&](u32 id){return base+(u64(id/ipg)*fpg+word(sb+16))*F+128*(id%ipg);};
+    auto page=[&](u32 id){return base+u64(word(inode(id)+40))*F;};
+    auto row=[&](u32 folder,const char*name)->u8*{
+        auto p=page(folder);
+        for(u32 off=0;off<512;){
+            const u32 size=word(p+off+4,2);REQUIRE(size>=8&&size<=512-off);
+            if(word(p+off)&&p[off+7]==std::strlen(name)&&!std::memcmp(p+off+8,name,p[off+7]))return p+off;
+            off+=size;
+        }
+        REQUIRE(false);return nullptr;
+    };
+    u64 fixed=99;
+    OK(c->mount(&rw,&v,&info));
+    OK(c->create(v,"/detached",IFS_FS_ENTRY_DIRECTORY));
+    OK(c->create(v,"/detached/sub",IFS_FS_ENTRY_DIRECTORY));
+    OK(c->create(v,"/detached/sub/proof",IFS_FS_ENTRY_FILE));
+    OK(c->write(v,"/detached/sub/proof",0,"survived",8));
+    OK(meta->symlink(v,"/short","first"));
+    for(auto name:{"/first","/second"}){
+        OK(c->create(v,name,IFS_FS_ENTRY_FILE));OK(c->write(v,name,0,"original",8));
+        OK(c->write(v,name,12*B,"single",6));OK(c->write(v,name,far,"double",6));
+    }
+    OK(meta->hardlink(v,"/first","/other"));OK(c->unmount(v));
+    const auto writes=disk.io.writes;
+    OK(c->mount(&opt,&v,&info));OK(d.v->repair(v,0,&fixed));OK(c->unmount(v));
+    REQUIRE(!fixed&&disk.io.writes==writes);
+    const u32 a=word(row(2,"first")),b=word(row(2,"second"));
+    auto edge=row(2,"detached");const u32 top=word(edge),sub=word(row(top,"sub"));
+    put(edge,0);put(page(sub),0);put(page(sub)+12,0);
+    row(2,"other")[6]=4;put(inode(a)+2,1,2);put(inode(b)+104,1);
+    std::memcpy(inode(b)+40,inode(a)+40,60);
+    sb[209]=0;sb[196]^=4;sb[1016]^=1;base[u64(word(sb+152))*F]^=1;
+    auto group=base+u64(word(sb+12))*F;
+    group[28]^=4;group[word(group+96)+word(inode(a)+40)%fpg/8]^=1u<<(word(inode(a)+40)%8);
+    const auto damaged=disk.image;
+    u32 width=0;for(u32 k=ipg*word(sb+44);k;k/=10)++width;
+    char path[96]{};std::snprintf(path,sizeof path,"/lost+found/#%0*u/sub/proof",int(width),top);
+    auto reset=[&](){std::memcpy(base,damaged.data(),damaged.size());};
+    REQUIRE(c->mount(&ro,&v,&info)!=0&&!v);
+    REQUIRE(c->mount(&rw,&v,&info)!=0&&!v);
+    // Cross-role collision and contradictory backups must fail without writes.
+    put(inode(b)+40,word(inode(top)+40));
+    REQUIRE(c->mount(&opt,&v,&info)!=0&&!v);reset();
+    base[u64(word(sb+8))*F+52]^=1;
+    REQUIRE(c->mount(&opt,&v,&info)!=0&&!v);reset();
+    OK(c->mount(&opt,&v,&info));
+    REQUIRE(d.df->recover(v,0,&fixed)==IFS_FS_UNSUPPORTED&&!fixed);
+    page(a)[17]^=1;REQUIRE(d.v->repair(v,0,&fixed)!=0&&!fixed);page(a)[17]^=1;
+    REQUIRE(disk.io.writes==writes);
+    OK(d.v->repair(v,0,&fixed));REQUIRE(fixed&&disk.io.writes==writes+fixed);
+    const u64 steps=fixed;OK(c->unmount(v));
+    auto verify=[&](){
+        OK(c->mount(&ro,&v,&info));char out[16]{};u32 got=0;
+        OK(c->read(v,path,0,out,8));REQUIRE(!std::memcmp(out,"survived",8));
+        OK(meta->readlink(v,"/short",out,sizeof out,&got));REQUIRE(got==5&&!std::memcmp(out,"first",5));
+        for(auto name:{"/first","/other","/second"}){
+            OK(c->read(v,name,0,out,8));REQUIRE(!std::memcmp(out,"original",8));
+            OK(c->read(v,name,12*B,out,6));REQUIRE(!std::memcmp(out,"single",6));
+            OK(c->read(v,name,far,out,6));REQUIRE(!std::memcmp(out,"double",6));
+        }
+        for(u32 k:{40u,88u,92u})REQUIRE(word(inode(a)+k)!=word(inode(b)+k));
+        REQUIRE(word(inode(a)+2,2)==2&&word(inode(b)+2,2)==1);
+        OK(d.v->check(v,0,&fixed));REQUIRE(!fixed);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    };
+    verify();
+    if(faults)for(bool barrier:{false,true})for(u64 j=1;j<=steps;j++){
+        reset();OK(c->mount(&opt,&v,&info));
+        if(barrier)disk.fail_flush=disk.io.flushes+j;else disk.fail_write=disk.io.writes+j;
+        REQUIRE(d.v->repair(v,0,&fixed)==IFS_FS_IO_ERROR&&!fixed);
+        REQUIRE(c->unmount(v)==IFS_FS_IO_ERROR&&!disk.allocated);disk.fail_flush=disk.fail_write=0;
+        OK(c->mount(&opt,&v,&info));OK(d.v->repair(v,0,&fixed));OK(c->unmount(v));verify();
+    }
+    std::printf("FreeBSD UFS1 sector %u big endian %u reconnected %s, cloned three shared trees, %llu cold retries PASS\n",
+        disk.sector,u32(be),path,(unsigned long long)(faults?2*steps:0));
+}

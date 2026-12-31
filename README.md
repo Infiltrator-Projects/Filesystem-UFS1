@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.90
+## C++20 Common V2 provider 1.0.91
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -218,6 +218,14 @@ For a Berkeley volume on 512-byte sectors, set the UFS1 mount option `sb=N` to t
 
 A read-only mount can use the backup even if every read of the primary fails. An exclusive mount can restore an erased primary only when every differing sector is readable and all zero. Normal operations stay blocked until explicit repair. The provider derives live counts from the cylinder groups, repeats the checks from disk, then writes and verifies each changed sector with the magic sector last. It preserves all boot bytes. Header fields lost with the primary, including the mount name and timestamp, come from the chosen backup. Conflicting layouts and indeterminate nonzero contents stop recovery. Automatic selection still requires more than one group and handles only the narrower geometry repairs described above.
 
+### Explicit FreeBSD salvage
+
+An exclusive writable host can set `options_format_id` to `ufs1` and pass the seven bytes `salvage`. On modern UFS1 without SUJ this requests a separate, preserving filesystem check. It supports either byte order and logical sectors through 4096 bytes. A successful mount with a pending plan locks ordinary file access. Only explicit VOLUME repair with flags 0 can publish the plan. An unmount before repair discards it.
+
+The planner works on a private sector image. It separates duplicate file data and indirect trees into independent copies, repairs directory types and dot entries, counts links from forward names, reconnects detached trees under `/lost+found` by inode number and rebuilds allocation maps and summaries. It preserves fast symlinks and leaves unallocated inode contents outside the namespace. It requires a complete check of the proposed result and unchanged input sectors before writing. Each changed sector is flushed and read back. After interruption, reopen with the same option to reconstruct the remaining work from disk.
+
+This option refuses cross-role claims, shared directory data, conflicting live names, unknown layouts and changes to protected inodes. It requires free staging space. Active snapshots, pending frees, journalled volumes, ACL and attribute stores, conventional quota files and vendor layouts are excluded from this repair. The destructive Berkeley `salvage,clear` option remains unavailable on FreeBSD. A normal mount retains its narrower recovery rules.
+
 ### Explicit Berkeley salvage
 
 The separate `salvage` option on an exclusive 512-byte Berkeley mount builds a repair plan in host memory. It uses the forward directory names to reconstruct parentage and dots, identifies disconnected cycles and selects the lowest inode in each cycle for reconnection. It creates or expands lost+found when required. Existing names survive collisions. An added numeric suffix distinguishes the recovered entry. It preserves observed data by making independent copies of shared file fragments and indirect blocks. If earlier damage replaced a pointer, its previous contents cannot be inferred.
@@ -270,7 +278,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.90-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.91-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

@@ -106,6 +106,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-cycle.cpp -ldl -o build/snapshot-cycle
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/kernel-restore.cpp -ldl -o build/kernel-restore
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot.cpp -ldl -o build/snapshot
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/freebsd-salvage.cpp -ldl -o build/freebsd-salvage
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/newfs-edit.cpp -ldl -o build/newfs-edit
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/freebsd-return.cpp -ldl -o build/freebsd-return
           for profile in portable aggressive;do
@@ -126,6 +127,9 @@ jobs:
             build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img" "returned/orphan-$profile.img" "returned/truncated-$profile.img" "returned/orphan-directory-$profile.img"
             build/freebsd-return "$so" returned/native.img /native/text
             build/freebsd-return "$so" returned/modified.img /directory/sub/text
+            for origin in newfs default large driver;do
+              build/freebsd-salvage "$so" "returned/soft-$origin-2.img" "returned/salvaged-$profile-$origin.img"
+            done
             build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"
             for flags in 2 10;do
               for origin in driver newfs default tail newfs-tail large trim;do
@@ -391,7 +395,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Format NetBSD FFSv1 in both byte orders and OpenBSD FFS1 in little endian with 16 KB blocks, 4 KB fragments and 16 MB groups. Check and edit provider-formatted and native images in each guest, then verify their contents on remount."
+              --notes "Freestanding Common V2 driver and offline installer. Opt in to preserving FreeBSD UFS1 salvage without SUJ. Reconnect lost directories, split duplicate data and indirect trees, rebuild links and storage maps and retry interrupted repairs. Test both byte orders and return recovered media to FreeBSD for fsck, kernel edits and cold remount."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

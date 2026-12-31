@@ -56,6 +56,34 @@ for profile in portable aggressive;do
     echo "FreeBSD checked $profile growth, 70 MB allocation and triple-indirect data"
     detach
 done
+for image in returned/salvaged-*.img; do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_salvage(){
+        fsck_ffs -f -n "/dev/$device" > /tmp/check.log 2>&1 || { cat /tmp/check.log; exit 1; }
+        cat /tmp/check.log
+        if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX[?]|REBUILD[?]|ADJUST[?]|CORRECT[?]|MISSING|UNALLOCATED|UNREFERENCED|DUPLICATE|WRONG' /tmp/check.log;then exit 1;fi
+    }
+    check_salvage
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(cat "$mnt"/lost+found/#*/sub/proof)" = survived
+    test "$(cat "$mnt/locked")" = keep
+    test -p "$mnt/pipe"
+    test "$(stat -f '%i' "$mnt/first")" = "$(stat -f '%i' "$mnt/other")"
+    test "$(stat -f '%i' "$mnt/first")" != "$(stat -f '%i' "$mnt/second")"
+    test "$(tail -c 6 "$mnt/first")" = double
+    test "$(tail -c 6 "$mnt/second")" = double
+    printf checked > "$mnt/other"
+    test "$(cat "$mnt/short")" = checked
+    test "$(head -c 8 "$mnt/second")" = original
+    umount "$mnt"; mounted=0
+    check_salvage
+    mount -t ufs -o ro "/dev/$device" "$mnt"; mounted=1
+    test "$(cat "$mnt/first")" = checked
+    test "$(tail -c 6 "$mnt/second")" = double
+    detach
+    echo "FreeBSD native fsck, recovered directory, private data after kernel truncation and cold remount $image PASS"
+done
 for image in returned/edited-*.img returned/replayed-*.img; do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
     check_clean(){

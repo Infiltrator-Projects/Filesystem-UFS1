@@ -22,11 +22,11 @@
     u64 journal_epoch=0;
     bool journalled()const{return !classic&&(field(1312)&suj);}
 #include "berkeley.hpp"
-    bool editable(bool retry=false)const{
+    bool editable(bool retry=false,bool offline_rebuild=false)const{
         if(classic)return original_geometry();
         const u32 features=field(1312)&~(growth_pending()?needs_fsck:0u);
         if(!format_flags(features)||(field(1216)&&!(dirty&&journalled())))return false;
-        if((features&softdep)&&dirty&&!journalled()&&
+        if(!offline_rebuild&&(features&softdep)&&dirty&&!journalled()&&
            (!r64(sb.p+1208)||r64(sb.p+1208)>INT64_MAX))return false;
         if((r64(sb.p+1104)||field(1112))&&!(dirty&&(features&softdep)))return false;
         for(u32 off=1116;off<1196;off+=4){

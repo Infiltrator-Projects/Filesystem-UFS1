@@ -179,21 +179,22 @@ struct Volume : Session {
             const u64 blocks=r64(sb.p+1016),frags=r64(sb.p+1032);
             if(blocks>total/R||frags>total||free!=blocks*R+frags)return corrupt;
         }else if(requested)return unsupported;
-        if(vendor!=netbsd&&!layout_only&&!dirty&&free!=u64(field(196))*R+field(204)&&(!original||readonly(h)))return corrupt;
+        if(vendor!=netbsd&&!layout_only&&option!=8&&!dirty&&free!=u64(field(196))*R+field(204)&&(!original||readonly(h)))return corrupt;
         const bool early=!be&&old_positions(sb.p+1320)&&early_geometry(sb.p);
         info={sizeof(Info),be?2u:early?berkeley:1u,255,B,u64(total)*F,free*F};
         if(!classic){memcpy(label,sb.p+680,32);label[32]=0;}
         else label[0]=0;
         if((original||vendor)&&readonly(h)&&!layout_only)TRY(audit(false));
         if(!readonly(h)){
+            if(!classic&&(option==8||option==72)&&!salvage_layout())return unsupported;
             if(!classic&&dirty&&field(1116)&&!validated_copy){
                 const int rc=restored_header(restore_primary);
                 if(rc!=corrupt&&rc!=unsupported&&rc!=missing)return rc;
                 restore_primary.reset();
                 return open_restore_source();
             }
-            if(!editable())return denied;
-            if(layout_only)return original?ok:unsupported;
+            if(!editable(false,(option==8||layout_only)&&salvage_layout()))return denied;
+            if(layout_only)return original||(!validated_copy&&salvage_layout())?ok:unsupported;
             if(option==8||option==72)return start_salvage(option==72);
             TRY(audit(dirty,false,original,prior_restore));
         }

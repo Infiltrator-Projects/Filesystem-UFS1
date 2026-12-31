@@ -1,5 +1,5 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
-    // An opt-in, offline, preserving fsck for Berkeley FFS. Ordinary
+    // An opt-in, offline, preserving fsck for Berkeley and FreeBSD FFS. Ordinary
     // mounts and automatic preen never select an owner for shared data.
     // The sandbox contains the exact sectors read during reconstruction,
     // including indirect blocks, plus just the sectors that would change.
@@ -38,7 +38,7 @@
                 if(!i){
                     TRY(reserve<Input>(inputs,reads));
                     auto&entry=input(reads);
-                    if(source->read_at(source->context,pos,entry.bytes,512))return io;
+                    if(ifs_fs_host_read_bytes_v2(source,pos,entry.bytes,512))return io;
                     entry.pos=pos;entry.chain=root;entry.output=0;root=i=++reads;
                 }
                 auto&entry=input(i-1);
@@ -77,7 +77,7 @@
             for(u32 i=0;i<reads;i++){
                 if(cancelled(*source))return busy;
                 auto&r=input(i);
-                if(source->read_at(source->context,r.pos,page,512))return io;
+                if(ifs_fs_host_read_bytes_v2(source,r.pos,page,512))return io;
                 if(!same(r.bytes,page,512))return corrupt;
             }
             return ok;
@@ -161,6 +161,8 @@
         for(u32 i=2;i<slots();i++){
             if(cancelled(h))return busy;
             auto p=s.table.p+128ull*i;
+            // FreeBSD may retain data in a free inode. Never resurrect it.
+            if(!classic&&!bit(s.inodes.p,i))continue;
             const auto type=r16(p)&0170000;
             if(!type){
                 // Only clear incomplete, untyped inodes with no payload,
@@ -173,15 +175,21 @@
                 mark(s.inodes.p,i,false);continue;
             }
             mark(s.inodes.p,i,true);
-            if(r32(p+100)||r64(p+8)>INT32_MAX)return corrupt;
-            if(type==0020000||type==0060000||type==0140000){
+            const u32 flags=r32(p+100);
+            if(classic?(flags||r64(p+8)>INT32_MAX):r64(p+8)>r64(sb.p+1328))return corrupt;
+            if(!classic&&(flags&~known_flags||flags&snapshot_flag))return unsupported;
+            if(type==0020000||type==0060000||type==0140000||(!classic&&type==0010000)){
                 if(r64(p+8))return corrupt;
-                for(u32 j=type==0140000?40:44;j<100;j+=4)if(r32(p+j))return corrupt;
+                for(u32 j=(type==0140000||type==0010000)?40:44;j<100;j+=4)if(r32(p+j))return corrupt;
                 w32(p+104,0);continue;
             }
             if(type!=0100000&&type!=0040000&&type!=0120000)return unsupported;
             const u64 bytes=r64(p+8);
             if(type==0120000&&(!bytes||bytes>=1024))return corrupt;
+            if(!classic&&type==0120000&&bytes<60){
+                if(r32(p+104))return corrupt;
+                continue;
+            }
             if(type==0040000&&(!bytes||bytes>max_directory))return corrupt;
             u64 blocks=0,leaves=0;
             auto own=[&](u32 f,u32 count,u8 role){
@@ -197,7 +205,7 @@
             TRY(allocated_tree(p,bytes,[&](u8*ptr,u64 j){
                 leaves++;return own(r32(ptr),fragments(bytes,j),type==0040000?3:2);
             },[&](u8*ptr,u8*){return own(r32(ptr),R,4);}));
-            if(blocks>INT32_MAX||(type!=0100000&&leaves!=ceildiv(bytes,B)))return corrupt;
+            if(blocks>(classic?u64(INT32_MAX):u64(UINT32_MAX))||(type!=0100000&&leaves!=ceildiv(bytes,B)))return corrupt;
             w32(p+104,blocks);
         }
         mark(s.inodes.p,0,true);mark(s.inodes.p,1,true);
@@ -210,8 +218,10 @@
     int split_claims(Stage&s){
         Buffer seen;TRY(seen.alloc(h,ceildiv(total,8)));
         for(u32 i=2;i<slots();i++){
+            if(!bit(s.inodes.p,i))continue;
             const auto p=s.table.p+128ull*i;
             const auto type=r16(p)&0170000;
+            if(!classic&&type==0120000&&r64(p+8)<60)continue;
             if(type!=0100000&&type!=0120000&&type!=0040000)continue;
             const u64 bytes=r64(p+8),fan=B/4;
             auto visit=[&](auto&self,u8*ptr,u64 start,u64 span,u32 level)->int{
@@ -258,7 +268,7 @@
         u32 count=0,lost=0,width=0;
         for(u32 i=slots();i;i/=10)++width;
         for(u32 i=2;i<slots();i++){
-            v[i].folder=(r16(s.table.p+128ull*i)&0170000)==0040000;
+            v[i].folder=bit(s.inodes.p,i)&&(r16(s.table.p+128ull*i)&0170000)==0040000;
             v[i].links=v[i].folder?2:0;
         }
         if(!v[2].folder)return corrupt;
@@ -282,11 +292,12 @@
             if(v[d].last)entry(v[d].last).next=count;
             else v[d].first=count;
             v[d].last=count;
+            const u32 ceiling=classic?32767:65500;
             if(v[i].folder){
                 if(v[i].parent)return corrupt;
                 v[i].parent=d;v[i].incoming=count;
-                if(++v[d].links>32767)return full;
-            }else if(++v[i].links>32767)return full;
+                if(++v[d].links>ceiling)return full;
+            }else if(++v[i].links>ceiling)return full;
             return ok;
         };
         TRY(page.alloc(h,512,false));
@@ -306,7 +317,7 @@
                         v[d].changed=true;break;
                     }
                     auto row=page.p+k;
-                    const u32 i=r32(row),n=r16(row+6);
+                    const u32 i=r32(row),n=classic?r16(row+6):row[7];
                     u32 span=r16(row+4);
                     if(span<8||span%4||span>512-k){
                         // The first two slots have fixed positions. For
@@ -336,6 +347,12 @@
                     }
                     char name[256];memcpy(name,row+8,n);name[n]=0;
                     if(row[8+n])v[d].changed=true;
+                    if(!classic){
+                        const bool pair=equal(name,".")||equal(name,"..");
+                        if(pair?row[6]!=4:(i<slots()&&row[6]!=(r16(s.table.p+128ull*i)>>12)))v[d].changed=true;
+                        if(d==2&&(equal(name,"quota.user")||equal(name,"quota.group")||
+                           equal(name,".sujournal")||equal(name,".attribute")))return unsupported;
+                    }
                     if(equal(name,".")){
                         if(dot||off+k||i!=d||span!=12)v[d].changed=true;
                         dot=true;
@@ -379,10 +396,35 @@
             v[i].attach=true;need=true;
         }
         u32 added=0;
+        // Recover a published destination whose root link was interrupted.
+        // Only a unique private, root-owned directory containing exactly
+        // the decimal recovery name for each child can serve that role.
+        if(need&&!lost&&!classic)for(u32 i=3;i<slots();i++){
+            auto p=s.table.p+128ull*i;
+            if(!v[i].folder||!v[i].attach||v[i].old_parent!=2||!v[i].first||
+               r16(p)!=0040700||r32(p+112)||r32(p+116))continue;
+            bool match=true;
+            for(u32 k=v[i].first;k&&match;k=entry(k).next){
+                const auto&e=entry(k);u32 number=e.child;
+                if(!number||e.name[0]!='#'||len(e.name)!=width+1){match=false;break;}
+                for(u32 j=width;j;j--,number/=10)if(e.name[j]!=char('0'+number%10))match=false;
+            }
+            if(match){if(added)return corrupt;added=i;}
+        }
+        if(added){
+            lost=added;v[lost].attach=false;v[2].changed=true;added=0;
+            TRY(insert(2,lost,"lost+found"));
+        }
         if(need&&!lost){
             for(u32 i=3;i<slots();i++)if(!bit(s.inodes.p,i)&&!v[i].stale){lost=i;break;}
             if(!lost)return full;
-            auto p=s.table.p+128ull*lost;memset(p,0,108);w16(p,0040755);
+            auto p=s.table.p+128ull*lost;
+            if(classic){memset(p,0,108);w16(p,0040755);}
+            else{
+                const u32 gen=r32(p+108)+1;
+                memset(p,0,128);w16(p,0040700);w32(p+108,gen?gen:1);
+                for(u32 j=16;j<=32;j+=8)w32(p+j,field(32));
+            }
             mark(s.inodes.p,lost,true);
             v[lost].folder=v[lost].changed=v[2].changed=true;v[lost].links=2;
             TRY(insert(2,lost,"lost+found"));added=lost;
@@ -417,7 +459,7 @@
                         at=align(at,512);
                     }
                     if(at+bytes>max_directory)return full;
-                    if(pass)directory_record(packed.p+at,child,name,bytes,0);
+                    if(pass)directory_record(packed.p+at,child,name,bytes,r16(s.table.p+128ull*child)>>12);
                     last=at;at+=bytes;return ok;
                 };
                 TRY(append(d,"."));TRY(append(v[d].parent,".."));
@@ -431,32 +473,69 @@
         // Publish an interrupted cycle cut before linking its new root.
         // Install a new destination before advertising it in root.
         TRY(flush());
-        auto install=[&](u32 i){return write(ipos(i),s.table.p+128ull*i,128);};
+        auto install=[&](u32 i){
+            auto p=s.table.p+128ull*i;
+            if(!classic&&(r32(p+100)&(immutable|append_only|no_unlink))){
+                u8 original[128];TRY(read(ipos(i),original,128));
+                if(!same(original,p,128)||v[i].attach)return denied;
+                return ok;
+            }
+            return write(ipos(i),p,128);
+        };
         for(u32 i=3;i<slots();i++)if(i!=lost)TRY(install(i));
         // The native first choice, inode 3, shares its sector with
         // root. Publish both pointers in the same transfer in that case.
-        if(added==3)return write(ipos(2),s.table.p+256,256);
+        if(classic&&added==3)return write(ipos(2),s.table.p+256,256);
         if(lost)TRY(install(lost));
+        if(!classic&&added){
+            const u32 group=added/ipg,local=added%ipg;
+            auto bitset=used(group);mark(bitset,local,true);
+            TRY(write((base(group)+cblk)*F+u64(bitset-cg(group))+local/8,bitset+local/8,1));
+        }
         if(added)TRY(flush());
         TRY(install(2));return flush();
     }
-    int plan_berkeley(bool clear){
+    bool salvage_layout()const{
+        return !classic&&!vendor&&!journalled()&&!field(1116)&&!growth_pending()&&
+            !r64(sb.p+1104)&&!field(1112)&&!field(1216)&&!(field(1312)&(acl_flag|nfs4_flag));
+    }
+    int plan_salvage(bool clear){
+        if(!classic){
+            if(!salvage_layout()||clear)return unsupported;
+            if(!dirty){
+                const int rc=check();if(!rc)return ok;
+                if(rc!=corrupt)return rc;
+            }
+            // Mark the primary before any published change. A restart
+            // must not let a normal reader observe an incomplete plan.
+            TRY(publish(false,true));
+        }
         Stage s;Buffer roles;
         TRY(prepare(s));TRY(survey(s,roles,false,clear));
         TRY(split_claims(s));TRY(repair_names(s,clear));
         TRY(survey(s,roles,true));
         for(u32 g=0;g<groups;g++)memcpy(used(g),s.inodes.p+g*(ipg/8),ipg/8);
-        scatter(s.map.p);TRY(count_directories(s.table.p));TRY(counts());TRY(publish(true,true));
+        scatter(s.map.p);TRY(count_directories(s.table.p));TRY(counts());
+        if(!classic){
+            // Preserve each alternate's address, tunables and geometry.
+            // The final independent audit will reject mismatched copies.
+            for(u32 g=0;g<groups;g++){
+                const u64 pos=(base(g)+sblk)*F+209;
+                u8 clean=0;TRY(read(pos,&clean,1));if(clean>1)return corrupt;
+                if(!clean){clean=1;TRY(write(pos,&clean,1));}
+            }
+        }
+        TRY(publish(true,true));
         // Require a fresh, strict, read-only mount of all proposed bytes.
         return check();
     }
     int start_salvage(bool clear){
-        if(!classic||be||h.logical_sector_bytes!=512)return unsupported;
+        if(classic?(be||h.logical_sector_bytes!=512):(!salvage_layout()||clear||h.logical_sector_bytes>4096))return unsupported;
         auto sandbox=trial.shadow(h);Volume candidate(sandbox);
         TRY(candidate.open(nullptr,false,true));
-        if(!candidate.classic||!same(sb.p,candidate.sb.p,super)||
+        if(candidate.classic!=classic||!same(sb.p,candidate.sb.p,super)||
            cgs.size!=candidate.cgs.size||!same(cgs.p,candidate.cgs.p,cgs.size))return corrupt;
-        const int rc=candidate.plan_berkeley(clear);
+        const int rc=candidate.plan_salvage(clear);
         if(rc)return trial.error?trial.error:rc;
         dirty=trial.writes!=0;
         if(!dirty)trial.clear();
