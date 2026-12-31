@@ -911,7 +911,7 @@
     struct Stage {
         Buffer table,map,inodes,retire,small_root,snapshot_pages,rotors;
         u32 group=0,free_blocks=0,created_group=UINT32_MAX;
-        bool created_dir=false;
+        bool created_dir=false,retained_shares=false;
         u32 retain_inode=0,release_inode=0;
         bool quota_edit=false;
         u32 limit_file=0,limit_owner=0;const u8*limits=nullptr;
@@ -1005,7 +1005,7 @@
         if(s.release_inode)--held_unlinked;
         TRY(publish(true,false));TRY(publish(true,true));
         for(auto&q:quotas)if(q.ino)q.bytes=r64(s.table.p+128ull*q.ino+8);
-        shared_snapshot=failed=false;return ok;
+        shared_snapshot=s.retained_shares;failed=false;return ok;
     }
     // Berkeley keeps a reserved word after each signed second. FreeBSD
     // uses that word for nanoseconds and the seconds field is unsigned.

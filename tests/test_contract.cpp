@@ -3,6 +3,7 @@
 #include "host.hpp"
 #include <algorithm>
 #include "maintenance.hpp"
+#include "snapshot-space.hpp"
 static constexpr char file[]="/PROOF.BIN";
 static u64 get(const u8*p,unsigned n){
     u64 v=0;while(n)v=(v<<8)|p[--n];return v;
@@ -639,8 +640,10 @@ int main(int argc,char**argv){
         REQUIRE(api->query_group(i,2,2)==g&&api->query_group(i,1,3)==g);
     }
     for(u32 variant:{13u,14u})interrupted_berkeley(driver,variant);
-    for(u32 variant:{1u,2u})for(u32 sector:{512u,4096u})
+    for(u32 variant:{1u,2u})for(u32 sector:{512u,4096u}){
+        snapshot_space(driver,variant,sector);
         for(u32 flags:{0u,10u})interrupted_restore(driver,variant,sector,flags);
+    }
     auto f=(const IfsFsFormatProfileOpsV2*)ifs_fs_group_v2(api,9);
     IfsFsFormatProfileV2 p{};p.structure_bytes=sizeof p;
     REQUIRE(f);OK(f->get_default(&p));REQUIRE(ifs_fs_format_profile_v2_valid(&p));

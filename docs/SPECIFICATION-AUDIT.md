@@ -179,7 +179,7 @@ Compare ffs_snapshot.c, the on-disk snapshot list and mksnap_ffs. Physical saved
 | S-06 | Native | Journal and snapshot | Rebuild the protected empty journal when restoring a saved SUJ view and return it for a native mount. | [suj-snapshot.cpp](../tests/suj-snapshot.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
 | S-07 | Tested | Interrupted restore | Retain source pages through publication and retry the same selection after six barriers and five transfer failures on kernel snapshots. | [kernel-restore.cpp](../tests/kernel-restore.cpp) |
 | S-08 | Tested | Final superblock recovery | Revalidate copies and rebuilt state after retiring the retained sector. Require an explicit repair for this state. | [test_contract.cpp](../tests/test_contract.cpp) |
-| S-09 | Partial | Allocation and low-space behaviour | Eager copies can require more space than kernel copy-on-write. Near-full creation, arbitrary locations and lazy sharing parity remain open. | [snapshots.hpp](../src/snapshots.hpp) |
+| S-09 | Partial | Allocation and low-space behaviour | Create in existing subdirectories. Fit a 26 MB file and its snapshot on a 32 MB volume. Keep complete data blocks shared, retire 16 MB in place and test removal and rollback in both byte orders. FreeBSD checks a kernel write to shared data. Multiple views, SUJ and quota accounting can still need eager copies. | [snapshots.hpp](../src/snapshots.hpp), [space](../tests/snapshot-space.hpp), [FreeBSD](../tests/freebsd-recheck.sh) |
 | S-10 | Partial | Live snapshot concurrency | Offline exclusive operations cannot demonstrate native concurrent writer and unlink semantics. | [snapshots.hpp](../src/snapshots.hpp) |
 
 ## Boot and limits of operating-system qualification

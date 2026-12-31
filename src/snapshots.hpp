@@ -1,22 +1,43 @@
-    // Offline snapshots save all allocated blocks eagerly. A hole at the
-    // time of creation has the native BLK_NOCOPY marker. No private log or
-    // host callback is needed when a subsequent edit changes a live block.
     bool shared_snapshot=false;
-    // On the first offline edit of a kernel snapshot, freeze every
-    // still-live pointer. New blocks and modified indirect paths are
-    // private until the same commit that publishes the live edit.
+    // Mark only complete blocks of regular files in the audited original
+    // image. Never share metadata, fragments, indirect pages or snapshots.
+    // The normal writer stages replacement data in free space and retires
+    // the old blocks. In-place overwrites stay disabled while a view shares.
+    int shareable_data(Buffer&eligible,u8*original)const{
+        TRY(eligible.alloc(h,ceildiv(ceildiv(total,R),8)));
+        for(u32 i=3;i<slots();i++)if(allocated(i)&&i!=journal&&!quota_inode(i)){
+            if(cancelled(h))return busy;
+            auto p=original+128ull*i;
+            if((r16(p)&0170000)!=0100000||r32(p+100)&snapshot_flag)continue;
+            const u64 bytes=r64(p+8);
+            TRY(allocated_tree(p,bytes,[&](u8*ptr,u64 j){
+                const u32 f=r32(ptr);
+                if(j<bytes/B&&f>=first_data()&&f%R==0&&f<=total-R)
+                    mark(eligible.p,f/R,true);
+                return ok;
+            },[](u8*,u8*){return ok;}));
+        }
+        return ok;
+    }
+    // A single plain snapshot can retain shared data or take ownership
+    // of a complete retired block. Materialise all other live pointers
+    // before publishing changes, including for quota and journal volumes.
     int freeze_snapshot(Stage&s){
         if(!shared_snapshot)return ok;
         // The oldest snapshots own the blocks that later views mark
         // BLK_SNAP. Visit in time order so a displaced indirect block
         // becomes BLK_NOCOPY in every younger snapshot, including a
         // new view staged in this transaction.
+        Buffer eligible;
+        if(!field(1120)&&!journalled()&&!accounting_enabled()){
+            Buffer original;TRY(table(original));TRY(shareable_data(eligible,original.p));
+        }
         u64 cursor=align(first_data(),R);
         for(u32 pos=1116;pos<1196&&field(pos);pos+=4)
-            TRY(freeze_one(s,field(pos),cursor));
+            TRY(freeze_one(s,field(pos),cursor,eligible.p));
         return ok;
     }
-    int freeze_one(Stage&s,u32 ino,u64&cursor){
+    int freeze_one(Stage&s,u32 ino,u64&cursor,const u8*eligible){
         if(ino<3||ino>=slots()||!bit(s.inodes.p,ino))return corrupt;
         const bool fresh=!allocated(ino);
         u8*p=s.table.p+128ull*ino;
@@ -46,6 +67,18 @@
                 if(f)return ok;
                 if(fresh||j>=blocks)return corrupt;
                 if(cancelled(h))return busy;
+                if(eligible&&bit(eligible,j)){
+                    const u32 at=j*R;
+                    const bool released=bit(s.retire.p,at);
+                    for(u32 k=0;k<R;k++)
+                        if(bit(s.map.p,at+k)||bit(s.retire.p,at+k)!=released)return corrupt;
+                    if(!released){s.retained_shares=true;return ok;}
+                    // FreeBSD accepts a self-addressed snapshot leaf. The
+                    // bytes stay put. Only the owning inode changes.
+                    stored+=B/512;if(stored>UINT32_MAX)return full;
+                    for(u32 k=0;k<R;k++)mark(s.retire.p,at+k,false);
+                    w32(ptr,at);changed=true;return ok;
+                }
                 const u32 amount=min(B,u64(total)*F-j*B);
                 if(amount<B)memset(data.p+amount,0,B-amount);
                 TRY(read(j*B,data.p,amount));
@@ -77,15 +110,27 @@
         u32 slot=1116;
         while(slot<1196&&field(slot))slot+=4;
         if(slot==1196)return full;
-        char path[258]="/";u32 n=0;
-        if(*label=='/')++label;
-        while(label[n]){
-            if(n>=255||label[n]=='/')return invalid;
-            path[n+1]=label[n];++n;
+        // A bare label denotes a root entry. An absolute path can
+        // select any existing user directory. Use ordinary lookup for
+        // every component, including the final missing name.
+        char root_path[258]="/";
+        const char*path=label;
+        if(*path!='/'){
+            u32 n=0;
+            while(label[n]){
+                if(n>=255||label[n]=='/')return invalid;
+                root_path[n+1]=label[n];++n;
+            }
+            path=root_path;
         }
-        if(!n||equal(label,".")||equal(label,".."))return invalid;
-        Node other;int rc=find(path,other);
+        if(!path[1])return invalid;
+        if(internal_path(path))return denied;
+        const char*leaf=path+1;
+        for(const char*t=leaf;*t;t++)if(*t=='/')leaf=t+1;
+        Node other;u32 parent=0;int rc=find(path,other,&parent);
         if(rc!=missing)return rc?rc:exists;
+        Node folder;TRY(node(parent,"",folder));
+        if(folder.type!=dir||folder.attrs&(immutable|append_only))return denied;
         TRY(audit(false));Stage s;TRY(prepare(s));
         u32 ino=3;while(ino<slots()&&bit(s.inodes.p,ino))++ino;
         if(ino==slots())return full;
@@ -154,17 +199,41 @@
             if(!(j%4096)&&cancelled(h))return busy;
             if(needed(j))++stored;
         }
+        // Compare the complete eager tree with space available in
+        // aligned blocks. Indirect pages and the tail must be private.
+        auto hint_blocks=[&](u64 copies){
+            u64 n=1;
+            while(ceildiv(8*(1+copies+n),B)>n)n=ceildiv(8*(1+copies+n),B);
+            return n;
+        };
+        Buffer eligible;
+        if(!projected&&!accounting_enabled()){
+            const u64 hints=hint_blocks(stored);
+            u64 required=stored+hints+1; // allow a replacement root block
+            u64 left=blocks+hints>12?blocks+hints-12:0,span=fan;
+            for(u32 depth=1;depth<=3&&left;depth++,span*=fan){
+                const u64 count=min(left,span);left-=count;
+                for(u64 step=fan;step<=span;step*=fan)required+=ceildiv(count,step);
+            }
+            if(required>s.free_blocks){
+                TRY(shareable_data(eligible,s.table.p));
+                for(u32 j=0;j<blocks;j++)if(bit(eligible.p,j)){
+                    if(!needed(j)||!stored)return corrupt;
+                    --stored;s.retained_shares=true;
+                }
+            }
+        }
+        auto shared=[&](u32 j){return eligible.p&&bit(eligible.p,j);};
         // The final list is a sorted array of 64-bit logical block
         // numbers, prefixed with its own length (including the count).
-        u64 tail=1;
-        while(ceildiv(8*(1+stored+tail),B)>tail)tail=ceildiv(8*(1+stored+tail),B);
+        const u64 tail=hint_blocks(stored);
         const u64 end=blocks+tail;
         if(end*B>r64(sb.p+1328)||(stored+tail)*(B/512)>UINT32_MAX||
            end>12+u64(fan)*(1+u64(fan)*(1+fan)))return full;
         Buffer hints,scratch;
         TRY(hints.alloc(h,tail*B));TRY(scratch.alloc(h,B));
         w64(hints.p,stored+tail+1);u64 next=1;
-        for(u32 j=0;j<blocks;j++)if(needed(j))w64(hints.p+8*next++,j);
+        for(u32 j=0;j<blocks;j++)if(needed(j)&&!shared(j))w64(hints.p+8*next++,j);
         for(u64 j=blocks;j<end;j++)w64(hints.p+8*next++,j);
         u64 cursor=align(first_data(),R),used_blocks=0;
         auto save_block=[&](u8*ptr,const u8*data){
@@ -188,6 +257,7 @@
                 return save_block(ptr,page.p);
             }
             if(index>=blocks)return save_block(ptr,hints.p+(index-blocks)*B);
+            if(shared(index)){w32(ptr,0);return ok;}
             if(!needed(index)){
                 // A previous snapshot owns BLK_SNAP blocks in the live
                 // volume. BLK_NOCOPY denotes an ordinary free block.
@@ -205,7 +275,7 @@
             TRY(save(save,p+84+4*level,at,span,level));
         if(used_blocks*(B/512)>UINT32_MAX)return full;
         w64(p+8,end*B);w32(p+104,used_blocks*(B/512));
-        TRY(names(s,2,nullptr,ino,label));w32(sb.p+slot,ino);
+        TRY(names(s,parent,nullptr,ino,leaf));w32(sb.p+slot,ino);
         rc=commit(s,false);
         if(rc){if(!failed)w32(sb.p+slot,0);return rc;}
         *id=ino;return ok;
@@ -282,7 +352,6 @@
             for(u32 k=last;k>slot;k-=4)w32(sb.p+k,field(k-4));
             w32(sb.p+slot,id);
         }
-        if(!rc)shared_snapshot=false;
         return rc;
     }
     // The primary can still name the old snapshots when a cold restart

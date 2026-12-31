@@ -145,6 +145,36 @@ for image in returned/edited-*.img returned/replayed-*.img; do
     echo "FreeBSD verified clean remount and writes on $image"
 done
 
+for image in returned/tight-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(stat -f '%z' "$mnt/large")" = 10485760
+    test "$(head -c 8 "$mnt/large")" = MODIFIED
+    # Change one block that was still shared when the provider closed.
+    printf KERNELIO | dd of="$mnt/large" bs=8 seek=131072 conv=notrunc
+    sync
+    test "$(dd if="$mnt/large" bs=8 skip=131072 count=1 2>/dev/null)" = KERNELIO
+    dd if="$mnt/saved/point" of=/tmp/tight-ufs1.img bs=1m count=32
+    rm "$mnt/saved/point"
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    device=$(mdconfig -a -t vnode -f /tmp/tight-ufs1.img -o readonly)
+    check_clean
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    mounted=1
+    test "$(stat -f '%z' "$mnt/large")" = 27262976
+    test "$(head -c 8 "$mnt/large")" = ORIGINAL
+    test "$(dd if="$mnt/large" bs=8 skip=131072 count=1 2>/dev/null)" = SHAREDIT
+    test "$(tail -c 8 "$mnt/large")" = ORIGTAIL
+    test ! -e "$mnt/saved/point"
+    detach
+    rm /tmp/tight-ufs1.img
+    echo "FreeBSD verified low-space snapshot, shared kernel write and 16 MB of retained data on $image"
+done
 for image in returned/point-*.img;do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
     check_clean
