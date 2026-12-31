@@ -125,6 +125,17 @@ struct Buffer {
     Buffer&operator=(const Buffer&)=delete;
     void reset(){if(p)owner->release(owner->context,p);p=nullptr;size=0;}
     ~Buffer(){reset();}
+    // Grow only with the live entries. Allocation failure preserves the
+    // previous bytes so that callers can abandon the entire operation.
+    int reserve(const Host&h,size_t needed,size_t ceiling){
+        if(needed>ceiling)return full;
+        if(needed<=size)return ok;
+        Buffer next;
+        TRY(next.alloc(h,min(ceiling,max(4096,max(2ull*size,needed)))));
+        if(size)memcpy(next.p,p,size);
+        reset();owner=next.owner;size=next.size;p=next.p;next.p=nullptr;
+        return ok;
+    }
     int alloc(const Host&h,size_t n,bool clear=true){
         if(!n)return invalid;
         if(size!=n){

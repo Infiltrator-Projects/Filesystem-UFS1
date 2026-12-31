@@ -60,6 +60,9 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/historical.cpp -ldl -o build/historical
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/limits.cpp -ldl -o build/limits
           build/limits "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/directory-limit.cpp -ldl -o build/directory-limit
+          build/directory-limit "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so"
+          build/directory-limit "$RUNNER_TEMP/aggressive/System/Filesystems/UFS1.so"
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/attributes.cpp -ldl -o build/attributes
           for profile in portable aggressive;do
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
@@ -404,7 +407,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Initialise and retire unused extended attribute stores. Report short writes through file handles on a full disk. Separate duplicate blocks through triple indirection, with 400 cold recovery trials and native FreeBSD verification."
+              --notes "Freestanding Common V2 driver and offline installer. Check and compact mostly vacant maximum-size directories without allocating buffers for vacant records. Report short writes at user and group limits. Exercise both byte orders, six quota layouts and cold remounts."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

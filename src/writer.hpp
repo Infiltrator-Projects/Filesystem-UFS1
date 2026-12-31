@@ -508,25 +508,39 @@
             u32 d=order[head];
             Node folder;TRY(node(d,"/",folder));
             if(folder.type!=dir||!folder.size||folder.size>max_directory)return corrupt;
-            // Each live name costs at least twelve directory bytes. Keep
-            // the name table below half full and compare on collisions.
-            u32 count=0,capacity=1;
-            while(capacity<folder.size/6)capacity*=2;
-            TRY(names.alloc(h,folder.size,false));TRY(buckets.alloc(h,u64(capacity)*4));
-            auto indices=(u32*)buckets.p;
+            // A sparse directory's length is not a useful estimate of
+            // live entries. Double the index only at half occupancy.
+            u32 count=0,used_names=0,capacity=16;
+            TRY(buckets.alloc(h,u64(capacity)*4));
+            auto hash_name=[](const char*name){
+                u32 hash=2166136261u;
+                for(auto p=name;*p;++p)hash=(hash^u8(*p))*16777619u;
+                return hash;
+            };
             TRY(entries(folder,[&](u32 i,const char*name){
                 if(d==2&&journalled()&&equal(name,".sujournal"))journal=i;
                 if(observed&&d==2&&equal(name,"lost+found"))lost=i;
-                u32 hash=2166136261u;
-                for(auto p=name;*p;++p)hash=(hash^u8(*p))*16777619u;
-                u32 k=hash&(capacity-1);
+                if(used_names==capacity/2){
+                    capacity*=2;
+                    TRY(buckets.alloc(h,u64(capacity)*4));
+                    auto next=(u32*)buckets.p;
+                    for(u32 off=0;off<count;){
+                        const auto key=(const char*)names.p+off;
+                        u32 j=hash_name(key)&(capacity-1);
+                        while(next[j])j=(j+1)&(capacity-1);
+                        next[j]=off+1;off+=len(key)+1;
+                    }
+                }
+                auto indices=(u32*)buckets.p;
+                u32 k=hash_name(name)&(capacity-1);
                 while(indices[k]){
                     if(equal((const char*)names.p+indices[k]-1,name))return corrupt;
                     k=(k+1)&(capacity-1);
                 }
                 const u32 size=len(name)+1;
-                if(count+size>names.size)return corrupt;
-                indices[k]=count+1;
+                if(count+size>folder.size)return corrupt;
+                TRY(names.reserve(h,count+size,folder.size));
+                ++used_names;indices[k]=count+1;
                 memcpy(names.p+count,name,size);count+=size;
                 if((r16(inodes.p+i*128ull)&0170000)==0040000){
                     if(refs[i]||tail==slots())return corrupt;
@@ -914,6 +928,7 @@
         bool created_dir=false,retained_shares=false;
         u32 retain_inode=0,release_inode=0;
         bool quota_edit=false;
+        bool*limit_hit=nullptr;
         u32 limit_file=0,limit_owner=0;const u8*limits=nullptr;
     };
 #include "placement.hpp"
@@ -1034,8 +1049,10 @@
         if(parent<2||parent>=slots()||n.size>max_directory)return corrupt;
         // Repacking preserves order. A new name needs at most one extra
         // 512-byte record, even when it has the maximum component length.
-        const u64 capacity=min(max_directory,n.size+512);
-        Buffer packed;TRY(packed.alloc(h,capacity));
+        const u64 capacity=min(max_directory,align(n.size,512)+512);
+        // A long directory may consist almost entirely of free entries.
+        // Grow with the live names, keeping the final sector zero padded.
+        Buffer packed;
         u32 at=0,last=0,links=2;
         auto append=[&](u32 i,const char*name){
             const u32 rec=align(9+len(name),4);
@@ -1043,6 +1060,7 @@
                 w16(packed.p+last+4,align(at,512)-last);at=align(at,512);
             }
             if(at+rec>capacity)return full;
+            TRY(packed.reserve(h,align(at+rec,512),capacity));
             const u32 type=r16(s.table.p+128ull*i)>>12;
             if(at>=24&&type==4&&++links>(classic?32767u:65500u))return full;
             directory_record(packed.p+at,i,name,rec,type);
@@ -1224,7 +1242,7 @@
         drop_inode(s,f.ino);clear_inode(p);
         s.release_inode=f.ino;return commit(s,false);
     }
-    int change(const Change&ch,bool internal=false,u32 ino=0){
+    int change(const Change&ch,bool internal=false,u32 ino=0,bool*limit_hit=nullptr){
         if(vendor&&(internal||(ch.op==Edit::create&&ch.offset!=dir&&ch.offset!=file)))return unsupported;
         if(!classic&&!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
         const u64 stamp=now(h);if(!clock_fits(stamp))return invalid;
@@ -1361,6 +1379,7 @@
                 TRY(resize(s,n.id,size,ch));
             }
         }
+        s.limit_hit=limit_hit;
         return commit(s,false);
     }
     int set_label(const char*name){

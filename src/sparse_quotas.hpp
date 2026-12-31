@@ -140,7 +140,7 @@
                 auto&account=a.at(i);
                 if(s.limit_file==quotas[kind].ino&&a.keys()[i]==s.limit_owner)
                     TRY(apply_limits(quotas[kind],s,a.at(0).row,account.row,account.after));
-                TRY(quota_row(quotas[kind],a.at(0).row,a.keys()[i],account.before,account.after,account.row));
+                TRY(quota_row(quotas[kind],a.at(0).row,a.keys()[i],account.before,account.after,account.row,s.limit_hit));
             }
         }
         for(u32 k=0;k<2;k++)if(quotas[k].ino)

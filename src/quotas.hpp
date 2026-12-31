@@ -95,7 +95,13 @@
         }
         return ok;
     }
-    int quota_row(const Quota&q,u8*base,u32 id,Usage was,Usage next,u8*record=nullptr)const{
+    int quota_row(const Quota&q,u8*base,u32 id,Usage was,Usage next,u8*record=nullptr,bool*limit_hit=nullptr)const{
+        // Distinguish a capacity denial from identity or file-policy
+        // failures. Only a positioned data write can request a prefix.
+        auto exhausted=[&](){
+            if(limit_hit)*limit_hit=true;
+            return denied;
+        };
         auto p=record?record:base+u64(id)*q.width;
         const u32 field_bytes=q.header?8:4;
         const bool big=q.header||be;
@@ -109,12 +115,12 @@
                 for(u32 j=0;j<size;j++){dest[big?size-j-1:j]=u8(n);n>>=8;}
             };
             if((size==2&&value>UINT16_MAX)||(size==4&&value>UINT32_MAX))return full;
-            if(id&&value>old&&hard&&value>=hard)return denied;
+            if(id&&value>old&&hard&&value>=hard)return exhausted();
             if(classic){
                 // VAX quotas store remaining login warnings, not expiry
                 // timestamps. An offline filesystem edit is not a login.
                 auto&warn=p[18+index];
-                if(id&&soft&&old>=soft&&value>old&&!warn)return denied;
+                if(id&&soft&&old>=soft&&value>old&&!warn)return exhausted();
                 if(id&&soft&&old>=soft&&value<soft)warn=3;
             }else if(id&&soft&&value>=soft&&value>old){
                 if(!current)return unsupported;
@@ -126,7 +132,7 @@
                     const u64 maximum=size==8?u64(INT64_MAX):u64(INT32_MAX);
                     if(current>maximum||grace>maximum-current)return unsupported;
                     put_count(p+off,current+grace);
-                }else if(current>expires)return denied;
+                }else if(current>expires)return exhausted();
             }
             put_count(row+2*size,value);
         }
@@ -185,7 +191,7 @@
                 u8 original[64];auto row=img.p+q.header+i*q.width;
                 memcpy(original,row,q.width);
                 if(classic&&i>=q.rows())row[18]=row[19]=3;
-                TRY(quota_row(q,img.p+q.header,i,before[i],after[i]));
+                TRY(quota_row(q,img.p+q.header,i,before[i],after[i],nullptr,s.limit_hit));
                 changed[kind]|=!same(original,row,q.width);
             }
         }

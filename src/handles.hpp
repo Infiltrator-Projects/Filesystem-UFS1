@@ -87,12 +87,13 @@ static int file_modify(void*handle,void*token,Change ch,u32*written=nullptr){
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(current_inode(v,*f,n));
     for(;;){
-        const int rc=v.change(ch,false,f->ino);
+        bool exhausted=false;
+        const int rc=v.change(ch,false,f->ino,written?&exhausted:nullptr);
         if(rc==ok){if(written)*written=ch.count;return ok;}
         // Only an unpublished capacity failure can be retried. The inode
         // and generation stay pinned under the same mount guard. Never
         // retry an I/O failure, cancellation or interrupted publication.
-        if(!written||rc!=full||v.failed||ch.count<=1)return rc;
+        if(!written||(rc!=full&&!(rc==denied&&exhausted))||v.failed||ch.count<=1)return rc;
         if(cancelled(v.h))return busy;
         const u64 end=ch.offset+ch.count;
         if(ch.offset<n.size&&n.size<end)ch.count=n.size-ch.offset;

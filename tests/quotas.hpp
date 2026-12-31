@@ -209,7 +209,38 @@ static void test_quotas(Driver&driver,u32 variant,bool wide){
         REQUIRE(files(accounts,8)==1&&blocks(groups,8)==charge);
     }
     char byte=0;OK(c->read(v,"/alias",0,&byte,1));REQUIRE(byte=='C');
+    // A physical disk with space can still hit a user or group quota.
+    // Exercise the legacy warning format and both sparse FreeBSD widths.
+    auto io=(const IfsFsHandlesV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_HANDLES);
+    const u32 B=info.block_bytes;
+    std::vector<u8> data(4*B),back(4*B);
+    for(u32 j=0;j<data.size();j++)data[j]=u8(j^(j>>9));
+    auto cap=[&](const char*file,u32 sectors){
+        if(classic){
+            u8 limits[20]{};set(limits,sectors,4);limits[18]=limits[19]=3;
+            return m->set_xattr(v,file,"system.ufs1.quota.8",limits,sizeof limits,0);
+        }
+        u64 limits[8]={sectors,0,0,0,0,0,0,0};
+        return m->set_xattr(v,file,"system.ufs1.quota.8",limits,sizeof limits,0);
+    };
+    for(u32 k=0;k<(classic?1u:2u);k++){
+        const char*file=k?groups:accounts;
+        OK(cap(file,2*B/512+1));
+        void*t=nullptr;u32 n=0;
+        OK(io->open(v,"/alias",IFS_FS_OPEN_WRITE|IFS_FS_OPEN_READ|IFS_FS_OPEN_TRUNCATE,&t));
+        OK(io->pwrite(v,t,0,data.data(),data.size(),&n));REQUIRE(n==2*B);
+        REQUIRE(blocks(accounts,8)==2*B/512);
+        if(!classic)REQUIRE(blocks(groups,8)==2*B/512);
+        REQUIRE(io->pwrite(v,t,2*B,"x",1,&n)==IFS_FS_ACCESS&&!n);
+        OK(io->pwrite(v,t,2*B-3,"last",4,&n));REQUIRE(n==3);
+        OK(io->close(v,t));OK(c->unmount(v));OK(c->mount(&quota,&v,&info));
+        OK(io->open(v,"/alias",IFS_FS_OPEN_READ,&t));
+        OK(io->pread(v,t,0,back.data(),back.size(),&n));REQUIRE(n==2*B);
+        REQUIRE(!std::memcmp(back.data(),data.data(),2*B-3)&&!std::memcmp(back.data()+2*B-3,"las",3));
+        OK(io->close(v,t));OK(cap(file,0));
+        OK(c->write(v,"/alias",2*B,"t",1));REQUIRE(blocks(file,8)>2*B/512);
+    }
     u64 errors=1;OK(ops->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
-    std::printf("UFS1 quota format %u width %u, limits, hard links, transfers and expiration PASS\n",variant,width);
+    std::printf("UFS1 quota format %u width %u, limits, hard links, transfers, expiration and short quota writes PASS\n",variant,width);
 }

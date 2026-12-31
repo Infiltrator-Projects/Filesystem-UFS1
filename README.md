@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.95
+## C++20 Common V2 provider 1.0.96
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -87,7 +87,9 @@ The writer flushes and verifies the body and the restored alternates before reti
 
 ### Open files
 
-A positioned handle write that runs out of space can return success with a short byte count. Resume at the reported offset plus that count. The provider first tries the full range, then retries shorter prefixes only when the previous attempt ran out of capacity before publishing metadata. If no byte fits, it returns `IFS_FS_NO_SPACE` with a zero count. Host I/O failures and cancellation stop the operation. CORE writes retain their original status-only contract.
+A positioned handle write that runs out of space or reaches a user or group quota can return success with a short byte count. Resume at the original offset plus that count. The provider first tries the full range, then retries shorter prefixes only when the previous attempt ran out of capacity before publishing metadata. If no byte fits, it reports a zero count and returns `IFS_FS_NO_SPACE` for disk capacity or `IFS_FS_ACCESS` for an exhausted quota. Other access denials never trigger a shorter attempt. Host I/O failures and cancellation stop the operation. CORE writes retain their original status-only contract.
+
+The directory checker grows its name table and hash index with the number of live names. The editor packs records into a buffer that grows as needed. The [directory limit test](tests/directory-limit.cpp) creates 2147483136 bytes of directory records in each byte order with the last name in the final 512 bytes. It rejects one more sector, then checks and edits the legal image under a 64 MB per-allocation limit. Inserting a name compacts this mostly empty directory to one sector. Densely populated directories still need space for their live names and index.
 
 An open token belongs to one mounted volume. It follows the inode through renames and surviving hard links. Unlinking or replacing the last name sets the native link count to zero. The inode remains allocated and readable or writable through its original handles. The final close truncates it and returns its storage. Reusing the pathname never redirects an existing handle. FreeBSD retains its dirty state while zero-link files are held. Berkeley keeps its original superblock and inode spare fields. The host must close its tokens before unmount, volume resize or snapshot changes. A cancelled final close can be retried.
 
@@ -286,7 +288,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.95-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.96-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.
