@@ -852,7 +852,8 @@
     // fragments in memory before modifying the live allocation map.
     struct Stage {
         Buffer table,map,inodes,retire,small_root,snapshot_pages,rotors;
-        u32 group=0,free_blocks=0;
+        u32 group=0,free_blocks=0,created_group=UINT32_MAX;
+        bool created_dir=false;
         u32 retain_inode=0,release_inode=0;
         bool quota_edit=false;
         u32 limit_file=0,limit_owner=0;const u8*limits=nullptr;
@@ -1029,7 +1030,7 @@
                     if(r32(page.p+4*i))live=true;
                 }
                 if(!live){w32(ptr,0);return ok;}
-                const u32 dst=placed_block(s,p,j,ptr,0,R);if(!dst)return full;
+                const u32 dst=placed_block(s,p,j,ptr,0,R,true);if(!dst)return full;
                 TRY(write(u64(dst)*F,page.p,B));w32(ptr,dst);units+=R;
                 return ok;
             }

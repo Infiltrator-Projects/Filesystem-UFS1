@@ -25,11 +25,19 @@ for profile in portable aggressive;do
         value=${setting#* }
         grep -F "(-$flag)" /tmp/tuning.log | grep -E "[[:space:]]$value[[:space:]]*$"
     done
+    # Read the inode count from the unmounted little-endian newfs
+    # image, then ask the kernel for the two inode numbers independently.
+    ipg=$(od -An -tu4 -j 8376 -N 4 "$image" | tr -d '[:space:]')
+    test "$ipg" -gt 0
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test "$(cat "$mnt/native/text")" = FreeBSD-test
     /tmp/ufsquota "$mnt" verify
     test "$(cat "$mnt/second/check")" = multi-group
+    parent=$(stat -f '%i' "$mnt/second")
+    child=$(stat -f '%i' "$mnt/second/check")
+    test "$((parent / ipg))" -eq "$((child / ipg))"
+    echo "FreeBSD $profile verified directory and child in cylinder group $((parent / ipg))"
     test "$(stat -f '%l' "$mnt/second/check")" = 391
     last=$(printf '%0255d' 389)
     test "$(cat "$mnt/second/links/$last")" = multi-group

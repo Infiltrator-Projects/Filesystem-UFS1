@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.86
+## C++20 Common V2 provider 1.0.87
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -84,6 +84,12 @@ The writer flushes and verifies the body and the restored alternates before reti
 An open token belongs to one mounted volume. It follows the inode through renames and surviving hard links. Unlinking or replacing the last name sets the native link count to zero. The inode remains allocated and readable or writable through its original handles. The final close truncates it and returns its storage. Reusing the pathname never redirects an existing handle. FreeBSD retains its dirty state while zero-link files are held. Berkeley keeps its original superblock and inode spare fields. The host must close its tokens before unmount, volume resize or snapshot changes. A cancelled final close can be retried.
 
 Directory cursors retain their place on a short name buffer. Removing an empty open directory truncates its entries and retains its zero-link inode. An old cursor sees the end of the directory even after a replacement reuses its name. The final close releases that inode. Berkeley NOFOLLOW rejects symlinks at any position. The provider offers offline handles only. It does not implement text locks, live pipe endpoints or coherent mapped I/O. Abrupt host termination with live zero-link files may require native recovery.
+
+### FreeBSD allocation
+
+The offline writer uses the [FreeBSD cylinder-group allocation policy](https://github.com/freebsd/freebsd-src/blob/releng/14.5/sys/ufs/ffs/ffs_alloc.c) as its reference. It distributes directories according to their depth, sibling count, free blocks, available inodes and the directory-size hints set by tunefs. A new file starts in its parent’s group if possible. Full groups trigger a search in increasing powers of two followed by a linear sweep. The writer reuses freed inode slots.
+
+The allocator prefers adjacent blocks within each file section and uses the native metadata zone as a placement hint. It looks for a short run of free fragments before splitting a whole block. The cylinder-group cursors are part of the staged update. The consecutive-directory count belongs to the mounted session. The offline writer reserves both copies while replacing data, so its allocation choices can differ from a running kernel.
 
 ### Berkeley allocation
 
@@ -256,7 +262,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.86-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.87-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

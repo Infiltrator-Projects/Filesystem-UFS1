@@ -1,10 +1,14 @@
     // SPDX-License-Identifier: GPL-3.0-or-later
-    // Fixed-layout Berkeley allocation. All rotors and free-block counts
-    // are private to a Stage until the new inode map is published.
+    // Berkeley and FreeBSD cylinder groups. All allocation cursors and
+    // free-block counts are private to the Stage until publication.
     struct Rotor {u32 block,fragment,inode,free;};
     static Rotor* rotors(Stage&s){return (Rotor*)s.rotors.p;}
-    int placement_start(Stage&s)const{
-        if(!classic||!original_geometry())return ok;
+    // FreeBSD counts consecutive directory allocations in memory.
+    // Never store that mount-local hint in a reserved on-disk field.
+    Buffer consecutive_dirs;
+    int placement_start(Stage&s){
+        if(classic&&!original_geometry())return ok;
+        if(!classic&&!consecutive_dirs.p)TRY(consecutive_dirs.alloc(h,groups));
         TRY(s.rotors.alloc(h,groups*sizeof(Rotor),false));
         s.group=field(724)%groups;s.free_blocks=field(196);
         for(u32 g=0;g<groups;g++){
@@ -15,7 +19,12 @@
     }
     void placement_save(Stage&s){
         if(!s.rotors.p)return;
-        w32(sb.p+724,s.group);
+        if(classic)w32(sb.p+724,s.group);
+        else if(s.created_group<groups){
+            auto&n=consecutive_dirs.p[s.created_group];
+            if(s.created_dir){if(n<255)++n;}
+            else if(n)--n;
+        }
         for(u32 g=0;g<groups;g++){
             auto p=cg(g);auto&r=rotors(s)[g];
             w32(p+40,r.block);w32(p+44,r.fragment);w32(p+48,r.inode);
@@ -34,13 +43,45 @@
             if(u32 done=try_group((u64(first)+step)%groups,false))return done;
         return 0;
     }
+    // FreeBSD ffs_dirpref distributes siblings across successively
+    // smaller sections of the filesystem. Bound untrusted depths before
+    // shifting and widen all byte estimates before multiplication.
+    u32 modern_directory(const Stage&s,u32 parent)const{
+        const auto p=s.table.p+128ull*parent;
+        const u32 depth=min(31,r32(p+4)),home=parent/ipg,span=groups>>depth;
+        const u32 child=max(2,r16(p+2))-1;
+        u32 tier=1;while(tier<=child/2)tier*=2;
+        const u64 offset=u64(span)*(2*(child-tier)+1)/(2*tier);
+        const u32 first=(!depth&&parent!=2)?home:(u64(home)+groups-span/2+offset)%groups;
+        const u32 files=field(200)/groups,blocks=s.free_blocks/groups,dirs=field(192)/groups;
+        const u32 min_files=max(1,files-files/4),min_blocks=max(1,blocks-blocks/4);
+        const u32 ceiling=min(ipg,u64(dirs)+(1ull<<depth));
+        const u64 space=u64(blocks)*B,size=u64(fpg)*F;
+        const u64 observed=dirs&&space<size?(size-space)/dirs:0;
+        const u64 estimate=max(observed,u64(field(1196))*field(1200));
+        u32 burst=estimate?min(255,space/estimate):1;
+        if(field(1200))burst=min(burst,ipg/field(1200));
+        u32 fallback=groups;
+        for(u32 k=0;k<groups;k++){
+            const auto g=(u64(first)+k)%groups;
+            const auto entry=cg(g);
+            if(r32(entry+32)<min_files||r32(entry+28)<min_blocks||
+               r32(entry+24)>=ceiling||consecutive_dirs.p[g]>=max(1,burst)){
+                if(fallback==groups&&r32(entry+32)>=max(files,1))fallback=g;
+                continue;
+            }
+            return g;
+        }
+        return fallback<groups?fallback:home;
+    }
     u32 pick_inode(Stage&s,u32 parent,bool directory)const{
         if(!s.rotors.p){
             u32 i=3;while(i<slots()&&bit(s.inodes.p,i))++i;
             return i==slots()?0:i;
         }
         u32 first=parent/ipg;
-        if(directory){
+        if(directory&&!classic)first=modern_directory(s,parent);
+        else if(directory){
             const u32 average=field(200)/groups;
             u32 fewest=ipg;
             for(u32 g=0;g<groups;g++){
@@ -50,7 +91,7 @@
                 }
             }
         }
-        return groups_in_order(first,[&](u32 g,bool preferred)->u32{
+        const u32 result=groups_in_order(first,[&](u32 g,bool preferred)->u32{
             const u32 start=g*ipg;
             auto&cursor=rotors(s)[g].inode;
             if(directory&&preferred&&start&&!bit(s.inodes.p,start))return start;
@@ -61,6 +102,8 @@
             }
             return 0;
         });
+        if(result&&!classic){s.created_group=result/ipg;s.created_dir=directory;}
+        return result;
     }
     void drop_inode(Stage&s,u32 i)const{
         mark(s.inodes.p,i,false);
@@ -96,11 +139,36 @@
         }
         return home*fpg+R;
     }
-    u32 placed_block(Stage&s,const u8*inode,u64 logical,const u8*ptr,u32 index,u32 need)const{
+    // For FreeBSD, prefer neighbouring full blocks in the current
+    // section. Start short files near their inode, reserve the metadata
+    // zone as a preference, then spread large-file sections by free space.
+    u32 modern_preference(Stage&s,const u8*inode,u64 logical,const u8*ptr,
+                          u32 index,bool indirect)const{
+        const u32 home=((inode-s.table.p)/128)/ipg;
+        const u32 section=field(92)?field(92):B/4;
+        const bool directory=(r16(inode)&0170000)==0040000;
+        const u32 prior=index?r32(ptr-4):0;
+        if(!indirect&&prior&&index%section&&prior%R==0&&u64(prior)+R<total)
+            return prior+R;
+        if(indirect||directory)return home*fpg+dblk;
+        u32 group=home;
+        if(logical>=12+B/4){
+            const u32 first=(prior?u64(prior/fpg)+1:home+logical/section)%groups;
+            const u32 average=s.free_blocks/groups;
+            for(u32 step=0;step<groups;step++){
+                const u32 g=(u64(first)+step)%groups;
+                if(rotors(s)[g].free>=max(1,average)){group=g;break;}
+            }
+        }
+        const auto zone=r64(sb.p+880);
+        return group*fpg+dblk+(zone<limit(group)-dblk?zone:0);
+    }
+    u32 placed_block(Stage&s,const u8*inode,u64 logical,const u8*ptr,u32 index,u32 need,bool indirect=false)const{
         if(!s.rotors.p)return take(s.map.p,need);
         if(!need||need>R)return 0;
         const u32 ino=(inode-s.table.p)/128;
-        const auto preferred=preferred_block(s,ino,logical,ptr,index);
+        const auto preferred=classic?preferred_block(s,ino,logical,ptr,index):
+            modern_preference(s,inode,logical,ptr,index,indirect);
         const u32 home=preferred<total?preferred/fpg:ino/ipg;
         return groups_in_order(home,[&](u32 g,bool local)->u32{
             auto&r=rotors(s)[g];const u32 base=g*fpg,span=limit(g);
@@ -108,6 +176,10 @@
             auto claim=[&](u32 n,bool whole){
                 for(u32 i=0;i<need;i++)mark(s.map.p,base+n+i,false);
                 if(whole){if(r.free)--r.free;if(s.free_blocks)--s.free_blocks;}
+                if(!classic){
+                    if(whole&&n>=dblk)r.block=n;
+                    if(need<R)r.fragment=n&~7u;
+                }
                 return base+n;
             };
             auto free_block=[&](u32 n){
@@ -133,6 +205,15 @@
             }
             const u32 exact=pref/R*R;
             if(pref&&free_block(exact))return claim(exact,true);
+            if(!classic){
+                const u32 end=align(span,R);
+                const u32 start=pref?exact:((r.block/R+1)*R)%end;
+                for(u32 off=0;off<end;off+=R){
+                    const u32 n=(u64(start)+off)%end;
+                    if(free_block(n))return claim(n,true);
+                }
+                return 0;
+            }
             // Recompute cylinder and eighth-track position directly from
             // the staged free map. On-disk counts still refer to the old map.
             const u32 spf=field(124),sectors=field(168),spc=field(172);

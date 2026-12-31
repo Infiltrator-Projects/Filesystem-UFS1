@@ -74,7 +74,7 @@
                 }
             }
             if(stage){
-                const auto dst=placed_block(s,inode,start,ptr,index,need);if(!dst)return full;
+                const auto dst=placed_block(s,inode,start,ptr,index,need,level!=0);if(!dst)return full;
                 TRY(write(u64(dst)*F,block.p,need*F));TRY(verify(u64(dst)*F,block.p,need*F));
                 if(f)retire(s,f,was);
                 w32(ptr,dst);
