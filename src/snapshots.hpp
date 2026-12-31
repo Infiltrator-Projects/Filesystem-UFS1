@@ -3,15 +3,20 @@
     // image. Never share metadata, fragments, indirect pages or snapshots.
     // The normal writer stages replacement data in free space and retires
     // the old blocks. In-place overwrites stay disabled while a view shares.
-    int shareable_data(Buffer&eligible,u8*original)const{
+    int shareable_data(Buffer&eligible,u8*original,bool transfer=false)const{
         TRY(eligible.alloc(h,ceildiv(ceildiv(total,R),8)));
         for(u32 i=3;i<slots();i++)if(allocated(i)&&i!=journal&&!quota_inode(i)){
             if(cancelled(h))return busy;
             auto p=original+128ull*i;
-            if((r16(p)&0170000)!=0100000||r32(p+100)&snapshot_flag)continue;
+            const bool saved=r32(p+100)&snapshot_flag;
+            if((r16(p)&0170000)!=0100000||(saved&&!transfer))continue;
             const u64 bytes=r64(p+8);
             TRY(allocated_tree(p,bytes,[&](u8*ptr,u64 j){
                 const u32 f=r32(ptr);
+                // An earlier view can own a former file block at its own
+                // logical address. Only existing views can inherit it when
+                // that owner goes away. Never share private copies or hints.
+                if(saved&&(j>=total/R||j*R!=f))return ok;
                 if(j<bytes/B&&f>=first_data()&&f%R==0&&f<=total-R)
                     mark(eligible.p,f/R,true);
                 return ok;
@@ -19,9 +24,9 @@
         }
         return ok;
     }
-    // A single plain snapshot can retain shared data or take ownership
-    // of a complete retired block. Materialise all other live pointers
-    // before publishing changes, including for quota and journal volumes.
+    // Transfer a retired block to the first view that still reads it.
+    // Further views reference the same bytes without another charge.
+    // Materialise all other live pointers before publishing changes.
     int freeze_snapshot(Stage&s){
         if(!shared_snapshot)return ok;
         // The oldest snapshots own the blocks that later views mark
@@ -29,8 +34,8 @@
         // becomes BLK_NOCOPY in every younger snapshot, including a
         // new view staged in this transaction.
         Buffer eligible;
-        if(!field(1120)&&!journalled()&&!accounting_enabled()){
-            Buffer original;TRY(table(original));TRY(shareable_data(eligible,original.p));
+        {
+            Buffer original;TRY(table(original));TRY(shareable_data(eligible,original.p,true));
         }
         u64 cursor=align(first_data(),R);
         for(u32 pos=1116;pos<1196&&field(pos);pos+=4)
@@ -65,13 +70,14 @@
                     w32(ptr,1);changed=true;
                 }
                 if(f)return ok;
-                if(fresh||j>=blocks)return corrupt;
+                if(j>=blocks)return corrupt;
                 if(cancelled(h))return busy;
                 if(eligible&&bit(eligible,j)){
                     const u32 at=j*R;
                     const bool released=bit(s.retire.p,at);
                     for(u32 k=0;k<R;k++)
                         if(bit(s.map.p,at+k)||bit(s.retire.p,at+k)!=released)return corrupt;
+                    if(fresh&&released)return corrupt;
                     if(!released){s.retained_shares=true;return ok;}
                     // FreeBSD accepts a self-addressed snapshot leaf. The
                     // bytes stay put. Only the owning inode changes.
@@ -79,6 +85,7 @@
                     for(u32 k=0;k<R;k++)mark(s.retire.p,at+k,false);
                     w32(ptr,at);changed=true;return ok;
                 }
+                if(fresh)return corrupt;
                 const u32 amount=min(B,u64(total)*F-j*B);
                 if(amount<B)memset(data.p+amount,0,B-amount);
                 TRY(read(j*B,data.p,amount));
@@ -207,7 +214,7 @@
             return n;
         };
         Buffer eligible;
-        if(!projected&&!accounting_enabled()){
+        {
             const u64 hints=hint_blocks(stored);
             u64 required=stored+hints+1; // allow a replacement root block
             u64 left=blocks+hints>12?blocks+hints-12:0,span=fan;

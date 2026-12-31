@@ -21,8 +21,9 @@ jobs:
         run: |
           set -euo pipefail
           sudo install -d -m 1777 /Temporary
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils sleuthkit
+          opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::Languages=none)
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils sleuthkit
       - name: Verify portable and native drivers and upgrade paths
         run: |
           set -euo pipefail
@@ -104,6 +105,8 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-group.cpp -ldl -o build/group
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/suj-snapshot.cpp -ldl -o build/suj-snapshot
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-cycle.cpp -ldl -o build/snapshot-cycle
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-transfer.cpp -ldl -o build/snapshot-transfer
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/link-capacity.cpp -ldl -o build/link-capacity
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-space.cpp -ldl -o build/snapshot-space
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/acl-tuning.cpp -ldl -o build/acl-tuning
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/kernel-restore.cpp -ldl -o build/kernel-restore
@@ -127,6 +130,8 @@ jobs:
             build/group "$so" returned/snap-group.img "returned/pair-$profile.img"
             build/snapshot-cycle "$so" returned/snap.img "returned/point-$profile.img" "returned/frozen-$profile.img" "returned/restored-$profile.img"
             build/snapshot-space "$so" "returned/tight-$profile.img"
+            build/snapshot-transfer "$so" "returned/transfer-$profile.img"
+            build/link-capacity "$so" "returned/links-$profile.img"
             build/acl-tuning "$so" returned/native.img "returned/acl-posix-$profile.img" "returned/acl-nfs4-$profile.img"
             build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img" "returned/orphan-$profile.img" "returned/truncated-$profile.img" "returned/orphan-directory-$profile.img"
             build/freebsd-return "$so" returned/native.img /native/text
@@ -399,7 +404,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Freestanding Common V2 driver and offline installer. Select POSIX.1e or NFSv4 ACL flags on existing FreeBSD UFS1 volumes without ACL stores. Preserve existing ACL policy when stores exist. Check every interrupted superblock write and flush and verify both modes with FreeBSD tunefs and fsck_ffs."
+              --notes "Freestanding Common V2 driver and offline installer. Retain complete file blocks across multiple low-space snapshots with SUJ and both quota databases. Transfer ownership when a view is deleted. Test twenty generations, rollback, 65500 links, overflow refusal and reuse. Verify native FreeBSD reads and writes."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

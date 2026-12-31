@@ -165,6 +165,63 @@ for image in returned/acl-*.img;do
     detach
     echo "FreeBSD tunefs read and disabled ACL mode and rechecked $image"
 done
+for image in returned/links-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(stat -f '%l' "$mnt/target")" = 65500
+    test "$(cat "$mnt/packed/65497")" = payload
+    if ln "$mnt/target" "$mnt/overflow";then exit 1;fi
+    test ! -e "$mnt/overflow"
+    rm "$mnt/again"
+    test "$(stat -f '%l' "$mnt/target")" = 65499
+    ln "$mnt/packed/00000" "$mnt/reuse"
+    test "$(stat -f '%l' "$mnt/reuse")" = 65500
+    printf native > "$mnt/reuse"
+    test "$(cat "$mnt/packed/65497")" = native
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    echo "FreeBSD verified 65500 links, overflow refusal and reuse on $image"
+done
+for image in returned/transfer-*.img;do
+    device=$(mdconfig -a -t vnode -f "$PWD/$image")
+    check_clean
+    mount -t ufs "/dev/$device" "$mnt"
+    mounted=1
+    test "$(stat -f '%z' "$mnt/large")" = 5242880
+    test "$(head -c 8 "$mnt/large")" = LIVEDATA
+    printf KERNELIO | dd of="$mnt/large" bs=8 seek=131072 conv=notrunc
+    sync
+    test "$(dd if="$mnt/large" bs=8 skip=131072 count=1 2>/dev/null)" = KERNELIO
+    # Let the kernel transfer the retained suffix to the second view.
+    for name in first later;do
+        dd if="$mnt/$name" of="/tmp/transfer-$name.img" bs=1m count=32
+        rm "$mnt/$name"
+        sync
+    done
+    umount "$mnt"
+    mounted=0
+    check_clean
+    detach
+    for name in first later;do
+        device=$(mdconfig -a -t vnode -f "/tmp/transfer-$name.img" -o readonly)
+        mount -t ufs -o ro "/dev/$device" "$mnt"
+        mounted=1
+        word=ORIGINAL
+        if [ "$name" = later ];then word='SECOND!!';fi
+        test "$(head -c 8 "$mnt/large")" = "$word"
+        test "$(stat -f '%z' "$mnt/large")" = 22020096
+        test "$(stat -f '%z' "$mnt/.sujournal")" = 0
+        test "$(dd if="$mnt/large" bs=8 skip=131072 count=1 2>/dev/null)" = SHAREDIT
+        test "$(tail -c 8 "$mnt/large")" = ORIGTAIL
+        detach
+        rm "/tmp/transfer-$name.img"
+    done
+    echo "FreeBSD verified low-space SUJ snapshots, kernel write and oldest-first ownership transfer on $image"
+done
 for image in returned/tight-*.img;do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
     check_clean

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include "maintenance.hpp"
 #include "snapshot-space.hpp"
+#include "snapshot-transfer.hpp"
+#include "link-capacity.hpp"
 static constexpr char file[]="/PROOF.BIN";
 static u64 get(const u8*p,unsigned n){
     u64 v=0;while(n)v=(v<<8)|p[--n];return v;
@@ -642,6 +644,8 @@ int main(int argc,char**argv){
     for(u32 variant:{13u,14u})interrupted_berkeley(driver,variant);
     for(u32 variant:{1u,2u})for(u32 sector:{512u,4096u}){
         snapshot_space(driver,variant,sector);
+        snapshot_transfer(driver,variant,sector,10,true);
+        link_capacity(driver,variant,sector);
         for(u32 flags:{0u,10u})interrupted_restore(driver,variant,sector,flags);
     }
     auto f=(const IfsFsFormatProfileOpsV2*)ifs_fs_group_v2(api,9);
