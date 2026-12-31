@@ -554,6 +554,14 @@
                 contents.p[u64(map[pos/B]-1)*B+pos%B]=1;
         }
         TRY(restored.audit(false,journalled()));
+        // Validate the database names and layouts in the saved view
+        // before writing any live sector. A database may have changed
+        // inode number, length or width since this view was taken.
+        const u32 policy=(quotas[0].ino?1u:0u)|(quotas[1].ino?2u:0u);
+        if(policy){
+            if(field(1116)!=id)return unsupported;
+            TRY(restored.bind_quotas(policy));
+        }
         const u64 target_epoch=retry?r64(sb.p+1208):journal_epoch+1;
         if(journalled()){
             if(restored.journal!=journal||target_epoch>INT64_MAX||!target_epoch)return corrupt;
@@ -675,5 +683,7 @@
         TRY(write(hold,q,sector));TRY(flush());TRY(verify(hold,q,sector));
         TRY(write(super,restored.sb.p,super));TRY(flush());
         TRY(verify(super,restored.sb.p,super));
-        retry_rows.reset();retry_headers.reset();TRY(open());failed=false;return ok;
+        retry_rows.reset();retry_headers.reset();TRY(open());
+        if(policy){quotas[0]=restored.quotas[0];quotas[1]=restored.quotas[1];}
+        failed=false;return ok;
     }

@@ -359,6 +359,7 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
             if(uid!=v.identity.effective)return denied;
         }
         if(v.classic)return v.get_quota(n,key,out,capacity,size);
+        if(Volume::prefix(key,Volume::quota_prefix))return v.read_limits(n,key,out,capacity,size);
         if(v.restricted()){
             if(!Volume::prefix(key,"user."))return denied;
             if(v.field(1312)&Volume::nfs4_flag)TRY(v.nfs_permission(n,0x40));
@@ -382,6 +383,7 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
     if(Volume::tuning_key(key))return v.write_tuning(n,key,data,size);
+    if(!v.classic&&Volume::prefix(key,Volume::quota_prefix))return v.write_limits(n,key,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::width_prefix))
         return v.resize_attribute(n,key+sizeof(Volume::width_prefix)-1,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::remove_prefix))
@@ -421,7 +423,6 @@ static int snapshot_create(void*handle,const char*name,u64*id){
     *id=0;ACTIVE;if(v.restricted())return denied;
     if(readonly(v.h))return denied;
     if(v.opened||v.plan_id||cancelled(v.h))return busy;
-    if(v.accounting_enabled())return unsupported;
     return v.snapshot_create(name,id);
 }
 static int snapshot_remove(void*handle,u64 id){

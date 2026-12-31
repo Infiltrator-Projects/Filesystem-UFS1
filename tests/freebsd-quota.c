@@ -19,6 +19,7 @@ int main(int argc,char **argv){
     struct stat st={0};
     if(!seed){
         assert(chdir(argv[1])==0&&stat("charged",&st)==0);
+        assert((st.st_flags&SF_ARCHIVED)!=0);
         assert(st.st_nlink==2&&st.st_uid==7&&st.st_gid==9&&st.st_blocks>0);
     }
     for(int type=USRQUOTA;type<=GRPQUOTA;type++){
@@ -37,6 +38,8 @@ int main(int argc,char **argv){
         if(!seed){
             assert(result.dqb_curblocks==(uint64_t)st.st_blocks);
             assert(result.dqb_curinodes==1);
+            assert(quota_read(file,&result,15)==0);
+            assert(result.dqb_bhardlimit==128&&result.dqb_ihardlimit==7);
         }
         quota_close(file);
     }

@@ -59,9 +59,23 @@ static void freebsd_access(Driver&d,u32 order,u32 policy){
         OK(m->set(v,"/space/group",&meta));
     }
     OK(c->unmount(v));
-    for(auto id:{"freebsd=0:0","freebsd=1:4294967295:2","freebsd=2:-1:4","freebsd=3:4:5:","bsd43=1:2:3"}){
+    for(auto id:{"freebsd=0:0","freebsd=1:4294967295:2","freebsd=2:-1:4","freebsd=3:4:5:","bsd43=1:2:3",
+                 "sysflags=2,freebsd=0:0:0","sysflags=0,freebsd=42:42:4","sysflags=0,bsd42=0:0:0"}){
         as(caller,id);REQUIRE(c->mount(&caller,&v,&info)==IFS_FS_UNSUPPORTED&&!v);
     }
+    auto flags=[&](u32 value){
+        IfsFsMetadataV2 change{sizeof(change)};change.mask=IFS_FS_METADATA_ATTRIBUTES;
+        change.attributes=value;return m->set(v,"/space/read",&change);
+    };
+    as(caller,"sysflags=1,freebsd=0:0:0");OK(c->mount(&caller,&v,&info));
+    REQUIRE(flags(0x200000)==IFS_FS_ACCESS);REQUIRE(flags(0x80000)==IFS_FS_UNSUPPORTED);
+    OK(flags(0x10000));OK(flags(0x20000));REQUIRE(flags(0)==IFS_FS_ACCESS);
+    REQUIRE(c->write(v,"/space/read",0,"x",1)==IFS_FS_ACCESS);OK(c->unmount(v));
+    OK(c->mount(&root,&v,&info));REQUIRE(flags(0)==IFS_FS_ACCESS);OK(c->unmount(v));
+    as(caller,"sysflags=0,freebsd=0:0:0");OK(c->mount(&caller,&v,&info));
+    OK(flags(0x40000));REQUIRE(c->write(v,"/space/read",0,"x",1)==IFS_FS_ACCESS);
+    OK(flags(0x100000));REQUIRE(c->remove(v,"/space/read")==IFS_FS_ACCESS);
+    OK(flags(0));OK(c->unmount(v));
     as(caller,account);as(ro,account);OK(c->mount(&caller,&v,&info));
     Entry e{sizeof(Entry)};char byte=0;auto writes=disk.io.writes;
     REQUIRE(c->stat(v,"/locked/child",&e)==IFS_FS_ACCESS);

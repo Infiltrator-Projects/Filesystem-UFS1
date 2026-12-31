@@ -839,6 +839,7 @@
         u32 group=0,free_blocks=0;
         u32 retain_inode=0,release_inode=0;
         bool quota_edit=false;
+        u32 limit_file=0,limit_owner=0;const u8*limits=nullptr;
     };
 #include "placement.hpp"
 #include "quotas.hpp"
@@ -871,6 +872,12 @@
     }
     int commit(Stage&s,bool relocation){
         if(cancelled(h))return busy;
+        // Freezing kernel-owned holes changes the snapshot inode's sector
+        // count. Include those sectors in both quotas and the reserve check.
+        if(shared_snapshot&&field(1116)){
+            if(relocation)return unsupported;
+            TRY(freeze_snapshot(s));if(cancelled(h))return busy;
+        }
         if(accounting_enabled()&&!relocation&&!s.quota_edit)TRY(charge_quotas(s));
         if(restricted()){
             // Count the final map. A copy of an unchanged block in free
@@ -882,10 +889,6 @@
                 for(u32 mask=1;mask<256;mask<<=1)if(bits&mask)++remaining;
             }
             if(remaining<reserve&&remaining<info.free_bytes/F)return full;
-        }
-        if(shared_snapshot&&field(1116)){
-            if(relocation)return unsupported;
-            TRY(freeze_snapshot(s));if(cancelled(h))return busy;
         }
         recent.ino=0; // No positive lookup survives an inode-table replacement.
         TRY(flush()); // Staged data and indirect pointers are durable.
@@ -1322,7 +1325,10 @@
     }
     int set_meta(const Node&n,const Meta&m){
         TRY(permission_metadata(n,m));
-        if(quota_inode(n.id)||n.id==journal||n.attrs&(0x60000u|snapshot_flag))return denied;
+        if(quota_inode(n.id)||n.id==journal||n.attrs&snapshot_flag)return denied;
+        const bool privileged=identity.system_flags&&identity.release==14&&!restricted()&&
+                              m.mask==IFS_FS_METADATA_ATTRIBUTES;
+        if((n.attrs&0x60000u)&&!privileged)return denied;
         if(!m.mask||(m.mask&~(attributes|times|IFS_FS_METADATA_ATTRIBUTES)))return unsupported;
         // Only a separate flag operation can remove a user lock.
         if((n.attrs&6)&&m.mask!=IFS_FS_METADATA_ATTRIBUTES)return denied;
@@ -1331,9 +1337,15 @@
            ((m.mask&IFS_FS_METADATA_GROUP)&&m.group>65535)))return invalid;
         if(m.mask&IFS_FS_METADATA_ATTRIBUTES){
             const u32 delta=n.attrs^m.attributes;
-            if(delta&~user_flags)return unsupported;
-            if(n.attrs&0x100000u)return denied;
-            if((n.attrs&6)&&(delta&~6u))return denied;
+            if(privileged){
+                if(delta&snapshot_flag)return denied;
+                if(m.attributes&~known_flags)return unsupported;
+                if(identity.positive_level&&(n.attrs&0x160000u))return denied;
+            }else{
+                if(delta&~user_flags)return unsupported;
+                if(n.attrs&0x100000u)return denied;
+                if((n.attrs&6)&&(delta&~6u))return denied;
+            }
         }
         u8 p[128];TRY(inode(n.id,p));
         if(m.mask&IFS_FS_METADATA_MODE){

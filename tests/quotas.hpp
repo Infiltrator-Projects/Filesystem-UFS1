@@ -44,7 +44,7 @@ static void test_quotas(Driver&driver,u32 variant,bool wide){
         return m->set(v,name,&meta);
     };
     auto record=[&](const char*path,u32 id,u32 off,u32 len){
-        u8 buf[8]{};OK(c->read(v,path,header+width*id+off,buf,len));return read(buf,len);
+        u8 buf[8]{};OK(c->read(v,path,header+u64(width)*id+off,buf,len));return read(buf,len);
     };
     auto blocks=[&](const char*path,u32 id){return record(path,id,2*size,size);};
     auto files=[&](const char*path,u32 id){return record(path,id,classic?16:5*size,classic?2:size);};
@@ -61,6 +61,20 @@ static void test_quotas(Driver&driver,u32 variant,bool wide){
     if(!classic){
         REQUIRE(files(groups,7)==1&&blocks(groups,7)==charge);
         REQUIRE(record(accounts,7,6*size,size)==400000060);
+    }
+    if(!classic){
+        auto snap=(const IfsFsSnapshotOpsV2*)ifs_fs_group_v2(driver.api,IFS_FS_GROUP_SNAPSHOTS);
+        const u64 root_blocks=blocks(accounts,0),root_files=files(accounts,0);u64 id=0;
+        OK(snap->create(v,"frozen",&id));REQUIRE(id&&files(accounts,0)==root_files+1);
+        REQUIRE(blocks(accounts,0)>root_blocks&&blocks(groups,0)>root_blocks);
+        OK(assign("/file",129,130));OK(c->unmount(v));OK(c->mount(&quota,&v,&info));
+        REQUIRE(files(accounts,129)==1&&files(groups,130)==1&&!files(accounts,7));
+        OK(snap->revert(v,id,0));REQUIRE(files(accounts,7)==1&&blocks(groups,7)==charge);
+        REQUIRE(blocks(accounts,0)==root_blocks&&files(groups,0)==root_files);
+        OK(snap->create(v,"first",&id));u64 second=0;OK(snap->create(v,"second",&second));
+        OK(snap->remove(v,second));OK(snap->remove(v,id));
+        OK(c->unmount(v));OK(c->mount(&quota,&v,&info));
+        REQUIRE(files(accounts,0)==root_files&&blocks(accounts,0)==root_blocks);
     }
     OK(m->hardlink(v,"/file","/alias"));REQUIRE(files(accounts,7)==1);
     OK(c->remove(v,"/file"));REQUIRE(files(accounts,7)==1);
@@ -127,6 +141,36 @@ static void test_quotas(Driver&driver,u32 variant,bool wide){
     OK(c->remove(v,"/two"));OK(c->unmount(v));OK(c->mount(&quota,&v,&info));
     REQUIRE(!files(accounts,7)&&files(accounts,8)==1&&files(accounts,16)==1&&!files(accounts,next));
     if(classic)REQUIRE(record(accounts,65535,4,4)==1);
+    else{
+        u64 limit[8]={1000,1,999999,3,0,999999,5,6},report[8]{};u32 got=0;
+        const char*key="system.ufs1.quota.8";
+        auto write_quota=[&](){return m->set_xattr(v,accounts,key,limit,64,0);};
+        auto read_quota=[&](){return m->get_xattr(v,accounts,key,report,64,&got);};
+        REQUIRE(m->get_xattr(v,accounts,key,report,32,&got)==IFS_FS_NO_SPACE&&got==64);
+        REQUIRE(m->set_xattr(v,groups,"system.ufs1.quota.4294967295",limit,64,0)==IFS_FS_INVALID);
+        OK(write_quota());OK(read_quota());
+        REQUIRE(got==64&&report[0]==1000&&report[1]==1&&report[2]==charge&&report[3]==3&&
+                report[5]==1&&report[6]==400000121);
+        if(!wide){limit[0]=u64(UINT32_MAX)+1;REQUIRE(write_quota()==IFS_FS_INVALID);limit[0]=1000;}
+        limit[0]=0;limit[1]=0;OK(write_quota());OK(read_quota());REQUIRE(!report[0]&&report[2]==charge);
+        // More than four GB of logical rows, even on a 16 MB volume.
+        // Both IDs are beyond the first double-indirect subtree.
+        const u32 high=0x10000005,other=0x10000011;
+        const auto before=disk.image;
+        REQUIRE(assign("/alias",high,4)==IFS_FS_ACCESS&&before==disk.image);
+        limit[0]=charge;
+        OK(m->set_xattr(v,accounts,"system.ufs1.quota.268435461",limit,64,0));
+        REQUIRE(assign("/alias",high,other)==IFS_FS_ACCESS);
+        limit[0]=charge+1;OK(m->set_xattr(v,accounts,"system.ufs1.quota.268435461",limit,64,0));
+        OK(assign("/alias",high,other));OK(c->unmount(v));OK(c->mount(&quota,&v,&info));
+        OK(c->stat(v,accounts,&quota_file));
+        REQUIRE(quota_file.size_bytes==header+(u64(high)+1)*width);
+        REQUIRE(files(accounts,high)==1&&blocks(accounts,high)==charge&&files(groups,other)==1);
+        REQUIRE(!files(accounts,8)&&!files(groups,8)&&!files(accounts,high-1));
+        REQUIRE(record(accounts,7,0,size)==1000);
+        OK(assign("/alias",8,8));REQUIRE(!files(accounts,high)&&!files(groups,other));
+        REQUIRE(files(accounts,8)==1&&blocks(groups,8)==charge);
+    }
     char byte=0;OK(c->read(v,"/alias",0,&byte,1));REQUIRE(byte=='C');
     u64 errors=1;OK(ops->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));REQUIRE(!disk.allocated);

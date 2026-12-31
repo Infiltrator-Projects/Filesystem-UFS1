@@ -3,12 +3,21 @@
     // No process state, account database or on-disk identity marker.
     struct Credentials {
         u32 release=0,real=0,effective=0,primary=0,count=0,groups[16]{};
+        bool system_flags=false,positive_level=false;
         bool member(u32 group)const{
             if(group==primary)return true;
             for(u32 j=0;j<count;j++)if(groups[j]==group)return true;
             return false;
         }
         bool parse(const char*p,u32 size){
+            *this={};
+            // An explicit trusted-host assertion of PRIV_VFS_SYSFLAGS
+            // and the result of the securelevel > 0 test. No implicit
+            // privilege for a plain root or maintenance mount.
+            if(size>11&&same(p,"sysflags=",9)){
+                if((p[9]!='0'&&p[9]!='1')||p[10]!=',')return false;
+                system_flags=true;positive_level=p[9]=='1';p+=11;size-=11;
+            }
             u32 at=6;
             if(size>=13&&same(p,"freebsd=",8)){release=14;at=8;}
             else if(size>=11&&(same(p,"bsd42=",6)||same(p,"bsd43=",6)))release=p[4]=='2'?42:43;
@@ -29,7 +38,7 @@
                     groups[count++]=value;
                 }
                 ++fields;
-                if(at==size)return fields>=3;
+                if(at==size)return fields>=3&&(!system_flags||(release==14&&!effective));
                 if(p[at++]!=':')return false;
             }
         }

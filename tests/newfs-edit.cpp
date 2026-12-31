@@ -70,7 +70,7 @@ int main(int argc,char**argv){
     OK(c->unmount(v));
     if(!reversed){
         auto q=h;q.options_format_id="ufs1";
-        constexpr char options[]="userquota,groupquota";
+        constexpr char options[]="userquota,groupquota,sysflags=0,freebsd=0:0:0";
         q.options_data=options;q.options_bytes=sizeof(options)-1;
         OK(c->mount(&q,&v,&info));
         OK(c->create(v,"/charged",IFS_FS_ENTRY_FILE));
@@ -79,6 +79,15 @@ int main(int argc,char**argv){
         OK(m->set(v,"/charged",&ids));OK(c->write(v,"/charged",0,data.data(),5609));
         OK(m->hardlink(v,"/charged","/charged-link"));
         REQUIRE(c->write(v,"/charged",0,data.data(),65536)==IFS_FS_ACCESS);
+        for(auto path:{"/quota.user","/quota.group"}){
+            u64 limits[8]{};u32 returned=0;
+            OK(m->get_xattr(v,path,"system.ufs1.quota.15",limits,sizeof limits,&returned));
+            REQUIRE(returned==64&&limits[0]==64&&limits[3]==3);
+            limits[0]=128;limits[3]=7;
+            OK(m->set_xattr(v,path,"system.ufs1.quota.15",limits,sizeof limits,0));
+        }
+        ids.mask=IFS_FS_METADATA_ATTRIBUTES;ids.attributes=0x10000;
+        OK(m->set(v,"/charged",&ids));
         const u32 tune[]={6,512,1,16384,48};
         OK(m->set_xattr(v,"/","system.ufs1.tunefs_all",tune,sizeof tune,0));
         OK(c->unmount(v));

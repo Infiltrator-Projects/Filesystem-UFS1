@@ -30,8 +30,8 @@
         return UINT32_MAX;
     }
     struct Quota {
-        u32 ino=0,bytes=0,header=0,width=0;
-        u32 rows()const{return (bytes-header)/width;}
+        u32 ino=0,header=0,width=0;u64 bytes=0;
+        u64 rows()const{return (bytes-header)/width;}
     } quotas[2];
     bool accounting_enabled()const{return quotas[0].ino||quotas[1].ino;}
     bool quota_inode(u64 ino)const{return ino&&(ino==quotas[0].ino||ino==quotas[1].ino);}
@@ -46,11 +46,15 @@
         }
         replace_allowed=classic||(policy&4);
         const u32 options=policy&3;if(!options){identity=parsed;return ok;}
-        if(dirty||(classic?(options!=1):field(1116)!=0))return unsupported;
+        if(dirty||(classic&&options!=1))return unsupported;
+        TRY(bind_quotas(options));identity=parsed;return ok;
+    }
+    int bind_quotas(u32 options){
+        quotas[0]={};quotas[1]={};
         for(u32 kind=0;kind<2;kind++){
             if(!(options&(1u<<kind)))continue;
             Node n;TRY(find(classic?"/quotas":kind?"/quota.group":"/quota.user",n));
-            if(n.type!=file||n.uid||!n.size||n.size>16*MiB||n.id==journal||
+            if(n.type!=file||n.uid||!n.size||(classic&&n.size>16*MiB)||n.id==journal||
                (n.attrs&~1u)||quota_inode(n.id))return unsupported;
             u8 inode_data[128];TRY(inode(n.id,inode_data));
             if(r16(inode_data+2)!=1)return denied;
@@ -64,9 +68,9 @@
                     q.header=q.width=64;
                 }
             }
-            if(q.bytes<=q.header||(q.bytes-q.header)%q.width)return corrupt;
+            if(q.bytes<=q.header||(q.bytes-q.header)%q.width||q.rows()>u64(UINT32_MAX)+1)return corrupt;
         }
-        identity=parsed;return ok;
+        return ok;
     }
     struct Usage {u64 blocks,inodes;};
     // Count a hard-linked inode once. di_blocks includes indirect blocks
@@ -81,8 +85,8 @@
         }
         return ok;
     }
-    int quota_row(const Quota&q,u8*base,u32 id,Usage was,Usage next)const{
-        auto p=base+u64(id)*q.width;
+    int quota_row(const Quota&q,u8*base,u32 id,Usage was,Usage next,u8*record=nullptr)const{
+        auto p=record?record:base+u64(id)*q.width;
         const u32 field_bytes=q.header?8:4;
         const bool big=q.header||be;
         const auto current=now(h)/1000000000;
@@ -126,8 +130,11 @@
         const u64 indirect=1+(n>12+fan?1+ceildiv(n-12-fan,fan):0);
         return (n+indirect)*(B/512);
     }
+#include "freebsd_quota.hpp"
+#include "sparse_quotas.hpp"
     int charge_quotas(Stage&s){
         Buffer prior;TRY(table(prior));
+        if(s.limits)return sparse_quota_edit(s,prior);
         Buffer images[2];bool changed[2]{};u32 sizes[2]{};
         // Determine both final database sizes before computing either
         // set of charges. The group of a quota file need not be zero.
@@ -135,13 +142,14 @@
             auto&q=quotas[k];if(!q.ino)continue;
             auto p=s.table.p+128ull*q.ino;
             if(!bit(s.inodes.p,q.ino)||!same(p,prior.p+128ull*q.ino,128))return denied;
+            if(!classic&&q.bytes>16*MiB)return sparse_quota_edit(s,prior);
             sizes[k]=q.bytes;
             for(u32 i=2;i<slots();i++)for(u32 pass=0;pass<2;pass++){
                 if(!(pass?bit(s.inodes.p,i):allocated(i)))continue;
                 auto inode=(pass?s.table.p:prior.p)+128ull*i;
                 u64 id=classic?r16(inode+4):r32(inode+112+4*k);
                 const u64 end=q.header+(id+1)*q.width;
-                if(end>16*MiB)return full;
+                if(end>16*MiB)return classic?full:sparse_quota_edit(s,prior);
                 if(end>sizes[k])sizes[k]=end;
             }
             changed[k]=sizes[k]!=q.bytes||quota_sectors(sizes[k])!=r32(p+104);
