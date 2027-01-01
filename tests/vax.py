@@ -28,7 +28,7 @@ if len(sys.argv) == 2:
                 [sys.executable, "-u", str(Path(__file__).resolve()), version, str(number)],
                 cwd=work, check=True,
             )
-    print("Berkeley", version, "six partition layouts and whole RA81, 28 cold boots and 56 native fsck runs PASS")
+    print("Berkeley", version, "six partition layouts and whole RA81, a fresh root installation, 29 cold boots and 57 native fsck runs PASS")
     sys.exit(0)
 layout = int(sys.argv[2])
 assert len(sys.argv) == 3 and 0 <= layout <= len(layouts)
@@ -82,7 +82,7 @@ def console(text):
             print("VAX |", line, flush=True)
 
 
-def boot(first, data):
+def boot(first, data, install=False):
     print("Cold boot", version, data, "outbound" if first else "return", flush=True)
     Path("boot.ini").write_text(config.format(data=data))
     # Boot a fresh copy each time to exclude the guest's buffer cache.
@@ -90,7 +90,7 @@ def boot(first, data):
     # The archive also has a simulator footer outside the RA81 address space.
     with open("root.dsk", "r+b") as root:
         root.truncate(drive_bytes)
-    driver("system")
+    driver("install" if install else "system")
     child = pexpect.spawn("vax780", ["boot.ini"], echo=False, encoding="latin-1", timeout=90)
     child.delaybeforesend = 0
 
@@ -121,8 +121,23 @@ def boot(first, data):
         assert phases == [1, 2, 3, 4, 5], lines
         assert any(re.match(r"^\d+ files, \d+ used, \d+ free ", x) for x in lines), lines
         for line in lines:
+            if raw=="/dev/rra0a" and line=="** Root file system":
+                continue
             assert line.startswith(("** " + raw, "** Last Mounted on", "** Phase ")) or re.match(
                 r"^\d+ files, \d+ used, \d+ free ", line), line
+
+    def finish():
+        run("sync")
+        run("sync")
+        run("sync")
+        child.sendcontrol("e")
+        child.expect_exact("sim> ")
+        child.sendline("quit")
+        child.expect(pexpect.EOF)
+        child.close()
+        assert child.exitstatus == 0 and not child.signalstatus
+        assert Path(data).stat().st_size == drive_bytes
+        driver("reopen")
 
     try:
         if child.expect_exact(["4." + version[1] + " BSD UNIX", "sim> "]):
@@ -134,6 +149,14 @@ def boot(first, data):
         run("cat /ufsproof", ["root-provider"])
         run("echo root-bsd >>/ufsproof")
         run("cat /ufsproof", ["root-provider", "root-bsd"])
+        if install:
+            run("sync")
+            run("sync")
+            run("sync")
+            check("/dev/rra0a")
+            finish()
+            print("Installed Berkeley root boot, shell write, native fsck and cold provider check PASS")
+            return
         run("cd /dev")
         prompt("/bin/sh MAKEDEV ra1")
         run("cd /")
@@ -221,17 +244,7 @@ def boot(first, data):
         run("sync")
         run("/etc/umount " + dev)
         check(raw)
-        run("sync")
-        run("sync")
-        run("sync")
-        child.sendcontrol("e")
-        child.expect_exact("sim> ")
-        child.sendline("quit")
-        child.expect(pexpect.EOF)
-        child.close()
-        assert child.exitstatus == 0 and not child.signalstatus
-        assert Path(data).stat().st_size == drive_bytes
-        driver("reopen")
+        finish()
     except Exception:
         console(child.before or "")
         raise
@@ -244,6 +257,8 @@ driver("prepare")
 for path in ("native.dsk", "provider.dsk"):
     with open(path, "xb" if path.startswith("native") else "r+b") as disk:
         disk.truncate(drive_bytes)
+if whole:
+    boot(True, "provider.dsk", install=True)
 for stage in (True, False):
     if not stage:
         driver("return")

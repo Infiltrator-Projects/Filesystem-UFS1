@@ -156,10 +156,10 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h->options_bytes){
         const auto vendor=Volume::mount_options(*h);
         if(vendor==Volume::netbsd||vendor==Volume::openbsd){
-            if((flags&&flags!=8192&&flags!=16384&&flags!=32768)||
+            if((flags&&flags!=8192&&flags!=16384&&flags!=32768&&flags!=65536)||
                (name&&*name)||h->logical_sector_bytes!=512||
                (variant!=1&&(variant!=2||vendor==Volume::openbsd))||
-               h->volume_bytes%(16*MiB)||!Volume::fits(h->volume_bytes,512))return unsupported;
+               !Volume::fits(h->volume_bytes,512))return unsupported;
             if(cancelled(*h))return busy;
             return Volume::format(*h,"",variant==2,flags,vendor);
         }
@@ -393,6 +393,13 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
     *size=0;
     if(!key||(!out&&capacity))return invalid;
     ACTIVE;if(v.vendor)return unsupported;Node n;TRY(v.find(path,n));
+    // A backup enumerator needs a stable identity across hard links.
+    // Expose the inode number only within an unrestricted Berkeley lease.
+    if(v.classic&&equal(key,"system.ufs1.inode")){
+        if(v.restricted())return denied;
+        *size=4;if(capacity<4)return full;
+        w32((u8*)out,n.id);return ok;
+    }
     if(Volume::tuning_key(key))return v.read_tuning(n,key,out,capacity,size);
     if(!equal(key,IFS_FS_DEVICE_PROPERTY)){
         if(v.classic&&v.restricted()){
@@ -424,6 +431,7 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
+    if(v.classic&&equal(key,"system.ufs1.inode"))return denied;
     if(Volume::tuning_key(key))return v.write_tuning(n,key,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::quota_prefix))return v.write_limits(n,key,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::width_prefix))

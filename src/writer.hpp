@@ -49,7 +49,7 @@
             auto p=cg(g);
             const u32 end=174+ipg/8+ceildiv(fpg,8);
             // OpenBSD records the final group as ncyl % cpg.
-            const u32 cylinders=vendor==openbsd&&g+1==groups&&limit(g)==fpg?0u:1u;
+            const u32 cylinders=vendor==openbsd&&g+1==groups?0u:1u;
             if(fixed_group(p)||limit(g)<=dblk||r16(p+16)!=cylinders||r16(p+18)!=ipg||r32(p+84)!=168||
                r32(p+88)!=172||r32(p+92)!=174||r32(p+96)!=174+ipg/8||
                r32(p+100)>cgbytes||end>cgbytes)return false;
@@ -65,19 +65,22 @@
         const auto n=len(name);if(n>31)return invalid;
         for(unsigned i=0;i<n;i++)if(name[i]<32||name[i]>126||name[i]=='/')return invalid;
         Volume v(host);v.be=big_endian;
-        // Vendor FFSv1 keeps 1024 inodes per complete 16 MiB group.
+        // Vendor FFSv1 keeps 1024 inodes per group, including a short last group.
         // Place each area at a block boundary. The primary superblock
         // remains at byte 8192 regardless of fragment size.
         if(target){
-            const u64 groups=host.volume_bytes/(16*MiB);
+            const u64 groups=ceildiv(host.volume_bytes,16*MiB);
             v.vendor=target;v.B=flags?flags:16384;
-            v.F=v.B==8192?2048:4096;v.R=v.B/v.F;v.ipg=1024;
+            v.F=v.B==8192?2048:v.B==65536?8192:4096;v.R=v.B/v.F;v.ipg=1024;
             v.fpg=16*MiB/v.F;v.cgbytes=v.F;
             v.sblk=align(2*super,v.B)/v.F;v.cblk=v.sblk+v.R;
             v.iblk=v.cblk+v.R;v.dblk=v.iblk+128*v.ipg/v.F;
-            if(!groups||groups>INT32_MAX/v.fpg||
+            if(!groups||host.volume_bytes%v.F||host.volume_bytes/v.F>INT32_MAX||
                v.dblk+ceildiv(groups*16,v.F)+1>=v.fpg)return unsupported;
-            v.groups=groups;v.total=groups*v.fpg;
+            v.groups=groups;v.total=host.volume_bytes/v.F;
+            // Never silently discard an incomplete group. Its inode
+            // table and at least one full data block must fit.
+            if(v.limit(v.groups-1)<v.dblk+v.R)return unsupported;
             return v.initialise(name,0);
         }
         const bool large=host.volume_bytes>128*MiB;
@@ -130,7 +133,7 @@
         set(1312,flags);
         if(vendor){
             set(60,5);wide(872,0);set(1352,0);
-            if(vendor==netbsd){set(88,65536/B);set(1316,65536/B);}
+            if(vendor==netbsd&&B<65536){set(88,65536/B);set(1316,65536/B);}
         }
         TRY(folder_counts.alloc(h,u64(groups)*4));((u32*)folder_counts.p)[0]=1;
         for(u32 group=0;group<groups;group++){
@@ -143,7 +146,7 @@
             if(vendor){
                 w64(g+136,stamp);
                 if(vendor==openbsd&&group+1==groups)w16(g+16,0);
-                if(vendor==netbsd){
+                if(vendor==netbsd&&field(1316)){
                     const u32 start=align(r32(g+100),4),map=start+4*field(1316);
                     w32(g+104,start-4);w32(g+108,map);w32(g+112,end/R);
                     w32(g+100,map+ceildiv(fpg/R,8));

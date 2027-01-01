@@ -185,7 +185,7 @@ jobs:
 
   vendor:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -244,6 +244,12 @@ jobs:
               build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-$block.img" "$block"
               gzip -1c "$RUNNER_TEMP/$profile-$block.img" > "ffs-images/$profile-$block-return.img.gz"
             done
+            for key in short 65536;do
+              block=8192
+              if [[ $key == 65536 ]];then block=65536;fi
+              build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-$key.img" "$block" 62914560
+              gzip -1c "$RUNNER_TEMP/$profile-$key.img" > "ffs-images/$profile-$key-return.img.gz"
+            done
           done
       - name: NetBSD verify returned FFSv1
         if: matrix.os == 'NetBSD'
@@ -252,7 +258,7 @@ jobs:
           release: "10.2"
           arch: ${{ matrix.arch == 'amd64' && 'x86_64' || matrix.arch }}
           sync: scp
-          copyback: false
+          copyback: true
           run: sh tests/ffs-guest.sh verify
       - name: OpenBSD verify returned FFS1
         if: matrix.os == 'OpenBSD'
@@ -260,8 +266,29 @@ jobs:
         with:
           release: "7.8"
           sync: scp
-          copyback: false
+          copyback: true
           run: sh tests/ffs-guest.sh verify
+      - name: Check both builds after native writes and cold remount
+        env:
+          FFS_OS: ${{ matrix.os }}
+          FFS_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          for profile in portable aggressive;do
+            so=build/UFS1.so
+            if [[ $profile == aggressive ]];then so=build/native/UFS1.so;fi
+            for suffix in "" -format -8192 -32768 -short -65536;do
+              block=16384
+              bytes=67108864
+              case "$suffix" in
+                -8192|-32768) block=${suffix#-};;
+                -short) block=8192;bytes=62914560;;
+                -65536) block=65536;bytes=62914560;;
+              esac
+              gzip -dc "ffs-images/$profile$suffix-cold.img.gz" > "$RUNNER_TEMP/ffs.img"
+              build/ffs-return "$so" "$RUNNER_TEMP/ffs.img" "$FFS_OS" "$FFS_ARCH" returned "$block" "$bytes"
+            done
+          done
   vax:
     name: VAX-11/780 Berkeley 4.${{ matrix.minor }}BSD exchange
     runs-on: ubuntu-24.04
@@ -415,7 +442,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Big-endian fixed-group 4.2BSD and 4.3BSD formatting, tuning and alternate superblock recovery. Check complete images and returned files with Berkeley utilities on emulated PowerPC."
+              --notes "Support short final groups and 64 KiB blocks on NetBSD and OpenBSD FFSv1. Install fresh 4.2BSD and 4.3BSD RA81 roots through the provider and boot them under SIMH."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

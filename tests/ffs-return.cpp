@@ -2,13 +2,15 @@
 #include "host.hpp"
 #include <sys/stat.h>
 int main(int argc,char**argv){
-    REQUIRE(argc==6||argc==7);
-    const u32 block=argc==7?std::atoi(argv[6]):16384;
-    REQUIRE(block==8192||block==16384||block==32768);
-    const u32 first=block==32768?32768:16384;
+    REQUIRE(argc>=6&&argc<=8);
+    const u32 block=argc>=7?std::atoi(argv[6]):16384;
+    REQUIRE(block==8192||block==16384||block==32768||block==65536);
+    const u32 first=block>=32768?block:16384;
+    const u32 bytes=argc==8?std::atoi(argv[7]):64u<<20;
+    REQUIRE(bytes>=(16u<<20)&&bytes<=(128u<<20));
     const u32 summary=first+2*block+128*1024;
     Driver d(argv[1],"ufs1");
-    Disk disk(512);
+    Disk disk(512,bytes);
     FILE *f=nullptr;
     const bool net=!std::strcmp(argv[3],"NetBSD");
     const bool format=!std::strcmp(argv[2],"format");
@@ -28,10 +30,21 @@ int main(int argc,char**argv){
         if(!net)REQUIRE(d.v->format(&builder,2,"",0)==IFS_FS_UNSUPPORTED);
         REQUIRE(!disk.io.writes&&!disk.allocated);
         std::memset(disk.image.data(),0xa5,8192);
-        REQUIRE(d.v->format(&builder,variant,"",65536)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
-        OK(d.v->format(&builder,variant,"",argc==7?block:0));
+        REQUIRE(d.v->format(&builder,variant,"",131072)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
+        bad.volume_bytes=(16u<<20)+summary;
+        REQUIRE(d.v->format(&bad,variant,"",block)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
+        OK(d.v->format(&builder,variant,"",argc>=7?block:0));
         for(u32 j=0;j<8192;j++)REQUIRE(disk.image[j]==0xa5);
-        OK(d.c->mount(&builder,&v,&info));
+        OK(d.c->mount(&builder,&v,&info));REQUIRE(info.total_bytes==bytes);
+        if(bytes%(16u<<20)){
+            // Force real allocation in the short final group. Verify its
+            // last data after a cold mount before returning to the guest.
+            OK(d.c->create(v,"/end-of-volume",IFS_FS_ENTRY_FILE));
+            std::vector<u8>fill((bytes/(16u<<20))*(16u<<20),'E');
+            OK(d.c->write(v,"/end-of-volume",0,fill.data(),fill.size()));
+            OK(d.c->unmount(v));OK(d.c->mount(&builder,&v,&info));
+            char end=0;OK(d.c->read(v,"/end-of-volume",fill.size()-1,&end,1));REQUIRE(end=='E');
+        }
         OK(d.c->create(v,"/vendor",IFS_FS_ENTRY_DIRECTORY));
         OK(d.c->create(v,"/vendor/text",IFS_FS_ENTRY_FILE));
         OK(d.c->write(v,"/vendor/text",0,expected,size));
@@ -46,6 +59,23 @@ int main(int argc,char**argv){
         REQUIRE(!lstat(argv[2],&st)&&S_ISREG(st.st_mode)&&u64(st.st_size)==disk.image.size());
         f=std::fopen(argv[2],"rb");REQUIRE(f);
         REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
+    }
+    if(!format&&!std::strcmp(argv[5],"returned")){
+        OK(d.c->mount(&h,&v,&info));REQUIRE(info.total_bytes==bytes&&info.block_bytes==block);
+        REQUIRE(info.variant==(!std::strcmp(argv[4],"sparc64")?2u:1u));
+        char out[8];
+        for(auto path:{"/provider-link","/exchange/renamed"}){
+            OK(d.c->read(v,path,0,out,8));REQUIRE(!std::memcmp(out,"returned",8));
+        }
+        OK(d.c->read(v,"/exchange/large",14*block,out,8));REQUIRE(!std::memcmp(out,"boundary",8));
+        if(bytes%(16u<<20)){
+            const u32 fill=bytes/(16u<<20)*(16u<<20);
+            OK(d.c->read(v,"/end-of-volume",fill-8,out,8));REQUIRE(!std::memcmp(out,"EEEEEEEE",8));
+        }
+        u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+        OK(d.c->unmount(v));REQUIRE(!disk.allocated&&!disk.io.writes);
+        std::printf("Cold %s %s %u bytes, %u byte blocks, kernel edits and ownership PASS\n",argv[3],argv[4],bytes,block);
+        return 0;
     }
     for(int i=0;i<2;i++){
         OK(d.c->mount(&h,&v,&info));
@@ -94,7 +124,7 @@ int main(int argc,char**argv){
     OK(d.c->create(v,"/gone",IFS_FS_ENTRY_FILE));OK(d.c->remove(v,"/gone"));
     OK(d.v->check(v,0,&errors));REQUIRE(!errors);
     OK(d.c->unmount(v));REQUIRE(disk.io.writes&&!disk.allocated);
-    for(u32 g=0;g<4;g++){
+    for(u32 g=0;g*16777216u<bytes;g++){
         u32 pos=g*16777216+first;
         REQUIRE(!std::memcmp(original.data()+pos,disk.image.data()+pos,8192));
     }

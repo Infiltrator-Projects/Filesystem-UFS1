@@ -35,14 +35,18 @@ check(){
 }
 if [ "${1:-}" = verify ];then
     for profile in portable aggressive portable-format aggressive-format \
-        portable-8192 aggressive-8192 portable-32768 aggressive-32768;do
+        portable-8192 aggressive-8192 portable-32768 aggressive-32768 \
+        portable-short aggressive-short portable-65536 aggressive-65536;do
+        bytes=67108864
         case "$profile" in
+            *-short) block=8192;bytes=62914560;;
+            *-65536) block=65536;bytes=62914560;;
             *-8192) block=8192;;
             *-32768) block=32768;;
             *) block=16384;;
         esac
         gzip -dc "$out/$profile-return.img.gz" > "$image"
-        test "$(wc -c < "$image" | tr -d '[:space:]')" = 67108864
+        test "$(wc -c < "$image" | tr -d '[:space:]')" = "$bytes"
         "$tool" vnd0 "$image"
         attached=1
         check
@@ -58,6 +62,10 @@ if [ "${1:-}" = verify ];then
         test "$(tail -c 8 "$mnt/exchange/large")" = boundary
         test "$(wc -c < "$mnt/vendor/large" | tr -d '[:space:]')" = "$((block+1))"
         test "$(wc -c < "$mnt/exchange/large" | tr -d '[:space:]')" = "$((14*block+8))"
+        if [ "$bytes" = 62914560 ];then
+            test "$(wc -c < "$mnt/end-of-volume" | tr -d '[:space:]')" = 50331648
+            test "$(tail -c 8 "$mnt/end-of-volume")" = EEEEEEEE
+        fi
         printf 'returned' > "$mnt/provider-link"
         umount "$mnt"
         mounted=0
@@ -67,6 +75,7 @@ if [ "${1:-}" = verify ];then
         test "$(cat "$mnt/provider-sym")" = returned
         test "$(cat "$mnt/exchange/renamed")" = returned
         detach
+        gzip -1c "$image" > "$out/$profile-cold.img.gz"
         echo "$os $arch $profile checked provider edits, wrote through a hard link and remounted PASS"
     done
     exit 0

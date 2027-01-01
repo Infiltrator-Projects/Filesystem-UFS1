@@ -168,10 +168,19 @@ struct Volume : Session {
         const bool requested=option==netbsd||option==openbsd;
         if(!classic&&sb.p[211]==0x80&&!r64(sb.p+992)&&r64(sb.p+1000)==super&&
            field(1324)==2&&field(1320)==60&&field(1356)==1&&field(860)==B&&
-           ((B==8192&&F==2048)||((B==16384||B==32768)&&F==4096))&&
+           ((B==8192&&F==2048)||((B==16384||B==32768)&&F==4096)||(B==65536&&F==8192))&&
            field(1312)==0&&r64(sb.p+1080)==total&&
-           (field(1316)==65536/B||(!be&&field(1316)==0))){
-            vendor=field(1316)?netbsd:openbsd;
+           (B==65536?!field(1316):(field(1316)==65536/B||(!be&&field(1316)==0)))){
+            // At 64 KiB one block fills MAXPHYS. Neither vendor uses a
+            // cluster summary then. Their untouched alternates preserve
+            // different flags and block fields even after native mounts.
+            if(B==65536){
+                if(sblk!=R||field(88)!=1)return unsupported;
+                u8 copy[864];TRY(read(u64(sblk)*F,copy,sizeof copy));
+                if(copy[211]==0x80&&r32(copy+860)==B)vendor=netbsd;
+                else if(!be&&!copy[211]&&!r32(copy+860))vendor=openbsd;
+                else return corrupt;
+            }else vendor=field(1316)?netbsd:openbsd;
             if(!readonly(h)&&option!=vendor)return denied;
             if(dirty||layout_only||r64(sb.p+1104)||field(1112))return unsupported;
             for(u32 off=1116;off<1196;off+=4)if(field(off))return unsupported;

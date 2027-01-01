@@ -5,6 +5,7 @@
 #include "selected-super.hpp"
 #include "berkeley-salvage.hpp"
 #include "berkeley-clear.hpp"
+#include "vax-install.hpp"
 
 static void exchange(Driver&d,const char*path,u32 variant,bool prepare,bool final_check){
     Disk disk(512,15884u*512);
@@ -313,7 +314,7 @@ char **argv;
 // Exercise an actual system partition too. Only root.dsk is mutable.
 // Save the full kernel and boot prefix from the verified source for
 // comparison after the emulator has returned the disposable clone.
-static void boot_volume(Driver&driver,int version,bool returned){
+static void boot_volume(Driver&driver,int version,bool returned,bool install){
     auto c=driver.c;
     Disk disk(512,15884u*512);auto rw=disk.host(),ro=disk.host(true);
     // The VAX derives its year from the root superblock. Preserve the
@@ -339,6 +340,7 @@ static void boot_volume(Driver&driver,int version,bool returned){
     OK(c->mount(&ro,&v,&info));const auto original=kernel();OK(c->unmount(v));
     u8 prefix[8192];std::memcpy(prefix,disk.image.data(),sizeof prefix);
     read_partition("root.dsk");
+    if(install)install_root(driver,disk,version);
     if(!returned){
         OK(c->mount(&rw,&v,&info));
         OK(c->create(v,"/ufsproof",IFS_FS_ENTRY_FILE));
@@ -406,8 +408,9 @@ int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5);
     Driver d(argv[1],"ufs1");
     const auto version=std::atoi(argv[2]);REQUIRE(version==42||version==43);
-    if(!std::strcmp(argv[3],"system")||!std::strcmp(argv[3],"reopen")){
-        boot_volume(d,version,!std::strcmp(argv[3],"reopen"));return 0;
+    const bool install=!std::strcmp(argv[3],"install");
+    if(install||!std::strcmp(argv[3],"system")||!std::strcmp(argv[3],"reopen")){
+        boot_volume(d,version,!std::strcmp(argv[3],"reopen"),install);return 0;
     }
     const bool prepare=!std::strcmp(argv[3],"prepare");
     const bool final_check=!std::strcmp(argv[3],"verify");
