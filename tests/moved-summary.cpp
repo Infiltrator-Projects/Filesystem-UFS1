@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "growth-image.hpp"
-template<u64 Groups>static void exercise(Driver&d,u32 order,u32 flags,u64 fault=0){
+template<u64 Groups>static void exercise(Driver&d,u32 order,u32 flags,bool stagger=false,u64 fault=0){
     using Image=GrowthImage<Groups>;
     Image disk(order==1?512:4096);auto h=disk.volume(),small=h;
     small.volume_bytes=Image::start;
@@ -9,15 +9,49 @@ template<u64 Groups>static void exercise(Driver&d,u32 order,u32 flags,u64 fault=
         u32 n=0;for(u32 k=0;k<4;k++)n=n*256+disk.base[pos+(order==1?3-k:k)];
         return n;
     };
+    if(stagger){
+        small.options_data="newfs=16384/4096,skew=3/4";small.options_format_id="ufs1";
+        small.options_bytes=std::strlen((const char*)small.options_data);
+    }
     OK(ops->format(&small,order,"MOVE",flags));OK(c->mount(&h,&v,&info));
     const auto at=word(8192+152),fragment=word(8192+52),group=word(8192+188);
     REQUIRE(group==4096&&fragment==4096&&word(8192+156)==fragment);
     const u64 block=info.block_bytes,fan=block/4;
+    const auto target=group+at+(stagger?12:0);
+    if(stagger){
+        REQUIRE(word(8192+24)==12&&word(8192+28)==~3u);
+        const auto writes=disk.io.writes;
+        REQUIRE(ops->resize(v,u64(target)*fragment,0)==IFS_FS_UNSUPPORTED);
+        REQUIRE(disk.io.writes==writes);
+    }
     const auto offset=(12+fan+fan*fan)*block;
     OK(c->create(v,"/branch",IFS_FS_ENTRY_FILE));
     OK(c->write(v,"/branch",offset,"indirect",8));
     OK(c->create(v,"/regular",IFS_FS_ENTRY_FILE));
     OK(c->write(v,"/regular",0,"regular",7));
+    u32 filled=0;
+    if(!flags){
+        // Leave no complete block available for a copy of the old tree.
+        auto f=(const IfsFsHandlesV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_HANDLES);
+        void*token=nullptr;
+        OK(f->open(v,"/filler",IFS_FS_OPEN_WRITE|IFS_FS_OPEN_CREATE,&token));
+        std::vector<u8> data(Image::start,0x5a);
+        OK(f->pwrite(v,token,0,data.data(),data.size(),&filled));
+        REQUIRE(filled&&filled<data.size());
+        for(u32 i=0;i<64;i++){
+            u32 count=0;
+            const auto rc=f->pwrite(v,token,filled,data.data(),data.size()-filled,&count);
+            if(rc==IFS_FS_NO_SPACE){REQUIRE(!count);break;}
+            REQUIRE(!rc&&count&&count<data.size()-filled);filled+=count;
+        }
+        OK(f->close(v,token));
+        if(word(8192+196)){
+            // The old indirect block cannot be reused until commit.
+            OK(c->create(v,"/tail",IFS_FS_ENTRY_FILE));
+            OK(c->write(v,"/tail",0,data.data(),word(8192+196)*block));
+        }
+        REQUIRE(!word(8192+196));
+    }
     // Capture all old inodes, including the root and indirect tree.
     const u64 pos=u64(word(8192+16))*fragment;
     if constexpr(Groups==257){
@@ -55,14 +89,14 @@ template<u64 Groups>static void exercise(Driver&d,u32 order,u32 flags,u64 fault=
         if(info.total_bytes==Image::start)OK(ops->resize(v,Image::finish,0));
     }else OK(rc);
     REQUIRE(!std::memcmp(old.data(),disk.base+pos,old.size()));
-    REQUIRE(word(8192+152)==group+at&&word(8192+156)==(Groups/256+1)*fragment&&word(8192+44)==Groups);
+    REQUIRE(word(8192+152)==target&&word(8192+156)==(Groups/256+1)*fragment&&word(8192+44)==Groups);
     REQUIRE(disk.base[Image::finish]==0xa7);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     if(!fault){
         // Neither an inconsistent wide address nor a changed alternate
         // or group count may cause the driver to overwrite the old area.
         auto writes=disk.io.writes;
-        for(u64 p:{8192ull+1096,16384ull+152,1ull*(at+group)*fragment+4}){
+        for(u64 p:{8192ull+1096,16384ull+152,1ull*target*fragment+4}){
             disk.base[p]^=1;REQUIRE(c->mount(&h,&v,&info)!=0&&!v);
             REQUIRE(writes==disk.io.writes&&!disk.allocated);disk.base[p]^=1;
         }
@@ -70,6 +104,10 @@ template<u64 Groups>static void exercise(Driver&d,u32 order,u32 flags,u64 fault=
     OK(c->mount(&h,&v,&info));
     char value[8];OK(c->read(v,"/branch",offset,value,8));REQUIRE(!std::memcmp(value,"indirect",8));
     OK(c->read(v,"/regular",0,value,7));REQUIRE(!std::memcmp(value,"regular",7));
+    if(filled){
+        OK(c->read(v,"/filler",filled-8,value,8));REQUIRE(!std::memcmp(value,"ZZZZZZZZ",8));
+        OK(c->write(v,"/filler",filled,"new",3));
+    }
     OK(c->create(v,"/added",IFS_FS_ENTRY_FILE));OK(c->write(v,"/added",0,"after",5));
     OK(c->unmount(v));OK(c->mount(&h,&v,&info));
     OK(c->read(v,"/added",0,value,5));REQUIRE(!std::memcmp(value,"after",5));
@@ -77,9 +115,9 @@ template<u64 Groups>static void exercise(Driver&d,u32 order,u32 flags,u64 fault=
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     if(!fault){
         REQUIRE(barriers>0&&barriers<=16);
-        for(u64 i=1;i<=barriers;i++)exercise<Groups>(d,order,flags,i);
-        std::printf("UFS1 order %u flags %u moved summary, %u groups, %llu interrupted barriers PASS\n",
-                    order,flags,(unsigned)Groups,(unsigned long long)barriers);
+        for(u64 i=1;i<=barriers;i++)exercise<Groups>(d,order,flags,stagger,i);
+        std::printf("UFS1 order %u flags %u moved summary, %u groups, skew %u, %llu interrupted barriers PASS\n",
+                    order,flags,(unsigned)Groups,u32(stagger),(unsigned long long)barriers);
     }
 }
 // Supply native FreeBSD with a sparse, provider-grown 129 group
@@ -120,8 +158,10 @@ static void native(Driver&d,const char*path){
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);Driver driver(argv[1],"ufs1");
     native(driver,argc==3?argv[2]:nullptr);
+    for(u32 order:{1u,2u})exercise<257>(driver,order,0,true);
     for(u32 order:{1u,2u})for(u32 features:{2u,10u}){
         exercise<257>(driver,order,features);
+        exercise<257>(driver,order,features,true);
         exercise<1025>(driver,order,features);
     }
 }

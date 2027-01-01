@@ -147,9 +147,10 @@
     // section. Start short files near their inode, reserve the metadata
     // zone as a preference, then spread large-file sections by free space.
     u32 data_start(u32 g)const{
-        if(vendor||!valid_metaspace(sb.p))return dblk;
+        const u32 first=skew(g)+dblk;
+        if(vendor||!valid_metaspace(sb.p))return first;
         const u32 count=u32(r64(sb.p+880));
-        return count<limit(g)-dblk?dblk+count:dblk;
+        return count<limit(g)-first?first+count:first;
     }
     u32 modern_preference(Stage&s,u32 ino,u16 mode,u64 logical,const u8*ptr,
                           u32 index,bool indirect)const{
@@ -159,7 +160,7 @@
         const u32 prior=index?r32(ptr-4):0;
         if(!indirect&&prior&&index%section&&prior%R==0&&u64(prior)+R<total)
             return prior+R;
-        if(indirect||directory)return home*fpg+dblk;
+        if(indirect||directory)return base(home)+dblk;
         u32 group=home;
         if(logical>=12+B/4){
             const u32 first=(prior?u64(prior/fpg)+1:home+logical/section)%groups;
@@ -209,7 +210,7 @@
             // new group. The scan may still wrap into either zone.
             u32 pref=local?preferred%fpg:0;
             if(!local&&!classic&&!vendor&&preferred<total)
-                pref=preferred%fpg<data_start(home)?dblk:data_start(g);
+                pref=preferred%fpg<data_start(home)?skew(g)+dblk:data_start(g);
             auto claim=[&](u32 n,bool whole){
                 for(u32 i=0;i<need;i++)mark(s.map.p,base+n+i,false);
                 if(whole){if(r.free)--r.free;if(s.free_blocks)--s.free_blocks;}

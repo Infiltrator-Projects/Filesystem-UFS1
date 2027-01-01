@@ -93,7 +93,14 @@ struct Volume : Session {
     // FreeBSD MAXDIRSIZE rounded down to a whole DIRBLKSIZ.
     static constexpr u64 max_directory=INT32_MAX&~u64(511);
     u32 field(u32 off)const{return r32(sb.p+off);}
-    u64 base(u32 g)const{return u64(g)*fpg+u64(field(24))*(g&~field(28));}
+    // The bitmap origin stays at g*fpg. Only the metadata is staggered.
+    u64 skew(u32 g)const{return u64(field(24))*(g&~field(28));}
+    u64 base(u32 g)const{return u64(g)*fpg+skew(g);}
+    bool protected_fragment(u32 f)const{
+        if(f<fpg)return f<first_data();
+        const u32 g=f/fpg;
+        return f>=base(g)+sblk&&f<base(g)+group_data(g);
+    }
     u8* cg(u32 g=0)const{return cgs.p+u64(g)*cgbytes;}
     // Mount-local open references. Berkeley's ic_spare words retain
     // their disk values. Only later formats use di_gen.
@@ -141,7 +148,7 @@ struct Volume : Session {
         TRY(cgs.alloc(h,u64(groups)*cgbytes,false));
         u64 free=0;
         for(u32 g=0;g<groups;g++){
-            if(base(g)+dblk>=total||base(g)+cblk>=total)return corrupt;
+            if(skew(g)+dblk>=limit(g)||skew(g)+cblk>=limit(g))return corrupt;
             u8*p=cg(g);TRY(read((base(g)+cblk)*F,p,cgbytes));
             bool fixed=fixed_group(p);
             if(!g)classic=fixed;

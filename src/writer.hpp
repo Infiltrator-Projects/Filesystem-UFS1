@@ -7,12 +7,12 @@
     // of a later group. Group zero then regains its old summary space.
     u32 summary_at()const{return field(152);}
     u32 group_data(u32 g)const{
-        return dblk+(summary_at()==u64(g)*fpg+dblk?field(156)/F:0);
+        return dblk+(summary_at()==base(g)+dblk?field(156)/F:0);
     }
     u32 first_data()const{return group_data(0);}
     bool summary_layout(u32 at,u32 size,u32 end)const{
-        return at<end&&at%fpg==dblk&&size&&size%F==0&&
-               size/F<min(end-at,fpg-dblk);
+        return at<end&&at==base(at/fpg)+dblk&&size&&size%F==0&&
+               size/F<min(end-at,fpg-at%fpg);
     }
     // Native FreeBSD fs_flags, distinct from the byte order variant.
     static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400,acl_flag=0x10,nfs4_flag=0x100;
@@ -49,7 +49,9 @@
         // byte (0x80) is widened into fs_flags at 1308. Preserve only
         // that exact conversion on the verified OpenBSD layout.
         const bool updated=vendor==openbsd&&sb.p[211]==0x80&&field(1308)==0xffffff80u;
-        if((field(1308)&&!updated)||field(24)||contig>64||
+        if(field(24)&&(vendor||field(24)%R||field(24)>INT32_MAX||
+           ~field(28)>INT32_MAX||u64(field(24))*(~field(28))+dblk>=fpg))return false;
+        if((field(1308)&&!updated)||contig>64||
            field(1324)!=2||field(1320)!=60||ipg>UINT16_MAX||ipg%8||
            total>INT32_MAX||F<h.logical_sector_bytes||fpg%R||
            total>h.volume_bytes/F||h.volume_bytes%h.logical_sector_bytes||u64(sblk)*F<2*super||
@@ -76,7 +78,7 @@
         }
         return true;
     }
-    static int format(const Host&host,const char*name,bool big_endian,u32 flags,u32 target=0,u32 block=0,u32 fragment=0){
+    static int format(const Host&host,const char*name,bool big_endian,u32 flags,u32 target=0,u32 block=0,u32 fragment=0,u32 stride=0,u32 period=1){
         const auto n=len(name);if(n>31)return invalid;
         for(unsigned i=0;i<n;i++)if(name[i]<32||name[i]>126||name[i]=='/')return invalid;
         Volume v(host);v.be=big_endian;
@@ -118,9 +120,14 @@
         v.cgbytes=align(174+v.ipg/8+ceildiv(v.fpg,8)+4,v.F);
         if(v.cgbytes>v.B||v.dblk+ceildiv(16ull*v.groups,v.F)+v.R>=v.limit(0)||
            v.dblk+v.R>=v.limit(v.groups-1))return unsupported;
-        return v.initialise(name,flags);
+        // Stride is in complete blocks and period is a power of two.
+        // Check the maximum rotation and the short last group before I/O.
+        const u64 step=u64(stride)*v.R;
+        if(step>INT32_MAX||!power(period)||step*(period-1)+v.dblk>=v.fpg||
+           step*((v.groups-1)&(period-1))+v.dblk+v.R>v.limit(v.groups-1))return unsupported;
+        return v.initialise(name,flags,step,period);
     }
-    int initialise(const char*name,u32 flags){
+    int initialise(const char*name,u32 flags,u32 step=0,u32 period=1){
         u32 salt=0;
         if(h.random_bytes)TRY(ifs_fs_host_random_bytes_v2(&h,&salt,4));
         const u32 summary=align(16*groups,F);
@@ -134,7 +141,7 @@
         auto set=[&](u32 off,u64 v){w32(sb.p+off,v);};
         auto wide=[&](u32 off,u64 v){w64(sb.p+off,v);};
         set(8,sblk);set(12,cblk);set(16,iblk);set(20,dblk);
-        set(28,UINT32_MAX);set(32,stamp);set(36,total);set(40,usable);set(44,groups);
+        set(24,step);set(28,~(period-1));set(32,stamp);set(36,total);set(40,usable);set(44,groups);
         set(48,B);set(52,F);set(56,R);set(60,8);set(68,60);set(72,1u+~B);set(76,1u+~F);
         set(80,__builtin_ctz(B));set(84,__builtin_ctz(F));set(88,1);set(92,fan);
         set(96,__builtin_ctz(R));set(100,__builtin_ctz(F/512));
@@ -175,12 +182,14 @@
             }
             auto map=avail(group);
             if(!group)*used()=7;
-            else for(u32 i=0;i<sblk;i++)mark(map,i,true);
-            const u32 first=group?dblk:root+1,bulk=align(first,8);
-            if(end<bulk)return full;
-            for(u32 i=first;i<bulk;i++)mark(map,i,true);
-            memset(map+bulk/8,255,end/8-bulk/8);
-            for(u32 i=end-end%8;i<end;i++)mark(map,i,true);
+            else for(u32 i=0;i<skew(group)+sblk;i++)mark(map,i,true);
+            const u32 first=group?skew(group)+dblk:root+1,bulk=align(first,8);
+            if(first>=end)return full;
+            for(u32 i=first;i<min(bulk,end);i++)mark(map,i,true);
+            if(end>=bulk){
+                memset(map+bulk/8,255,end/8-bulk/8);
+                for(u32 i=end-end%8;i<end;i++)mark(map,i,true);
+            }
         }
         u8*i=table.p+256;
         w16(i,0040755);w16(i+2,2);w64(i+8,512);

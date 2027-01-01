@@ -20,7 +20,7 @@
         for(u32 i=start;i<end;i++)mark(map,i,true);
     }
     int joining_group(u32 g,u32 before){
-        if(!growth_pending()||readonly(h)||cgbytes<174||prior_group.p||before<=dblk||before>=limit(g)||
+        if(!growth_pending()||readonly(h)||cgbytes<174||prior_group.p||before<=skew(g)+dblk||before>=limit(g)||
            r32(cg(g)+96)!=174+ipg/8||174+ipg/8+ceildiv(fpg,8)>cgbytes||
            (field(1316)&&r32(cg(g)+112)!=before/R))return corrupt;
         TRY(prior_group.alloc(h,cgbytes,false));memcpy(prior_group.p,cg(g),cgbytes);
@@ -31,7 +31,7 @@
     bool older_shape(const u8*alt,u32 g){
         const u32 before=r32(alt+36),n=r32(alt+44);
         if(!before||before>=total||!n||g>=n||ceildiv(before,fpg)!=n||
-           before-u64(n-1)*fpg<=dblk||r64(alt+1080)!=before||
+           before<=base(n-1)+dblk||r64(alt+1080)!=before||
            r32(alt+156)!=align(16ull*n,F)||r32(alt+156)>field(156)||
            r32(alt+40)!=before-dblk-r32(alt+156)/F-u64(n-1)*(dblk-sblk)||
            r64(alt+1088)!=r32(alt+40)||field(176)!=groups||field(180)!=1||
@@ -40,7 +40,7 @@
         if(r64(alt+1096)!=at||!summary_layout(at,size,before))return false;
         // A moved summary must begin in the first added group. No
         // alternate can nominate a different former allocation.
-        if(at!=summary_at()&&(size>=field(156)||summary_at()!=u64(n)*fpg+dblk))return false;
+        if(at!=summary_at()&&(size>=field(156)||summary_at()!=base(n)+dblk))return false;
         if(!g&&(!prior_end||prior_end==before)){prior_end=before;prior_summary=at;}
         return prior_end==before&&prior_summary==at;
     }
@@ -147,13 +147,20 @@
         const u32 was=groups,before=total,target=bytes/F,n=ceildiv(target,fpg);
         const auto needed=align(16ull*n,F);
         if(needed>UINT32_MAX||needed<field(156)||dblk+needed/F>=limit(0)||
-           u64(n)*ipg>UINT32_MAX||target-u64(n-1)*fpg<=dblk)return unsupported;
+           u64(n)*ipg>UINT32_MAX||target<=base(n-1)+dblk)return unsupported;
         const bool expand=needed!=field(156);
         const auto prior=summary_at(),old_size=field(156);
         // When soft updates would require relocating more than the
         // single root fragment, stage the summary in the first new
         // group instead. No live data or indirect pointer changes.
         bool move=expand&&(prior!=dblk||((field(1312)&softdep)&&needed-old_size>F));
+        // An exhausted old filesystem can still grow. Reserve the new
+        // summary in added space before attempting any data migration.
+        // A copy-on-write indirect path can need four whole blocks.
+        if(expand&&!move&&current_total(1)<4ull*((needed-old_size)/F)){
+            for(u32 f=first_data();f<dblk+needed/F;f++)
+                if(!isfree(f)){move=true;break;}
+        }
         if(expand&&!move&&(field(1312)&softdep)&&!isfree(first_data())){
             // Even one additional fragment may collide with a file or
             // metadata once the original root has moved. Leave its owner
@@ -162,7 +169,7 @@
             move=r32(root+40)!=first_data()||r64(sb.p+872)!=total;
         }
         if(move){
-            const u64 next=u64(was)*fpg+dblk;
+            const u64 next=base(was)+dblk;
             if(was>=n||next>=target||!summary_layout(next,needed,target))return unsupported;
             for(u32 j=0;j<old_size/F;j++){
                 if(isfree(prior+j))return corrupt;
@@ -196,8 +203,8 @@
             auto p=cg(g);w32(p+4,cg_magic);w32(p+8,stamp);w32(p+12,g);
             w16(p+16,1);w16(p+18,ipg);
             memcpy(p+84,cg()+84,28);w64(p+136,stamp);
-            for(u32 i=0;i<sblk;i++)mark(avail(g),i,true);
-            extend_group(g,group_data(g));
+            for(u32 i=0;i<skew(g)+sblk;i++)mark(avail(g),i,true);
+            extend_group(g,skew(g)+group_data(g));
         }
         if(!editable())return unsupported;
         TRY(counts(&summary));TRY(table.alloc(h,u64(ipg)*128));

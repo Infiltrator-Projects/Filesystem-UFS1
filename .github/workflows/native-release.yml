@@ -466,7 +466,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Format and edit FFSv1 with 4 KiB blocks and 2 KiB fragments on NetBSD and OpenBSD and verify the two-block alternates."
+              --notes "Support staggered cylinder groups and growth from exhausted volumes. Exercise FreeBSD mappings, locks, FIFOs and executable lifetime on provider images."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

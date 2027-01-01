@@ -4,6 +4,7 @@
 set -eu
 uname -a
 cc -Wall -Wextra -Werror -o /tmp/ufsquota tests/freebsd-quota.c -lutil
+cc -Wall -Wextra -Werror -o /tmp/ufs-open tests/freebsd-open.c
 mnt=$(mktemp -d)
 device=
 attached=0
@@ -63,6 +64,12 @@ for image in format-oracle/*.img; do
             attached=1
             dd if=/dev/zero of="$mnt/kernel" bs=4096 count=15
             printf 'kernel' >> "$mnt/kernel"
+            /tmp/ufs-open "$mnt"
+            case "$image" in
+                *-skew-*)
+                    dd if=/dev/zero of="$mnt/spanning" bs=1m count=36
+                    printf 'across' >> "$mnt/spanning";;
+            esac
             detach
             device=$(mdconfig -a -t vnode -f "$PWD/$image" -o readonly)
             check
@@ -70,6 +77,11 @@ for image in format-oracle/*.img; do
             attached=1
             test "$(stat -f '%z' "$mnt/kernel")" = 61446
             test "$(tail -c 6 "$mnt/kernel")" = kernel
+            test "$(cat "$mnt/live")" = new
+            for missing in channel busy replacement; do test ! -e "$mnt/$missing"; done
+            case "$image" in
+                *-skew-*) test "$(tail -c 6 "$mnt/spanning")" = across;;
+            esac
             test "$(tail -c 8 "$mnt/edge")" = indirect
             test "$(cat "$mnt/soft")" = UFS1-test
             detach

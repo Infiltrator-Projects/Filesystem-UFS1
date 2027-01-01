@@ -187,7 +187,7 @@
             if(!block||block>=total||!frags||old>frags||(op==4&&old)||
                block%R+frags>R||block+frags>total)return corrupt;
             const u32 group=block/fpg,offset=block%fpg;
-            if((!group&&offset<first_data())||(group&&offset>=sblk&&offset<group_data(group)))return corrupt;
+            if(protected_fragment(group*fpg+offset))return corrupt;
             // Only a block operation for this inode can explain a stale
             // di_blocks. A fragment extension accounts for the delta.
             ev.changed_frags+=frags-old;
@@ -232,7 +232,7 @@
             if(cancelled(h))return busy;
             if(!f||f%R||f>total-R)return corrupt;
             const u32 g=f/fpg,at=f%fpg;
-            if((!g&&at<first_data())||(g&&at>=sblk&&at<group_data(g)))return corrupt;
+            if(protected_fragment(g*fpg+at))return corrupt;
             if(!seen.p)TRY(seen.alloc(h,ceildiv(n,8)));
             if(bit(seen.p,f/R))return corrupt;
             mark(seen.p,f/R,true);

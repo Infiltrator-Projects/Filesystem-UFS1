@@ -170,24 +170,30 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
             if(!Volume::fits(h->volume_bytes,h->logical_sector_bytes)||
                !Volume::format_flags(flags)||(variant!=1&&variant!=2))return unsupported;
             const auto p=(const u8*)h->options_data;u32 pos=6;
-            auto number=[&](u32&value){
+            auto number=[&](u32&value,bool binary=true){
                 if(pos>=h->options_bytes||p[pos]=='0')return false;
                 value=0;
                 while(pos<h->options_bytes&&p[pos]>='0'&&p[pos]<='9'){
                     value=value*10+p[pos++]-'0';
                     if(value>65536)return false;
                 }
-                return power(value);
+                return value&&(!binary||power(value));
             };
-            u32 block,frag;
-            if(!number(block)||pos>=h->options_bytes||p[pos++]!='/'||!number(frag)||
-               pos!=h->options_bytes||block<4096||frag<512||frag>8192||
+            u32 block,frag,stride=0,period=1;
+            if(!number(block)||pos>=h->options_bytes||p[pos++]!='/'||!number(frag))return unsupported;
+            if(pos!=h->options_bytes){
+                if(h->options_bytes-pos<7||!same(p+pos,",skew=",6))return unsupported;
+                pos+=6;
+                if(!number(stride,false)||pos>=h->options_bytes||p[pos++]!='/'||
+                   !number(period)||period<2)return unsupported;
+            }
+            if(pos!=h->options_bytes||block<4096||frag<512||frag>8192||
                frag<h->logical_sector_bytes||block<frag||block>8*frag||
                h->volume_bytes/frag>INT32_MAX)return unsupported;
             if(cancelled(*h))return busy;
             Host plain{};memcpy(&plain,h,min(sizeof plain,h->structure_bytes));
             plain.options_bytes=0;plain.options_data=nullptr;plain.options_format_id=nullptr;
-            return Volume::format(plain,name?name:"",variant==2,flags,0,block,frag);
+            return Volume::format(plain,name?name:"",variant==2,flags,0,block,frag,stride,period);
         }
         Volume::BerkeleyLayout custom{};bool big=false;
         const bool newer=variant==Volume::berkeley43;

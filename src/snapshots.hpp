@@ -550,7 +550,7 @@
         memset(shared.p,255,shared.size);
         auto claim_source=[&](u32 f){
             if(!f||f%R||f>total-R||bit(sources.p,f/R)||
-               (f<fpg?f<first_data():(f%fpg>=sblk&&f%fpg<group_data(f/fpg))))return corrupt;
+               protected_fragment(f))return corrupt;
             mark(sources.p,f/R,true);++owned;return ok;
         };
         for(u64 j=0;j<blocks;j++)map[j]=j*R+1;

@@ -8,7 +8,9 @@ static void geometry(Driver&d,u32 order,const char*prefix=nullptr){
     h.options_format_id="ufs1";
     for(auto bad:{"newfs=2048/512","newfs=4096/256","newfs=4096/8192","newfs=8192/512","newfs=0/0","newfs=8192/10240",
                   "newfs=8192/1024/","newfs=08192/2048","newfs=8192/4095",
-                  "newfs=65536/4096","newfs=8192/","newfs=8192x4096","newfs=8192/16384"}){
+                  "newfs=65536/4096","newfs=8192/","newfs=8192x4096","newfs=8192/16384",
+                  "newfs=4096/512,skew=1/1","newfs=4096/512,skew=0/2","newfs=4096/512,skew=2/3",
+                  "newfs=4096/512,skew=65536/2","newfs=4096/512,skew=4/8x","newfs=4096/512,skew="}){
         h.options_data=bad;h.options_bytes=std::strlen(bad);
         REQUIRE(d.v->format(&h,order,"Invalid",0)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
     }
@@ -16,11 +18,12 @@ static void geometry(Driver&d,u32 order,const char*prefix=nullptr){
     wide.options_data="newfs=4096/512";wide.options_bytes=14;
     REQUIRE(d.v->format(&wide,order,"Mismatch",0)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
     struct Size {u32 b,f;};
-    for(auto layout:{Size{4096,512},Size{4096,1024},Size{4096,2048},Size{4096,4096},
+    for(bool skew:{false,true})for(auto layout:{Size{4096,512},Size{4096,1024},Size{4096,2048},Size{4096,4096},
                      Size{8192,1024},Size{8192,2048},Size{16384,8192},Size{8192,8192},
                      Size{32768,4096},Size{65536,8192}}){
         const auto b=layout.b,f=layout.f;
-        char option[40];h.options_bytes=std::snprintf(option,sizeof option,"newfs=%u/%u",b,f);
+        if(skew&&(b!=4096||f>1024))continue;
+        char option[40];h.options_bytes=std::snprintf(option,sizeof option,"newfs=%u/%u%s",b,f,skew?",skew=2/4":"");
         h.options_data=option;std::memset(disk.image.data(),0xa5,8192);
         std::memset(disk.image.data()+8192,0,disk.image.size()-8192);
         OK(d.v->format(&h,order,"Geometry",0));
@@ -37,7 +40,8 @@ static void geometry(Driver&d,u32 order,const char*prefix=nullptr){
         if(f<=1024)REQUIRE(groups>1);
         if(b==4096)REQUIRE(sb(8)*f==16384&&sb(12)*f==24576&&sb(16)*f==28672);
         for(u32 i=0;i<groups;i++){
-            u64 base=u64(i)*fpg*f,alt=base+u64(sb(8))*f,cg=base+u64(sb(12))*f;
+            REQUIRE(sb(24)==(skew?2*b/f:0)&&sb(28)==(skew?~3u:~0u));
+            u64 base=u64(i)*fpg*f+(skew?(i%4)*2*b:0),alt=base+u64(sb(8))*f,cg=base+u64(sb(12))*f;
             REQUIRE(alt%b==0&&cg%b==0&&cg>=alt+8192);
             REQUIRE(field(alt+1372)==0x11954&&field(alt+48)==b&&field(alt+52)==f);
             REQUIRE(field(alt+104)==sb(104));
@@ -60,10 +64,10 @@ static void geometry(Driver&d,u32 order,const char*prefix=nullptr){
         u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
         if(prefix){
-            char file[1024];int n=std::snprintf(file,sizeof file,"%s-%u-%u.img",prefix,b,f);
+            char file[1024];int n=std::snprintf(file,sizeof file,"%s%s-%u-%u.img",prefix,skew?"-skew":"",b,f);
             REQUIRE(n>0&&n<int(sizeof file));auto out=std::fopen(file,"wbx");REQUIRE(out);
             REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));
         }
-        std::printf("UFS1 %u block %u fragment %u groups %u maps, alternate copies and indirect data PASS\n",order,b,f,groups);
+        std::printf("UFS1 %u block %u fragment %u groups %u skew %u maps, alternate copies and indirect data PASS\n",order,b,f,groups,u32(skew));
     }
 }
