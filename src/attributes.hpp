@@ -5,7 +5,7 @@
     static constexpr char access_key[]="system.posix1e.acl_access";
     static constexpr char default_key[]="system.posix1e.acl_default";
     static constexpr u32 max_extattr=64*1024;
-    struct Store {Node node;u32 width=0;bool fresh=false;char path[96]{};};
+    struct Store {Node node;u32 width=0;bool fresh=false,external=false;char path[96]{};};
     static bool prefix(const char*s,const char*p){
         while(*p)if(*s++!=*p++)return false;
         return true;
@@ -135,6 +135,7 @@
         if(r32(head)!=attr_magic||r32(head+4)!=3)return corrupt;
         b.width=r32(head+8);
         if(!b.width||b.width>max_extattr)return unsupported;
+        b.external=true;
         if(generation)*generation=gen;
         return ok;
     }
@@ -251,6 +252,15 @@
         if(bytes>b.width)return full;
         u8*p=s.table.p+128ull*b.node.id;
         u64 off=12+u64(id)*(12+b.width);
+        if(b.external&&off<b.node.size){
+            // A native writer may stop immediately after a short value.
+            // Check the full declared payload before replacing the slot.
+            const u64 remaining=b.node.size-off;
+            if(remaining<12)return corrupt;
+            u8 head[12];TRY(data(b.node,off,head,12));
+            const auto flags=r32(head),n=r32(head+4);
+            if(flags>1||(flags&&(n>b.width||n>remaining-12)))return corrupt;
+        }
         Buffer payload;TRY(payload.alloc(h,12+b.width));
         if(!clear){
             w32(payload.p,1);w32(payload.p+4,bytes);

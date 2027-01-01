@@ -150,7 +150,27 @@ int main(int argc,char**argv){
     REQUIRE(m->get_xattr(v,"/alias","user.paint",buf.data(),buf.size(),&got)==IFS_FS_NOT_FOUND);
     OK(m->set_xattr(v,"/folder/sub/test","user.paint","purple",6,0));
     OK(mode(enabled,0));OK(c->read(v,external,0,buf.data(),12));REQUIRE(!std::memcmp(buf.data(),header,12));
+    Entry entry{};entry.structure_bytes=sizeof entry;OK(c->stat(v,external,&entry));
+    REQUIRE(entry.size_bytes>=88&&(entry.size_bytes-12)%76==0);
+    const u64 offset=entry.size_bytes-76;
+    u8 slot[76];OK(c->read(v,external,offset,slot,sizeof slot));
+    for(u32 fault=0;fault<4;fault++){
+        if(fault<2){
+            std::memcpy(header,slot,12);word(4*fault,fault?65:2);
+            OK(c->write(v,external,offset,header,12));
+        }else OK(c->truncate(v,external,offset+(fault==2?11:17)));
+        OK(bind(custom,external));before=disk.io.writes;
+        REQUIRE(m->set_xattr(v,"/alias","user.paint","new",3,0)==IFS_FS_CORRUPT);
+        REQUIRE(m->get_xattr(v,"/alias","user.paint",buf.data(),buf.size(),&got)==IFS_FS_CORRUPT);
+        REQUIRE(before==disk.io.writes);OK(mode(enabled,0));
+        OK(c->write(v,external,offset,slot,sizeof slot));
+    }
+    // A legal short final slot need not include the unused capacity.
+    OK(c->truncate(v,external,offset+18));
     OK(bind(custom,external));
+    OK(m->get_xattr(v,"/alias","user.paint",buf.data(),buf.size(),&got));
+    REQUIRE(got==6&&!std::memcmp(buf.data(),"purple",6));
+    OK(m->set_xattr(v,"/alias","user.paint","purple",6,0));
     OK(c->unmount(v));OK(c->mount(&h,&v,&info));
     REQUIRE(m->get_xattr(v,"/alias","user.paint",buf.data(),buf.size(),&got)==IFS_FS_NOT_FOUND);
     OK(mode(service,0));OK(mode(service,1));OK(bind(custom,external));

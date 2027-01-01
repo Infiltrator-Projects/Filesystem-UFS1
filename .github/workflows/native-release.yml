@@ -476,7 +476,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Bind private version 3 attribute files by path and verify active registrations by inode and generation."
+              --notes "Validate external UFS1 slots before replacement, preserve short final values and use automatic native LTO scheduling."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
