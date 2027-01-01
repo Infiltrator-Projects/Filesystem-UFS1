@@ -61,6 +61,11 @@ int main(int argc,char**argv){
         REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
     }
     if(!format&&!std::strcmp(argv[5],"returned")){
+        if(!net){
+            const auto p=disk.image.data()+8192;u32 flags=0;std::memcpy(&flags,p+1312,4);
+            std::printf("OpenBSD block=%u clean=%u legacy=%02x flags=%08x\n",block,p[209],p[211],flags);
+            std::fflush(stdout);
+        }
         OK(d.c->mount(&h,&v,&info));REQUIRE(info.total_bytes==bytes&&info.block_bytes==block);
         REQUIRE(info.variant==(!std::strcmp(argv[4],"sparc64")?2u:1u));
         char out[8];

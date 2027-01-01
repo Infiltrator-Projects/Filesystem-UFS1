@@ -268,6 +268,12 @@ jobs:
           sync: scp
           copyback: true
           run: sh tests/ffs-guest.sh verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ffs-cold-${{ matrix.os }}-${{ matrix.arch }}
+          path: ffs-images/*-cold.img.gz
+          retention-days: 1
+          if-no-files-found: error
       - name: Check both builds after native writes and cold remount
         env:
           FFS_OS: ${{ matrix.os }}
