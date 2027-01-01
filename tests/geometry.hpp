@@ -27,6 +27,7 @@ static void geometry(Driver&d,u32 order,const char*prefix=nullptr){
         };
         auto sb=[&](u32 pos){return field(8192+pos);};
         REQUIRE(sb(48)==b&&sb(52)==f&&sb(56)==b/f&&sb(160)<=b);
+        REQUIRE(sb(104)==((1376+f-1)/f)*f);
         const u32 groups=sb(44),fpg=sb(188);
         REQUIRE(groups>=1&&groups<20&&fpg%(b/f)==0);
         if(f==1024)REQUIRE(groups>1);
@@ -34,6 +35,7 @@ static void geometry(Driver&d,u32 order,const char*prefix=nullptr){
             u64 base=u64(i)*fpg*f,alt=base+u64(sb(8))*f,cg=base+u64(sb(12))*f;
             REQUIRE(alt%b==0&&cg%b==0&&cg>=alt+8192);
             REQUIRE(field(alt+1372)==0x11954&&field(alt+48)==b&&field(alt+52)==f);
+            REQUIRE(field(alt+104)==sb(104));
             REQUIRE(field(cg+4)==0x90255&&field(cg+12)==i);
             REQUIRE(field(cg+20)==(i+1==groups?sb(36)-fpg*i:fpg));
         }

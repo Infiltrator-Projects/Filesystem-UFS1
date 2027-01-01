@@ -113,7 +113,9 @@
         set(28,UINT32_MAX);set(32,stamp);set(36,total);set(40,usable);set(44,groups);
         set(48,B);set(52,F);set(56,R);set(60,8);set(68,60);set(72,1u+~B);set(76,1u+~F);
         set(80,__builtin_ctz(B));set(84,__builtin_ctz(F));set(88,1);set(92,fan);
-        set(96,__builtin_ctz(R));set(100,__builtin_ctz(F/512));set(104,F);
+        set(96,__builtin_ctz(R));set(100,__builtin_ctz(F/512));
+        // The 1376-byte on-disk superblock may span several fragments.
+        set(104,align(1376,F));
         set(116,fan);set(120,B/128);set(124,F/512);set(136,1);
         set(144,stamp);set(148,salt);set(152,dblk);set(156,summary);set(160,cgbytes);
         set(132,sectors);set(168,sectors);set(172,sectors);
