@@ -62,7 +62,7 @@ int main(int argc,char**argv){
     }
     if(!format&&!std::strcmp(argv[5],"returned")){
         if(!net){
-            const auto p=disk.image.data()+8192;u32 flags=0;std::memcpy(&flags,p+1312,4);
+            const auto p=disk.image.data()+8192;u32 flags=0;std::memcpy(&flags,p+1308,4);
             std::printf("OpenBSD block=%u clean=%u legacy=%02x flags=%08x\n",block,p[209],p[211],flags);
             std::fflush(stdout);
         }
@@ -79,6 +79,23 @@ int main(int argc,char**argv){
         }
         u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
         OK(d.c->unmount(v));REQUIRE(!disk.allocated&&!disk.io.writes);
+        if(!net){
+            auto rw=disk.host();rw.options_format_id="ufs1";rw.options_data="openbsd";rw.options_bytes=7;
+            for(u32 pos:{8192u+1308,8192u+1310,first+1308}){
+                disk.image[pos]^=1;
+                REQUIRE(d.c->mount(&h,&v,&info)!=0&&!v);
+                REQUIRE(d.c->mount(&rw,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
+                disk.image[pos]^=1;
+            }
+            const auto flags=disk.image.data()+8192+1308;
+            u8 saved[4];std::memcpy(saved,flags,4);
+            OK(d.c->mount(&rw,&v,&info));
+            OK(d.c->write(v,"/exchange/renamed",0,"verified",8));OK(d.c->unmount(v));
+            REQUIRE(!std::memcmp(saved,flags,4));
+            OK(d.c->mount(&h,&v,&info));OK(d.c->read(v,"/provider-link",0,out,8));
+            REQUIRE(!std::memcmp(out,"verified",8));
+            OK(d.v->check(v,0,&errors));REQUIRE(!errors);OK(d.c->unmount(v));REQUIRE(!disk.allocated);
+        }
         std::printf("Cold %s %s %u bytes, %u byte blocks, kernel edits and ownership PASS\n",argv[3],argv[4],bytes,block);
         return 0;
     }

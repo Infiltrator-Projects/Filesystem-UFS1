@@ -3,7 +3,17 @@
     u32 slots()const{return groups*ipg;}
     bool allocated(u32 i)const{return bit(used(i/ipg),i%ipg);}
     u32 limit(u32 g)const{return min(fpg,total-u64(g)*fpg);}
-    u32 first_data()const{return dblk+field(156)/F;}
+    // FreeBSD can place fs_csaddr immediately after the inode table
+    // of a later group. Group zero then regains its old summary space.
+    u32 summary_at()const{return field(152);}
+    u32 group_data(u32 g)const{
+        return dblk+(summary_at()==u64(g)*fpg+dblk?field(156)/F:0);
+    }
+    u32 first_data()const{return group_data(0);}
+    bool summary_layout(u32 at,u32 size,u32 end)const{
+        return at<end&&at%fpg==dblk&&size&&size%F==0&&
+               size/F<min(end-at,fpg-dblk);
+    }
     // Native FreeBSD fs_flags, distinct from the byte order variant.
     static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400,acl_flag=0x10,nfs4_flag=0x100;
     static constexpr u32 immutable=0x20002,append_only=0x40004,no_unlink=0x100010;
@@ -35,16 +45,21 @@
             for(u32 j=1116;j<off;j+=4)if(!field(j)||field(j)==ino)return false;
         }
         const u32 contig=field(1316);
-        if(field(1308)||field(24)||contig>64||
+        // On a second OpenBSD FFS1 mount the signed legacy flags
+        // byte (0x80) is widened into fs_flags at 1308. Preserve only
+        // that exact conversion on the verified OpenBSD layout.
+        const bool updated=vendor==openbsd&&sb.p[211]==0x80&&field(1308)==0xffffff80u;
+        if((field(1308)&&!updated)||field(24)||contig>64||
            field(1324)!=2||field(1320)!=60||ipg>UINT16_MAX||ipg%8||
            total>INT32_MAX||F<h.logical_sector_bytes||fpg%R||
            total>h.volume_bytes/F||h.volume_bytes%h.logical_sector_bytes||u64(sblk)*F<2*super||
            cblk<sblk+ceildiv(super,F)||iblk<cblk+ceildiv(cgbytes,F)||
            dblk!=iblk+ceildiv(u64(ipg)*128ull,F)||dblk%R||sblk%R||
-           field(152)!=dblk||field(156)!=align(16u*groups,F)||first_data()>=limit(0)||
-           r64(sb.p+1000)!=super||r64(sb.p+1096)!=dblk||r64(sb.p+992)!=(vendor?0u:super)||
+           (vendor&&summary_at()!=dblk)||field(156)!=align(16ull*groups,F)||
+           !summary_layout(summary_at(),field(156),total)||
+           r64(sb.p+1000)!=super||r64(sb.p+1096)!=summary_at()||r64(sb.p+992)!=(vendor?0u:super)||
            r64(sb.p+1080)!=total||field(40)!=r64(sb.p+1088)||
-           field(40)!=total-first_data()-u64(groups-1)*(dblk-sblk))return false;
+           field(40)!=total-dblk-field(156)/F-u64(groups-1)*(dblk-sblk))return false;
         for(u32 g=0;g<groups;g++){
             auto p=cg(g);
             const u32 end=174+ipg/8+ceildiv(fpg,8);
@@ -306,7 +321,7 @@
             if(!classic)w64(sb.p+1008+j*8,all[j]);
         }
         info.free_bytes=(u64(all[1])*R+all[3])*F;
-        return destination?ok:write(u64(dblk)*F,summary.p,summary.size);
+        return destination?ok:write(u64(summary_at())*F,summary.p,summary.size);
     }
     int publish(bool clean,bool primary,u64 restore_epoch=0){
         // The clean, offline writer has no kernel dependency queue.
@@ -500,7 +515,7 @@
         TRY(claims.alloc(h,ceildiv(total,8),false));
         memset(claims.p,255,claims.size);
         for(u32 g=0;g<groups;g++){
-            for(u32 i=g?sblk:0;i<(g?dblk:first_data());i++)mark(claims.p,base(g)+i,false);
+            for(u32 i=g?sblk:0;i<group_data(g);i++)mark(claims.p,base(g)+i,false);
         }
         for(u32 i=total;i<claims.size*8;++i)mark(claims.p,i,false);
         auto claim=[&](u32 f,u32 count){
@@ -725,11 +740,11 @@
                 // Exclude only time, counters, mount path, in-core pointer
                 // slots and the old OpenBSD feature/max-block fields.
                 if(backup.p[209]!=1||backup.p[211]!=(vendor==netbsd?0x80:0)||
-                   (vendor==openbsd&&r32(backup.p+860)))return corrupt;
+                   (vendor==openbsd&&(r32(backup.p+860)||r32(backup.p+1308))))return corrupt;
                 for(u32 k=0;k<1376;k++){
                     if((k>=32&&k<36)||(k>=192&&k<208)||(k>=212&&k<680)||
                        (k>=824&&k<848)||(k>=1008&&k<1040)||(k>=1072&&k<1080)||
-                       (vendor==openbsd&&(k==211||(k>=860&&k<864))))continue;
+                       (vendor==openbsd&&(k==211||(k>=860&&k<864)||(k>=1308&&k<1312))))continue;
                     if(sb.p[k]!=backup.p[k])return corrupt;
                 }
                 continue;
@@ -745,7 +760,7 @@
             for(u32 k=0;k<1376;k++){
                 auto inside=[&](u32 lo,u32 end){return k>=lo&&k<end;};
                 if(resizing&&inside(1312,1316)&&r32(backup.p+1312)==(field(1312)&~needs_fsck))continue;
-                if(growing&&(inside(36,48)||inside(156,160)||inside(176,180)||inside(872,880)||inside(1080,1096)))continue;
+                if(growing&&(inside(36,48)||inside(152,160)||inside(176,180)||inside(872,880)||inside(1080,1104)))continue;
                 if((primary_copy&&inside(848,856))||(prior_restore&&k==209))continue;
                 if((replay||soft)&&inside(1104,1116))continue;
                 if(replay&&inside(1216,1220))continue;
@@ -765,9 +780,21 @@
                 // every live reference to these fragments.
                 Buffer current;TRY(current.alloc(h,claims.size));gather(current.p);
                 if(prior_end){
-                    const u32 previous=dblk+align(16ull*ceildiv(prior_end,fpg),F)/F;
-                    if(previous>first_data())return corrupt;
-                    for(u32 f=previous;f<first_data();f++)mark(current.p,f,false);
+                    const u32 previous=align(16ull*ceildiv(prior_end,fpg),F)/F;
+                    if(!prior_summary||previous>field(156)/F)return corrupt;
+                    if(prior_summary==summary_at()){
+                        for(u32 j=previous;j<field(156)/F;j++)mark(current.p,prior_summary+j,false);
+                    }else{
+                        // The joining maps can still reserve the old copy.
+                        // Require the entire old extent to be unreferenced
+                        // and uniformly claimed or uniformly released.
+                        const bool state=bit(current.p,prior_summary);
+                        for(u32 j=0;j<previous;j++){
+                            const auto f=prior_summary+j;
+                            if(!bit(claims.p,f)||bit(current.p,f)!=state)return corrupt;
+                            mark(current.p,f,true);
+                        }
+                    }
                 }
                 Buffer saved;TRY(saved.alloc(h,current.size));gather(saved.p);
                 auto totals_match=[&](){
@@ -806,7 +833,7 @@
             return ok;
         }
         Buffer summary;TRY(summary.alloc(h,field(156),false));
-        TRY(read(u64(dblk)*F,summary.p,summary.size));
+        TRY(read(u64(summary_at())*F,summary.p,summary.size));
         if(observed){
             if(detached&&correcting)return corrupt;
             TRY(phase5(observed,claims,summary,rebuild,correcting||detached));

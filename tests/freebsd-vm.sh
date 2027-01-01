@@ -19,6 +19,27 @@ check(){
     test "$rc" -eq 0
     if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/ufs-check.log; then exit 1; fi
 }
+# The expanded media are sparse. Extract one at a time in the guest.
+for profile in portable aggressive;do
+    tar -xf "summary-$profile.tar" -C /tmp "moved-$profile.img"
+    image="/tmp/moved-$profile.img"
+    device=$(mdconfig -a -t vnode -f "$image")
+    check
+    mount -t ufs "/dev/$device" "$mnt"
+    attached=1
+    test "$(tail -c 8 "$mnt/edge")" = indirect
+    printf 'native' > "$mnt/after-growth"
+    umount "$mnt"
+    attached=0
+    check
+    mount -t ufs -o ro "/dev/$device" "$mnt"
+    attached=1
+    test "$(cat "$mnt/after-growth")" = native
+    test "$(tail -c 8 "$mnt/edge")" = indirect
+    detach
+    rm "$image"
+    echo "FreeBSD $profile relocated summary, allocation and cold remount PASS"
+done
 for image in format-oracle/*.img; do
     echo "$image"
     device=$(mdconfig -a -t vnode -f "$PWD/$image" -o readonly)

@@ -90,7 +90,7 @@
     int role_map(Buffer&roles){
         TRY(roles.alloc(h,total));
         for(u32 g=0;g<groups;g++){
-            const auto start=base(g)+(g?sblk:0),stop=base(g)+(g?dblk:first_data());
+            const auto start=base(g)+(g?sblk:0),stop=base(g)+group_data(g);
             if(stop>total||start>=stop)return corrupt;
             memset(roles.p+start,1,stop-start);
         }

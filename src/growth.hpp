@@ -11,7 +11,7 @@
                !field(1116)&&!field(1216)&&!field(1112)&&!r64(sb.p+1104);
     }
     Buffer prior_group;
-    u32 prior_end=0;
+    u32 prior_end=0,prior_summary=0;
     void extend_group(u32 g,u32 start){
         const u32 end=limit(g);
         w32(cg(g)+20,end);
@@ -36,8 +36,13 @@
            r32(alt+40)!=before-dblk-r32(alt+156)/F-u64(n-1)*(dblk-sblk)||
            r64(alt+1088)!=r32(alt+40)||field(176)!=groups||field(180)!=1||
            r64(sb.p+872)!=total||r32(alt+176)!=n||field(1116))return false;
-        if(!g&&(!prior_end||prior_end==before))prior_end=before;
-        return prior_end==before;
+        const auto at=r32(alt+152),size=r32(alt+156);
+        if(r64(alt+1096)!=at||!summary_layout(at,size,before))return false;
+        // A moved summary must begin in the first added group. No
+        // alternate can nominate a different former allocation.
+        if(at!=summary_at()&&(size>=field(156)||summary_at()!=u64(n)*fpg+dblk))return false;
+        if(!g&&(!prior_end||prior_end==before)){prior_end=before;prior_summary=at;}
+        return prior_end==before&&prior_summary==at;
     }
     // A soft-updates root relocation can have both copies reserved
     // across one barrier. Only the first root extent at the old summary
@@ -45,7 +50,7 @@
     // ownership map for comparison with the dirty primary totals.
     int verify_summary_move(const u8*table,const u8*claims,u8*observed,bool&matched)const{
         matched=false;
-        if(prior_end||!(field(1312)&softdep)||
+        if(prior_end||summary_at()!=dblk||!(field(1312)&softdep)||
            align(16*ceildiv(h.volume_bytes,u64(F)*fpg),F)<=field(156))return ok;
         const auto root=table+256;
         if((r16(root)&0170000)!=0040000||!r64(root+8))return corrupt;
@@ -144,7 +149,20 @@
         if(needed>UINT32_MAX||needed<field(156)||dblk+needed/F>=limit(0)||
            u64(n)*ipg>UINT32_MAX||target-u64(n-1)*fpg<=dblk)return unsupported;
         const bool expand=needed!=field(156);
-        if(expand){
+        const auto prior=summary_at(),old_size=field(156);
+        // When soft updates would require relocating more than the
+        // single root fragment, stage the summary in the first new
+        // group instead. No live data or indirect pointer changes.
+        const bool move=expand&&(prior!=dblk||((field(1312)&softdep)&&needed-old_size>F));
+        if(move){
+            const u64 next=u64(was)*fpg+dblk;
+            if(was>=n||next>=target||!summary_layout(next,needed,target))return unsupported;
+            for(u32 j=0;j<old_size/F;j++){
+                if(isfree(prior+j))return corrupt;
+                mark(avail(prior/fpg),prior%fpg+j,true);
+            }
+            w32(sb.p+152,next);w64(sb.p+1096,next);w32(sb.p+156,needed);
+        }else if(expand){
             const auto stop=dblk+needed/F;
             for(u32 f=first_data();f<stop;f++)if(!isfree(f)){
                 if(relocated)return corrupt;
@@ -161,7 +179,7 @@
         TRY(folder_counts.alloc(h,u64(n)*4));
         for(u32 g=0;g<was;g++)((u32*)folder_counts.p)[g]=r32(cg(g)+24);
         total=target;groups=n;
-        const u32 usable=total-first_data()-u64(groups-1)*(dblk-sblk);
+        const u32 usable=total-dblk-needed/F-u64(groups-1)*(dblk-sblk);
         w32(sb.p+36,total);w32(sb.p+40,usable);w32(sb.p+44,groups);
         w32(sb.p+176,groups);w64(sb.p+872,total);
         w64(sb.p+1080,total);w64(sb.p+1088,usable);
@@ -172,7 +190,7 @@
             w16(p+16,1);w16(p+18,ipg);
             memcpy(p+84,cg()+84,28);w64(p+136,stamp);
             for(u32 i=0;i<sblk;i++)mark(avail(g),i,true);
-            extend_group(g,dblk);
+            extend_group(g,group_data(g));
         }
         if(!editable())return unsupported;
         TRY(counts(&summary));TRY(table.alloc(h,u64(ipg)*128));
@@ -191,7 +209,11 @@
             w64(sb.p+992,pos);TRY(write(pos,sb.p,super));
         }
         w64(sb.p+992,super);
+        // The destination is wholly beyond the old geometry. It must
+        // be durable before a primary or a map can publish the switch.
+        if(move)TRY(write(u64(summary_at())*F,summary.p,summary.size));
         TRY(flush());if(cancelled(h))return busy;
+        if(move)TRY(verify(u64(summary_at())*F,summary.p,summary.size));
         TRY(verify(super,live.sb.p,super));
         for(u32 g=0;g<was;g++)TRY(verify((base(g)+cblk)*F,live.cg(g),cgbytes));
         live.failed=true;
@@ -202,8 +224,9 @@
         TRY(publish(false,true));
         w32(sb.p+1312,field(1312)&~needs_fsck);
         TRY(write((base(was-1)+cblk)*F,cg(was-1),cgbytes));
-        if(expand&&was>1)TRY(write((base(0)+cblk)*F,cg(0),cgbytes));
-        TRY(write(u64(dblk)*F,summary.p,summary.size));TRY(flush());
+        if(expand&&prior/fpg!=was-1)TRY(write((base(prior/fpg)+cblk)*F,cg(prior/fpg),cgbytes));
+        if(!move)TRY(write(u64(summary_at())*F,summary.p,summary.size));
+        TRY(flush());
         TRY(publish(true,false));TRY(publish(true,true));
         return ok;
     }

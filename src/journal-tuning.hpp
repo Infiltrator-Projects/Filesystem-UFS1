@@ -56,7 +56,7 @@
         // special 512-byte root and each alternate's own superblock.
         Buffer inodes,summary,replicas,root;
         TRY(table(inodes));TRY(summary.alloc(h,field(156),false));
-        TRY(read(u64(dblk)*F,summary.p,summary.size));
+        TRY(read(u64(summary_at())*F,summary.p,summary.size));
         TRY(replicas.alloc(h,u64(groups)*super,false));
         for(u32 g=0;g<groups;g++){
             TRY(read((base(g)+sblk)*F,replicas.p+u64(g)*super,super));
@@ -98,7 +98,7 @@
                 TRY(write((base(g)+cblk)*F,cg(g),cgbytes));
                 TRY(write((base(g)+sblk)*F,replicas.p+u64(g)*super,super));
             }
-            TRY(write(u64(dblk)*F,summary.p,summary.size));TRY(flush());
+            TRY(write(u64(summary_at())*F,summary.p,summary.size));TRY(flush());
             TRY(write(super,sb.p,super));TRY(flush());return check();
         };
         recent.ino=0;

@@ -47,6 +47,7 @@ if [ "${1:-}" = verify ];then
         esac
         gzip -dc "$out/$profile-return.img.gz" > "$image"
         test "$(wc -c < "$image" | tr -d '[:space:]')" = "$bytes"
+        rm "$out/$profile-return.img.gz"
         "$tool" vnd0 "$image"
         attached=1
         check
@@ -75,7 +76,7 @@ if [ "${1:-}" = verify ];then
         test "$(cat "$mnt/provider-sym")" = returned
         test "$(cat "$mnt/exchange/renamed")" = returned
         detach
-        gzip -1c "$image" > "$out/$profile-cold.img.gz"
+        gzip -6c "$image" > "$out/$profile-cold.img.gz"
         echo "$os $arch $profile checked provider edits, wrote through a hard link and remounted PASS"
     done
     exit 0

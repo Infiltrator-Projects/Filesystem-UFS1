@@ -188,7 +188,7 @@
                 if(lo<hi)memcpy(out+(lo-start),src+(lo-offset),hi-lo);
             };
             overlay(super,image.sb.p,super);
-            overlay(u64(dblk)*F,summary.p,summary.size);
+            overlay(u64(summary_at())*F,summary.p,summary.size);
             const u32 g=start/F/fpg;
             const u64 backup=(base(g)+sblk)*F;
             w64(image.sb.p+992,backup);overlay(backup,image.sb.p,super);
@@ -550,7 +550,7 @@
         memset(shared.p,255,shared.size);
         auto claim_source=[&](u32 f){
             if(!f||f%R||f>total-R||bit(sources.p,f/R)||
-               (f<fpg?f<first_data():(f%fpg>=sblk&&f%fpg<dblk)))return corrupt;
+               (f<fpg?f<first_data():(f%fpg>=sblk&&f%fpg<group_data(f/fpg))))return corrupt;
             mark(sources.p,f/R,true);++owned;return ok;
         };
         for(u64 j=0;j<blocks;j++)map[j]=j*R+1;
@@ -713,7 +713,7 @@
             TRY(replace(restored.ipos(journal),current,128));
             w64(restored.sb.p+1208,target_epoch);
             Buffer summary;TRY(restored.counts(&summary));
-            TRY(replace(u64(dblk)*F,summary.p,summary.size));
+            TRY(replace(u64(summary_at())*F,summary.p,summary.size));
             for(u32 g=0;g<groups;g++){
                 TRY(replace((base(g)+cblk)*F,restored.cg(g),cgbytes));
                 const u64 backup=(base(g)+sblk)*F;
