@@ -9,8 +9,8 @@ version=$(<VERSION)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 root=$work/root
-so=System/Filesystems/$name.so
-pdf=System/Resources/Documentation/Filesystem-$name.pdf
+so=System/Libraries/Filesystems/UFS1.so
+pdf=System/Resources/Manuals/Filesystems/UFS1.pdf
 . tools/isolated-root.sh
 prepare_test_root "$root" "$so" "$pdf"
 db=(dpkg --force-not-root --log="$work/dpkg.log" --root="$root")

@@ -45,7 +45,7 @@ jobs:
           dpkg-deb -x "$RUNNER_TEMP/native/"*.deb "$RUNNER_TEMP/aggressive"
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/pending-directory.cpp -ldl -o build/pending-directory
           for profile in portable aggressive; do
-            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            so="$RUNNER_TEMP/$profile/System/Libraries/Filesystems/UFS1.so"
             build/pending-directory "$so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ufs1
@@ -53,7 +53,7 @@ jobs:
           done
       - name: Compare Berkeley 4.2BSD and 4.3BSD mkfs and check edited media with ncheck and fsck
         run: |
-          BERKELEY_BIG_ENDIAN=1 bash tests/berkeley.sh "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" "$RUNNER_TEMP/aggressive/System/Filesystems/UFS1.so"
+          BERKELEY_BIG_ENDIAN=1 bash tests/berkeley.sh "$RUNNER_TEMP/portable/System/Libraries/Filesystems/UFS1.so" "$RUNNER_TEMP/aggressive/System/Libraries/Filesystems/UFS1.so"
       - name: Prepare native filesystem images
         run: |
           set -euo pipefail
@@ -64,13 +64,13 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/nfs4.cpp -ldl -o build/nfs4
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/historical.cpp -ldl -o build/historical
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/limits.cpp -ldl -o build/limits
-          build/limits "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so"
+          build/limits "$RUNNER_TEMP/portable/System/Libraries/Filesystems/UFS1.so"
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/directory-limit.cpp -ldl -o build/directory-limit
-          build/directory-limit "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so"
-          build/directory-limit "$RUNNER_TEMP/aggressive/System/Filesystems/UFS1.so"
+          build/directory-limit "$RUNNER_TEMP/portable/System/Libraries/Filesystems/UFS1.so"
+          build/directory-limit "$RUNNER_TEMP/aggressive/System/Libraries/Filesystems/UFS1.so"
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/attributes.cpp -ldl -o build/attributes
           for profile in portable aggressive;do
-            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            so="$RUNNER_TEMP/$profile/System/Libraries/Filesystems/UFS1.so"
             build/attributes "$so" 1 512 "attributes/$profile.img"
             build/attributes "$so" 1 4096
             build/nfs4 "$so" 1 512 "nfs4-images/$profile.img"
@@ -80,12 +80,12 @@ jobs:
           done
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/softupdates.cpp -ldl -o build/softupdates
           for flags in 2 10;do
-            build/softupdates "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" 512 "$flags" create - "soft-input/soft-$flags.img"
-            build/softupdates "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" 512 "$flags" create trim "soft-input/trim-$flags.img"
-            build/softupdates "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" 512 "$flags" create tail "soft-input/tail-$flags.img"
+            build/softupdates "$RUNNER_TEMP/portable/System/Libraries/Filesystems/UFS1.so" 512 "$flags" create - "soft-input/soft-$flags.img"
+            build/softupdates "$RUNNER_TEMP/portable/System/Libraries/Filesystems/UFS1.so" 512 "$flags" create trim "soft-input/trim-$flags.img"
+            build/softupdates "$RUNNER_TEMP/portable/System/Libraries/Filesystems/UFS1.so" 512 "$flags" create tail "soft-input/tail-$flags.img"
           done
           for profile in portable aggressive;do
-            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            so="$RUNNER_TEMP/$profile/System/Libraries/Filesystems/UFS1.so"
             for sector in 512 4096;do
               build/test_format "$so" "format-oracle/$profile-$sector.img" 1 "$sector"
             done
@@ -96,7 +96,7 @@ jobs:
             rm "$RUNNER_TEMP/moved-$profile.img" "$RUNNER_TEMP/spare-$profile.img"
             build/test_format "$so" "format-oracle/$profile-large.img" 1 4096 2048
           done
-          build/test_format "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" format-oracle/multigroup.img 1 4096 3072
+          build/test_format "$RUNNER_TEMP/portable/System/Libraries/Filesystems/UFS1.so" format-oracle/multigroup.img 1 4096 3072
       - name: Independently qualify generated UFS images with FreeBSD fsck
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b
         with:
@@ -129,7 +129,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/newfs-edit.cpp -ldl -o build/newfs-edit
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/freebsd-return.cpp -ldl -o build/freebsd-return
           for profile in portable aggressive;do
-            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            so="$RUNNER_TEMP/$profile/System/Libraries/Filesystems/UFS1.so"
             build/historical "$so"
             build/snapshot "$so" returned/snap.img
             build/many "$so" "returned/many-$profile.img"
@@ -173,7 +173,7 @@ jobs:
         run: |
           set -euo pipefail
           for profile in portable aggressive;do
-            so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            so="$RUNNER_TEMP/$profile/System/Libraries/Filesystems/UFS1.so"
             for sector in 512 4096;do
               image="$RUNNER_TEMP/$profile-big-$sector.img"
               build/newfs-edit "$so" "$sector" --big-endian "$image"
