@@ -12,7 +12,7 @@
     u32 first_data()const{return group_data(0);}
     bool summary_layout(u32 at,u32 size,u32 end)const{
         return at<end&&at==base(at/fpg)+dblk&&size&&size%F==0&&
-               size/F<min(end-at,fpg-at%fpg);
+               size/F<=min(end-at,fpg-at%fpg);
     }
     // Native FreeBSD fs_flags, distinct from the byte order variant.
     static constexpr u32 softdep=0x2,suj=0x8,trim_flag=0x400,acl_flag=0x10,nfs4_flag=0x100;

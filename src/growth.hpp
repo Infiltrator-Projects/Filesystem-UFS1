@@ -168,9 +168,18 @@
             u8 root[128];TRY(inode(2,root));
             move=r32(root+40)!=first_data()||r64(sb.p+872)!=total;
         }
-        if(move){
-            const u64 next=base(was)+dblk;
-            if(was>=n||next>=target||!summary_layout(next,needed,target))return unsupported;
+        const u64 next=base(was)+dblk;
+        if(move&&(was>=n||next>=target||!summary_layout(next,needed,target))){
+            // A short final group can have room for its inode table
+            // but too few fragments for a new copy. Grow the existing
+            // summary only over a completely free, verified suffix.
+            if(!summary_layout(prior,needed,before))return unsupported;
+            for(u32 j=old_size/F;j<needed/F;j++)
+                if(!isfree(prior+j))return unsupported;
+            for(u32 j=old_size/F;j<needed/F;j++)
+                mark(avail(prior/fpg),prior%fpg+j,false);
+            w32(sb.p+156,needed);move=false;
+        }else if(move){
             for(u32 j=0;j<old_size/F;j++){
                 if(isfree(prior+j))return corrupt;
                 mark(avail(prior/fpg),prior%fpg+j,true);

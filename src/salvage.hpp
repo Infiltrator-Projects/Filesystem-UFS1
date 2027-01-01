@@ -158,6 +158,23 @@
         TRY(role_map(roles));
         for(u32 g=0;g<groups;g++)memset(avail(g),0,ceildiv(limit(g),8));
         if(clear)TRY(clear_invalid(s,roles));
+        // FreeBSD reserves inode two for the root. A missing type
+        // alone can be recovered if allocation, both native self links,
+        // their type tags and the original extent still identify it.
+        // Never substitute a different root or accept a conflicting type.
+        auto root=s.table.p+256;
+        if(!classic&&!final&&!(r16(root)&0170000)){
+            const auto f=r32(root+40);
+            const auto size=r64(root+8);
+            if(!bit(s.inodes.p,2)||size<512||size%512||size>max_directory||
+               !f||f>=total||roles.p[f]||bit(s.map.p,f)||r32(root+100))return corrupt;
+            u8 page[512];TRY(read(u64(f)*F,page,512));
+            const auto span=r16(page+16);
+            if(r32(page)!=2||r16(page+4)!=12||page[6]!=4||page[7]!=1||
+               page[8]!='.'||page[9]||r32(page+12)!=2||span<12||span>500||span%4||
+               page[18]!=4||page[19]!=2||page[20]!='.'||page[21]!='.'||page[22])return corrupt;
+            w16(root,0040000|r16(root));
+        }
         for(u32 i=2;i<slots();i++){
             if(cancelled(h))return busy;
             auto p=s.table.p+128ull*i;

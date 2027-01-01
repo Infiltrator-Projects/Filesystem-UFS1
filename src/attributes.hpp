@@ -49,8 +49,67 @@
         if(!b.width||b.width>max_extattr)return unsupported;
         return ok;
     }
+    // Keep user attribute service state in the mount. Autostart uses
+    // a deny list, explicit start uses an allow list. Entries are exact
+    // names, never inode numbers which may be reused after a deletion.
+    // Internal ACL stores are outside this administrative namespace.
+    static constexpr char service_key[]="system.ufs1.extattr_service";
+    static constexpr char enabled_prefix[]="system.ufs1.extattr_enabled.";
+    static constexpr u32 key_bytes=70;
+    u32 service=2,exceptions=0;
+    Buffer switches;
+    const char*exception(u32 index)const{
+        return (const char*)switches.p+u64(index)*key_bytes;
+    }
+    u32 exception_index(const char*key)const{
+        for(u32 j=0;j<exceptions;j++)if(equal(exception(j),key))return j;
+        return exceptions;
+    }
+    void forget_exception(u32 index){
+        if(index==exceptions)return;
+        --exceptions;
+        if(index!=exceptions)
+            memcpy(switches.p+u64(index)*key_bytes,exception(exceptions),key_bytes);
+    }
+    bool user_active(const char*key)const{
+        if(!prefix(key,"user."))return true;
+        return service&&((service==2)!=(exception_index(key)!=exceptions));
+    }
+    int service_get(const Node&n,const char*key,void*out,u32 cap,u32*size){
+        if(n.id!=2)return invalid;
+        u32 value=service;
+        if(key){
+            if(!prefix(key,"user."))return denied;
+            Store b;TRY(backing(key,0,b,false));value=user_active(key);
+        }
+        *size=4;if(cap<4)return full;
+        fs::w32((u8*)out,value);return ok;
+    }
+    int service_set(const Node&n,const char*key,const void*data,u32 size){
+        if(n.id!=2||size!=4||!data)return invalid;
+        const auto value=fs::r32((const u8*)data);
+        if(!key){
+            if(value>2)return invalid;
+            if(value&&service)return busy;
+            switches.reset();exceptions=0;service=value;return ok;
+        }
+        if(!prefix(key,"user."))return denied;
+        if(!service)return unsupported;
+        if(value>1)return invalid;
+        Store b;TRY(backing(key,0,b,false));
+        if(user_active(key)==bool(value))return value?exists:missing;
+        const auto index=exception_index(key);
+        if(index==exceptions){
+            if(exceptions>=slots()||len(key)>=key_bytes)return full;
+            TRY(switches.reserve(h,u64(exceptions+1)*key_bytes,u64(slots())*key_bytes));
+            memcpy(switches.p+u64(exceptions++)*key_bytes,key,len(key)+1);
+        }else forget_exception(index);
+        return ok;
+    }
     int fetch_slot(const Node&n,const char*key,void*out,u32 cap,u32*size){
         *size=0;
+        if(!key)return invalid;
+        if(!user_active(key))return service?missing:unsupported;
         Store b;TRY(backing(key,0,b,false));
         if(n.id==b.node.id)return denied;
         const u64 off=12+u64(n.id)*(12+b.width);
@@ -155,7 +214,11 @@
                 TRY(put_slot(init,n.id,base,nullptr,0,true));TRY(commit(init,false));
             }else if(base.width<old_acl_size)return full;
         }
-        TRY(backing(key,stride,b,true));
+        if(!user_active(key))return service?missing:unsupported;
+        // Only an administrator may initialise a backing store. A
+        // restricted writer must use an existing writable user store.
+        TRY(backing(key,stride,b,!restricted()));
+        if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
         Stage s;TRY(prepare(s));TRY(put_slot(s,n.id,b,value,bytes));
         auto p=s.table.p+128ull*n.id;
         if(access||nf)w16(p,mode);
@@ -276,7 +339,9 @@
             if(i<2||r32(hdr)!=1||r32(hdr+4)>b.width||r32(hdr+4)>b.node.size-offset-12)return corrupt;
             if(allocated(i)&&r32(hdr+8)==r32(inodes.p+128ull*i+108))return busy;
         }
-        return change({Edit::unlink,b.path},true);
+        TRY(change({Edit::unlink,b.path},true));
+        forget_exception(exception_index(key));
+        return ok;
     }
     int remove_attribute(const Node&n,const char*key,u32 bytes){
         if(bytes)return invalid;

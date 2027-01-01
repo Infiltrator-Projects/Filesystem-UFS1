@@ -51,13 +51,17 @@ static void freebsd_access(Driver&d,u32 order,u32 policy){
             ace(3,64,UINT32_MAX,24,256);
             OK(m->set_acl(v,path,acl,sizeof acl));
         };
-        rule("/space/read",2,16,24);rule("/space/none",2,24,24);
-        rule("/space/group",8,0,24);
+        rule("/space/read",2,16|128,24|64);rule("/space/none",2,24|192,24|192);
+        rule("/space/group",8,0,24|192);
     }else{
         meta.mode=0600;OK(m->set(v,"/space/none",&meta));
         meta.mask|=IFS_FS_METADATA_GROUP;meta.mode=0660;meta.group=90004;
         OK(m->set(v,"/space/group",&meta));
     }
+    const auto key="user.comment",remove="system.ufs1.extattr_remove.user.comment";
+    OK(m->set_xattr(v,"/space/read",key,"fixed",5,0));
+    OK(m->set_xattr(v,"/space/none",key,"locked",6,0));
+    OK(m->hardlink(v,"/space/group","/space/alias"));
     if(policy){
         const u64 writes=disk.io.writes;
         for(u32 proposed:{0u,policy==16?256u:16u}){
@@ -94,12 +98,33 @@ static void freebsd_access(Driver&d,u32 order,u32 policy){
     REQUIRE(c->write(v,"/space/none",0,"c",1)==IFS_FS_ACCESS);
     REQUIRE(c->remove(v,"/space/read")==IFS_FS_ACCESS);
     REQUIRE(m->set_acl(v,"/space/read",&byte,1)==IFS_FS_ACCESS);
+    u32 used=0;char data[16]{};
+    OK(m->get_xattr(v,"/space/read",key,data,sizeof data,&used));
+    REQUIRE(used==5&&!std::memcmp(data,"fixed",5));
+    REQUIRE(m->get_xattr(v,"/space/none",key,data,sizeof data,&used)==IFS_FS_ACCESS);
+    for(auto denied:{"/space/none","/space/read","/locked/child"}){
+        REQUIRE(m->set_xattr(v,denied,key,"new",3,0)==IFS_FS_ACCESS);
+        REQUIRE(m->set_xattr(v,denied,remove,nullptr,0,0)==IFS_FS_ACCESS);
+    }
+    REQUIRE(m->set_xattr(v,"/space/group","user.absent","x",1,0)==IFS_FS_NOT_FOUND);
+    for(auto name:{"system.ufs1.extattr_service","system.ufs1.extattr_drop.user.comment",
+                   "system.ufs1.extattr_remove.system.posix1e.acl_access","system.posix1e.acl_access"})
+        REQUIRE(m->set_xattr(v,"/space/group",name,nullptr,0,0)==IFS_FS_ACCESS);
     REQUIRE(writes==disk.io.writes);
+    OK(m->set_xattr(v,"/space/group",key,"shared",6,0));
+    OK(m->get_xattr(v,"/space/alias",key,data,sizeof data,&used));
+    REQUIRE(used==6&&!std::memcmp(data,"shared",6));
+    OK(m->set_xattr(v,"/space/alias",remove,nullptr,0,0));
+    REQUIRE(m->get_xattr(v,"/space/group",key,data,sizeof data,&used)==IFS_FS_NOT_FOUND);
+    OK(m->set_xattr(v,"/space/alias",key,"final",5,0));
     OK(c->write(v,"/space/group",0,"g",1));
     OK(c->create(v,"/space/owned",IFS_FS_ENTRY_FILE));
     OK(m->get(v,"/space/owned",&meta));REQUIRE(meta.owner==70001&&meta.group==90003);
     OK(c->write(v,"/space/owned",0,"w",1));OK(c->unmount(v));
     OK(c->mount(&ro,&v,&info));OK(c->read(v,"/space/group",0,&byte,1));REQUIRE(byte=='g');
+    OK(m->get_xattr(v,"/space/group",key,data,sizeof data,&used));
+    REQUIRE(used==5&&!std::memcmp(data,"final",5));
+    REQUIRE(m->set_xattr(v,"/space/group",key,"x",1,0)==IFS_FS_ACCESS);
     OK(c->read(v,"/space/owned",0,&byte,1));REQUIRE(byte=='w');OK(c->unmount(v));
     OK(c->mount(&caller,&v,&info));OK(c->remove(v,"/space/owned"));
     u64 issues=1;OK(d.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));REQUIRE(!disk.allocated);

@@ -234,6 +234,7 @@ for image in returned/links-*.img;do
     detach
     echo "FreeBSD verified 65500 links, overflow refusal and reuse on $image"
 done
+cc -Wall -Wextra -Werror -o /tmp/ufs-live-snap tests/freebsd-snapshot-live.c
 for image in returned/transfer-*.img;do
     device=$(mdconfig -a -t vnode -f "$PWD/$image")
     sh tests/freebsd-snap-check.sh "$device" 2 transfer
@@ -247,11 +248,11 @@ for image in returned/transfer-*.img;do
     # Read the older image as the kernel replaces two disjoint ranges.
     # Keep one writable descriptor open across removal of its only name.
     exec 8<> "$mnt/large"
+    /tmp/ufs-live-snap "$mnt"
     dd if=/dev/zero of="$mnt/large" bs=16384 seek=128 count=64 conv=notrunc &
     a=$!
     dd if=/dev/zero of="$mnt/large" bs=16384 seek=192 count=64 conv=notrunc &
     b=$!
-    dd if="$mnt/first" of=/tmp/transfer-first.img bs=1m count=32
     wait "$a"
     wait "$b"
     sync
@@ -259,26 +260,25 @@ for image in returned/transfer-*.img;do
     dd if=/dev/zero of=/tmp/zero-ranges bs=1m count=2
     cmp /tmp/live-ranges /tmp/zero-ranges
     rm /tmp/live-ranges /tmp/zero-ranges
-    rm "$mnt/first"
     rm "$mnt/large"
     printf 'retained' >&8
     test ! -e "$mnt/large"
     exec 8>&-
     sync
-    dd if="$mnt/later" of=/tmp/transfer-later.img bs=1m count=32
+    dd if="$mnt/later" of=/tmp/transfer-cold.img bs=1m count=32
     rm "$mnt/later"
     sync
     umount "$mnt"
     mounted=0
     check_clean
     detach
-    for name in first later;do
+    for name in first later cold;do
         device=$(mdconfig -a -t vnode -f "/tmp/transfer-$name.img" -o readonly)
         mount -t ufs -o ro "/dev/$device" "$mnt"
         mounted=1
         word=ORIGINAL
         expected=0d1832f974667eb80604060d167044e33e59c2e976a179145a620dd7399aebf9
-        if [ "$name" = later ];then
+        if [ "$name" != first ];then
             word='SECOND!!'
             expected=d787b33ff25a43c482f22a580469d49d2e5be33ebad1d4fd94d0a65a595cd8ab
         fi

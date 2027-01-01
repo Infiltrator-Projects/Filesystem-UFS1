@@ -155,8 +155,53 @@ static void native(Driver&d,const char*path){
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     std::puts("UFS1 soft updates, 129 and 193 groups, two summary moves and split data PASS");
 }
+// Grow once to move the summary into group one, then leave only a
+// single partial group to add. The old copy can expand in place if
+// and only if all its new fragments are free.
+static void short_group(Driver&d,u32 order,u32 features,u32 suffix,u64 fault=0){
+    using Image=GrowthImage<193>;
+    Image disk(512);auto h=disk.volume(),small=h;
+    small.volume_bytes=Image::start;
+    small.options_data="newfs=8192/1024";small.options_bytes=15;small.options_format_id="ufs1";
+    auto c=d.c;auto ops=d.v;Info info{sizeof info};void*v=nullptr;
+    auto word=[&](u64 pos){
+        u32 n=0;for(u32 k=0;k<4;k++)n=n*256+disk.base[8192+pos+(order==1?3-k:k)];
+        return n;
+    };
+    OK(ops->format(&small,order,"SHORT",features));OK(c->mount(&h,&v,&info));
+    OK(c->create(v,"/keep",IFS_FS_ENTRY_FILE));OK(c->write(v,"/keep",98302,"12345",5));
+    const u64 prior=192*Image::start;
+    OK(ops->resize(v,prior,0));
+    const u32 old=word(152),data=word(20);
+    REQUIRE(old==word(188)+data&&word(156)==3072);
+    const u64 end=prior+1024ull*(data+suffix);
+    disk.base[end]=0xaf;
+    disk.io={};disk.fail_flush=fault;
+    const int status=ops->resize(v,end,0);
+    disk.fail_flush=0;const u64 barriers=disk.io.flushes;
+    if(fault){
+        REQUIRE(status==IFS_FS_IO_ERROR);c->unmount(v);
+        OK(c->mount(&h,&v,&info));u64 repaired=0;
+        OK(ops->repair(v,0,&repaired));OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+        REQUIRE(info.total_bytes==prior||info.total_bytes==end);
+        if(info.total_bytes==prior)OK(ops->resize(v,end,0));
+    }else OK(status);
+    OK(c->unmount(v));OK(c->mount(&h,&v,&info));REQUIRE(info.total_bytes==end);
+    REQUIRE(word(152)==(suffix==4?prior/1024+data:old)&&word(156)==4096);
+    char out[5];OK(c->read(v,"/keep",98302,out,5));REQUIRE(!std::memcmp(out,"12345",5));
+    u64 issues=1;OK(ops->check(v,0,&issues));REQUIRE(!issues&&disk.base[end]==0xaf);
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    if(!fault){
+        REQUIRE(barriers&&barriers<12);
+        for(u64 i=1;i<=barriers;i++)short_group(d,order,features,suffix,i);
+        std::printf("UFS1 short final group, order %u features %u spare %u, %llu barriers PASS\n",
+                    order,features,suffix,(unsigned long long)barriers);
+    }
+}
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);Driver driver(argv[1],"ufs1");
+    for(u32 order:{1u,2u})for(u32 flags:{2u,10u})for(u32 spare:{1u,3u,4u})
+        short_group(driver,order,flags,spare);
     native(driver,argc==3?argv[2]:nullptr);
     for(u32 order:{1u,2u})exercise<257>(driver,order,0,true);
     for(u32 order:{1u,2u})for(u32 features:{2u,10u}){

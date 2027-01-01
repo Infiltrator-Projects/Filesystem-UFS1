@@ -134,7 +134,12 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
     if(!v.failed)return ok;
     const Host host=v.h;const auto identity=v.identity;const bool replace=v.replace_allowed,draft=v.draft_acl;
     const u32 policy=(v.quotas[0].ino?1u:0u)|(v.quotas[1].ino?2u:0u);
+    // The attribute session survives the in-place mount reconstruction.
+    const auto service=v.service,exceptions=v.exceptions;
+    auto saved=v.switches.p;const auto bytes_saved=v.switches.size;v.switches.p=nullptr;
     v.~Volume();auto*next=new(&v)Volume(host);
+    next->service=service;next->exceptions=exceptions;
+    next->switches.p=saved;next->switches.size=bytes_saved;next->switches.owner=&next->h;
     int rc=next->open();
     if(!rc&&policy)rc=next->bind_quotas(policy);
     next->identity=identity;next->replace_allowed=replace;next->draft_acl=draft;
@@ -438,6 +443,9 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
             if(v.field(1312)&Volume::nfs4_flag)TRY(v.nfs_permission(n,0x40));
             else TRY(v.permission(n,4));
         }
+        if(equal(key,Volume::service_key))return v.service_get(n,nullptr,out,capacity,size);
+        if(Volume::prefix(key,Volume::enabled_prefix))
+            return v.service_get(n,key+sizeof(Volume::enabled_prefix)-1,out,capacity,size);
         if(Volume::prefix(key,Volume::width_prefix))
             return v.attribute_width(n,key+sizeof(Volume::width_prefix)-1,out,capacity,size);
         if(equal(key,Volume::access_key)&&!(v.field(1312)&Volume::nfs4_flag))return v.read_acl(n,out,capacity,size);
@@ -450,12 +458,24 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
 static int set_property(void*handle,const char*path,const char*key,const void*data,u32 size,u32 flags){
     if(!key||(!data&&size))return invalid;
     if(flags)return unsupported;
-    ACTIVE;if(v.vendor)return unsupported;if(v.restricted())return denied;
+    ACTIVE;if(v.vendor)return unsupported;
     if(!v.classic&&Volume::internal_path(path))return denied;
     if(readonly(v.h))return denied;
     if(v.plan_id||cancelled(v.h))return busy;
     Node n;TRY(v.find(path,n));
+    if(v.restricted()){
+        if(v.classic)return denied;
+        const bool remove=Volume::prefix(key,Volume::remove_prefix);
+        const char*user=remove?key+sizeof(Volume::remove_prefix)-1:key;
+        if(!Volume::prefix(user,"user."))return denied;
+        if(v.field(1312)&Volume::nfs4_flag)TRY(v.nfs_permission(n,0x80));
+        else TRY(v.permission(n,2));
+        return remove?v.remove_attribute(n,user,size):v.put_property(n,user,data,size);
+    }
     if(v.classic&&equal(key,"system.ufs1.inode"))return denied;
+    if(!v.classic&&equal(key,Volume::service_key))return v.service_set(n,nullptr,data,size);
+    if(!v.classic&&Volume::prefix(key,Volume::enabled_prefix))
+        return v.service_set(n,key+sizeof(Volume::enabled_prefix)-1,data,size);
     if(Volume::tuning_key(key))return v.write_tuning(n,key,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::quota_prefix))return v.write_limits(n,key,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::width_prefix))

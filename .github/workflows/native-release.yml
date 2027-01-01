@@ -474,7 +474,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Handle stale SUJ root counts, staggered group layouts, growth from full volumes, attribute preallocation and additional NetBSD and OpenBSD fragment sizes."
+              --notes "Control user attribute access on mounted volumes, recover missing root types with independent evidence and expand summaries on short final groups."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
