@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Only the first RA81 partition is presented to the Common V2 host.
+// Use partition a for the system disk. Only a separate scratch disk can expose partition c.
 #include "berkeley-reconnect.hpp"
 #include "berkeley-alternates.hpp"
 #include "selected-super.hpp"
@@ -359,6 +359,49 @@ static void boot_volume(Driver&driver,int version,bool returned){
     std::printf("RA81 system partition %s, boot area and entire kernel unchanged PASS\n",
                 returned?"reopened":"edited");
 }
+// Exercise a whole RA81, separate from the boot disk. The guest appends
+// to a sparse file high in the double-indirect tree. Leave space for
+// the original kernel to round up to a full block with signed offsets.
+static void whole_drive(Driver&d,const char*path,u32 version,bool prepare,bool final_check){
+    Disk disk(512,891072u*512);
+    auto h=disk.host(final_check);h.realtime_ns=[](void*)->u64{return 378691200ull*1000000000;};
+    if(prepare){
+        OK(d.v->format(&h,version-39,"",0));
+    }else{
+        auto in=std::fopen(path,"rb");REQUIRE(in);
+        REQUIRE(std::fread(disk.image.data(),1,disk.image.size(),in)==disk.image.size());
+        REQUIRE(std::fgetc(in)==EOF&&!std::ferror(in)&&!std::fclose(in));
+    }
+    auto field=[&](u32 off){u32 a;std::memcpy(&a,disk.image.data()+8192+off,sizeof a);return a;};
+    REQUIRE(field(44)==109&&field(52)==1024&&field(36)==445536);
+    auto c=d.c;Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
+    OK(c->mount(&h,&v,&info));
+    const u64 off=(1ull<<31)-32768;
+    auto verify=[&](const char*name,u64 position,const char*expected){
+        char buf[40]{};Entry e{};e.structure_bytes=sizeof e;
+        auto len=std::strlen(expected);REQUIRE(len<sizeof buf);
+        OK(c->stat(v,name,&e));REQUIRE(e.size_bytes==position+len);
+        OK(c->read(v,name,position,buf,len));REQUIRE(!std::memcmp(buf,expected,len));
+    };
+    if(!prepare)verify("/guest",0,final_check?"vax\nprovider\nconfirmed\n":"vax\n");
+    if(prepare||(!final_check&&!std::strcmp(path,"native.dsk"))){
+        OK(c->create(v,"/edge",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/edge",off,"large\n",6));
+    }
+    if(!prepare&&!final_check)OK(c->write(v,"/guest",4,"provider\n",9));
+    if(final_check){
+        verify("/edge",off,"large\nvax\n");
+        char byte=1;OK(c->read(v,"/edge",off-1,&byte,1));REQUIRE(!byte);
+    }else verify("/edge",off,"large\n");
+    u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    if(!final_check){
+        auto out=std::fopen(path,prepare?"wb":"r+b");REQUIRE(out);
+        REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),out)==disk.image.size());
+        REQUIRE(!std::fclose(out));
+    }else REQUIRE(!disk.io.writes);
+    std::printf("Whole RA81 %s %s 109 groups and sparse tail PASS\n",path,prepare?"prepared":final_check?"verified":"edited");
+}
 int main(int argc,char**argv){
     REQUIRE(argc==4||argc==5);
     Driver d(argv[1],"ufs1");
@@ -369,6 +412,11 @@ int main(int argc,char**argv){
     const bool prepare=!std::strcmp(argv[3],"prepare");
     const bool final_check=!std::strcmp(argv[3],"verify");
     REQUIRE(prepare||final_check||!std::strcmp(argv[3],"return"));
+    if(argc==5&&!std::strcmp(argv[4],"whole")){
+        whole_drive(d,"provider.dsk",version,prepare,final_check);
+        if(!prepare)whole_drive(d,"native.dsk",version,false,final_check);
+        return 0;
+    }
     const int variant=argc==5?std::atoi(argv[4]):(version==42?13:14);
     REQUIRE(variant>=3&&variant<=14&&variant%2==(version==42));
     exchange(d,"provider.dsk",variant,prepare,final_check);

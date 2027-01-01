@@ -19,7 +19,7 @@ layouts = (
 if len(sys.argv) == 2:
     # Keep system.dsk and the verified boot loader immutable. Each
     # geometry has its own pair of blank disks and fresh root clones.
-    for number in range(len(layouts)):
+    for number in range(len(layouts) + 1):
         with tempfile.TemporaryDirectory(dir=".") as tmp:
             work = Path(tmp)
             for name in ("exchange", "UFS1.so", "boot42", "system.dsk"):
@@ -28,14 +28,18 @@ if len(sys.argv) == 2:
                 [sys.executable, "-u", str(Path(__file__).resolve()), version, str(number)],
                 cwd=work, check=True,
             )
-    print("Berkeley", version, "six layouts, 24 cold boots and 48 native fsck runs PASS")
+    print("Berkeley", version, "six partition layouts and whole RA81, 28 cold boots and 56 native fsck runs PASS")
     sys.exit(0)
 layout = int(sys.argv[2])
-assert len(sys.argv) == 3 and 0 <= layout < len(layouts)
+assert len(sys.argv) == 3 and 0 <= layout <= len(layouts)
+whole = layout == len(layouts)
+if whole:
+    layout = 0
 variant = 3 + layout * 2 + int(version == "43")
 geometry = layouts[layout]
 fragment_sectors = geometry[3] // 512
-sectors = 15884 // fragment_sectors * fragment_sectors
+partition = 891072 if whole else 15884
+sectors = partition // fragment_sectors * fragment_sectors
 print("Berkeley format variant", variant, "mkfs", *geometry, "usable sectors", sectors, flush=True)
 
 assert Path("system.dsk").is_file() and Path("boot42").is_file()
@@ -69,7 +73,7 @@ run 2
 
 
 def driver(stage):
-    subprocess.run(["./exchange", "./UFS1.so", version, stage, str(variant)], check=True)
+    subprocess.run(["./exchange", "./UFS1.so", version, stage, "whole" if whole else str(variant)], check=True)
 
 
 def console(text):
@@ -134,14 +138,22 @@ def boot(first, data):
         prompt("/bin/sh MAKEDEV ra1")
         run("cd /")
         run("mkdir /exchange")
-        raw, dev = "/dev/rra1a", "/dev/ra1a"
+        part = "c" if whole else "a"
+        raw, dev = "/dev/rra1" + part, "/dev/ra1" + part
         if first and data == "native.dsk":
-            out = prompt("/etc/mkfs " + raw + " 15884 " + " ".join(map(str, geometry)))
+            out = prompt("/etc/mkfs " + raw + f" {partition} " + " ".join(map(str, geometry)))
             assert any(re.search(rf":\s+{sectors} sectors\b", line) for line in out), out
         check(raw)
         run("/etc/mount " + dev + " /exchange")
         run("cd /exchange")
-        if first:
+        if whole:
+            if first:
+                run("echo vax >guest")
+            else:
+                run("cat guest", ["vax", "provider"])
+                run("echo confirmed >>guest")
+                run("echo vax >>edge")
+        elif first:
             if data == "provider.dsk":
                 run("cat relative", ["from-provider"])
                 run("echo updated >>alias")
@@ -228,7 +240,7 @@ def boot(first, data):
 
 
 driver("prepare")
-# The controller exposes an entire drive, the provider only partition a.
+# Both guest and provider see partition a or c of the disposable data drive.
 for path in ("native.dsk", "provider.dsk"):
     with open(path, "xb" if path.startswith("native") else "r+b") as disk:
         disk.truncate(drive_bytes)

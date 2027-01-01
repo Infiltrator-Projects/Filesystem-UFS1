@@ -11,6 +11,7 @@ trap 'rm -rf -- "$work"' EXIT
 g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley.cpp -ldl -o "$work/check"
 g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley-parameters.cpp -ldl -o "$work/parameters"
 g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/tunefs.cpp -ldl -o "$work/tune"
+g++ -std=c++20 -Wall -Wextra -Werror -O2 -Iinclude -Imodule tests/berkeley-capacity.cpp -ldl -o "$work/capacity"
 for release in 42 43;do
 dir="$work/$release"
 mkdir "$dir"
@@ -160,6 +161,7 @@ done
 sha256sum -c checker.sha256
 python3 "$here/berkeley-fsck.py" "$release"
 gcc -w -O1 -std=gnu89 -fcommon -fwrapv -fno-strict-aliasing -include check-host.h adapt-*.c -o check
+./mkfs high.raw 4194303 32 16 8192 1024 16 10 60 2048 >high.log
 ./mkfs density.raw 32768 32 5 4096 1024 16 3 75 4096 >density.log
 ./mkfs cylinder.raw 65536 128 1 8192 1024 32 20 90 1024 >cylinder.log
 ./mkfs odd.raw 65536 25 8 8192 2048 12 0 50 8192 >odd.log
@@ -182,6 +184,7 @@ if [[ $release == 43 ]];then
 fi
 )
 for so in "$@";do
+    "$work/capacity" "$so" "$release" "$dir/high.raw"
     "$dir/policy" "$so" "$release"
     "$work/tune" "$so" "$dir/ra81.img" "$dir/primary.raw" "$dir/every.raw"
     "$work/parameters" "$so" "$dir/density.raw" mkfs=32,5,4096,1024,16,3,75,4096 0

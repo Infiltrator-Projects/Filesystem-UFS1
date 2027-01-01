@@ -415,7 +415,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Selectable UFS1 block and fragment sizes with balanced cylinder groups, expanded FreeBSD newfs checks and three block sizes for NetBSD and OpenBSD media. See the specification audit for remaining limits."
+              --notes "Original Berkeley formatter comparisons up to 4,194,303 sectors. Both VAX kernels check entire RA81 data drives and append near the signed file size limit. Includes portable and offline native builds."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
