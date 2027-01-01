@@ -101,6 +101,14 @@ cat >shim.h <<'EOF'
 #define isset(a,i) ((a)[(i)/8]&(1<<((i)%8)))
 #define isclr(a,i) (!isset(a,i))
 #include "bsd-inode.h"
+// The VAX headers name the least significant half of a quad by index.
+// Switch only those aliases when targeting a big-endian processor.
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#undef i_size
+#undef di_size
+#define i_size i_ic.ic_size.val[1]
+#define di_size di_ic.ic_size.val[1]
+#endif
 #include "fix-fs.h"
 #include "bsd-dir.h"
 _Static_assert(sizeof(struct direct)==264,"dir");
@@ -161,6 +169,15 @@ done
 sha256sum -c checker.sha256
 python3 "$here/berkeley-fsck.py" "$release"
 gcc -w -O1 -std=gnu89 -fcommon -fwrapv -fno-strict-aliasing -include check-host.h adapt-*.c -o check
+if [[ ${BERKELEY_BIG_ENDIAN:-0} == 1 ]];then
+    cross=(powerpc-linux-gnu-gcc -static -fsigned-char -w -std=gnu89 -fwrapv)
+    "${cross[@]}" -include shim.h fix-mkfs.c -o mkfs-ppc
+    "${cross[@]}" -include shim.h fix-ncheck.c -o ncheck-ppc
+    "${cross[@]}" -O1 -fcommon -fno-strict-aliasing -include check-host.h adapt-*.c -o check-ppc
+    qemu-ppc ./mkfs-ppc be-density.raw 32768 32 5 4096 1024 16 3 75 4096 >be-density.log
+    qemu-ppc ./mkfs-ppc be-cylinder.raw 65536 128 1 8192 1024 32 20 90 1024 >be-cylinder.log
+    qemu-ppc ./mkfs-ppc be-odd.raw 65536 25 8 8192 2048 12 0 50 8192 >be-odd.log
+fi
 ./mkfs high.raw 4194303 32 16 8192 1024 16 10 60 2048 >high.log
 ./mkfs density.raw 32768 32 5 4096 1024 16 3 75 4096 >density.log
 ./mkfs cylinder.raw 65536 128 1 8192 1024 32 20 90 1024 >cylinder.log
@@ -190,6 +207,23 @@ for so in "$@";do
     "$work/parameters" "$so" "$dir/density.raw" mkfs=32,5,4096,1024,16,3,75,4096 0
     "$work/parameters" "$so" "$dir/cylinder.raw" mkfs=128,1,8192,1024,32,20,90,1024 0
     "$work/parameters" "$so" "$dir/odd.raw" mkfs=25,8,8192,2048,12,0,50,8192 0
+    if [[ ${BERKELEY_BIG_ENDIAN:-0} == 1 ]];then
+        for spec in density:32,5,4096,1024,16,3,75,4096 cylinder:128,1,8192,1024,32,20,90,1024 odd:25,8,8192,2048,12,0,50,8192;do
+            volume="$dir/returned.raw"
+            BERKELEY_RETURN="$volume" "$work/parameters" "$so" "$dir/be-${spec%%:*}.raw" "mkfsbe=${spec#*:}" 0
+            qemu-ppc "$dir/ncheck-ppc" "$volume" >"$work/names"
+            cat "$work/names"
+            awk '$2=="/proof"{a=$1} $2=="/folder/alias"{b=$1} $2=="/folder/link"{s=$1}
+                END{exit !(a>3 && a==b && s>3 && s!=a)}' "$work/names"
+            qemu-ppc "$dir/check-ppc" "$volume" >"$work/scan"
+            cat "$work/scan"
+            test "$(wc -l < "$work/scan")" -eq 8
+            grep -q ' (NO WRITE)$' "$work/scan"
+            for phase in 1 2 3 4 5;do grep -Fq "** Phase $phase - " "$work/scan";done
+            grep -q '^5 files, .* free (' "$work/scan"
+            rm -- "$volume"
+        done
+    fi
     BERKELEY_EXCHANGE=1 "$work/check" "$so" "$dir/"*.img
     for volume in "$dir/"*.img.changed "$dir/"*.img.cleared; do
         count=10

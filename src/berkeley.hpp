@@ -34,8 +34,12 @@
         TRY(candidate.alloc(h,super,false));TRY(first.alloc(h,super,false));
         TRY(read(super,candidate.p,super));TRY(read(2*super,first.p,super));
         auto alt=first.p;
-        if(fs::r32(alt+1372)!=magic||!old_positions(alt+1320)||!early_geometry(alt)||
-           fs::r32(alt+44)<2||u64(fs::r32(alt+8))*fs::r32(alt+52)!=2*super)return missing;
+        // Derive byte order only from the independent copy. A recognised
+        // primary with the opposite byte order cannot be its sibling.
+        be=get(alt+1372,4,true)==magic;
+        if(r32(alt+1372)!=magic||get(candidate.p+1372,4,!be)==magic||
+           !old_positions(alt+1320)||!early_geometry(alt,be)||
+           r32(alt+44)<2||u64(r32(alt+8))*r32(alt+52)!=2*super)return missing;
         // Keep the primary time, counts, mount and policy. Only these
         // geometry words can be reconstructed from a format-time copy.
         // Retain the exact prior bytes until the user requests repair.
@@ -44,7 +48,7 @@
         u32 words=0;
         for(u32 off=8;off<1376;off+=4){
             if(off==32||(off>=192&&off<856)||same(candidate.p+off,alt+off,4))continue;
-            if(tunable(off)&&tune_value(off,fs::r32(candidate.p+off))&&tune_value(off,fs::r32(alt+off)))continue;
+            if(tunable(off)&&tune_value(off,r32(candidate.p+off))&&tune_value(off,r32(alt+off)))continue;
             if(!(off<=28||off==36||off==40||off==44||off==48||off==52||off==56||
                        off==116||off==120||off==124||off==152||off==156||
                        (off>=160&&off<=188)||off==1372))return missing;
@@ -54,7 +58,7 @@
         // Reconstruct the entire volume from this candidate and require
         // every cylinder group's own backup to corroborate it.
         TRY(open(candidate.p));
-        if(!original_geometry()||be||groups<2||dirty||base(1)<=base(0))return corrupt;
+        if(!original_geometry()||groups<2||dirty||base(1)<=base(0))return corrupt;
         TRY(audit(false));
         damaged_words=words;dirty=true;return ok;
     }
@@ -106,13 +110,13 @@
 
     // Original Berkeley VAX geometry. A separate explicit format choice
     // keeps modern UFS1 defaults and later feature fields out of this path.
-    int format_berkeley(BerkeleyLayout layout,bool bsd43,u32 optim){
+    int format_berkeley(BerkeleyLayout layout,bool bsd43,u32 optim,bool big=false){
         if(cancelled(h))return busy;
         const auto seconds=now(h)/1000000000;
         if(seconds>INT32_MAX||h.volume_bytes>INT32_MAX||h.volume_bytes%512||
            h.volume_bytes<2*super)return unsupported;
         const u32 stamp=seconds;
-        classic=true;B=layout.block;F=layout.fragment;R=B/F;
+        classic=true;be=big;B=layout.block;F=layout.fragment;R=B/F;
         const u32 spf=F/512,spb=B/512,spc=layout.tracks*layout.sectors,cpg=layout.cylinders;
         const u32 stride=align(ceildiv(layout.sectors,spf),R);
         u32 heads=1;while(heads<layout.tracks)heads*=2;

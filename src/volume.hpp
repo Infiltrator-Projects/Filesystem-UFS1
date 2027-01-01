@@ -24,13 +24,14 @@ struct Volume : Session {
     };
     // Same positional inputs as VAX mkfs, with the capacity supplied
     // by the partition and the 4.3 optimisation selected by flags.
-    static bool mkfs_parameters(const Host&host,BerkeleyLayout&geometry){
+    static bool mkfs_parameters(const Host&host,BerkeleyLayout&geometry,bool&big){
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_data||
            host.options_bytes<20||host.options_bytes>96||
-           !ifs_fs_format_id_equal(host.options_format_id,id)||
-           !same(host.options_data,"mkfs=",5))return false;
+           !ifs_fs_format_id_equal(host.options_format_id,id))return false;
         const auto data=(const u8*)host.options_data;
-        u32 values[8]{},at=5;
+        big=same(data,"mkfsbe=",7);
+        if(!big&&!same(data,"mkfs=",5))return false;
+        u32 values[8]{},at=big?7u:5u;
         for(u32 i=0;i<8;i++){
             u32 first=at;
             while(at<host.options_bytes&&data[at]>='0'&&data[at]<='9'){
@@ -58,8 +59,8 @@ struct Volume : Session {
         const u32 value=fs::r32(p);
         return (!value||value==UINT32_MAX)&&fs::r32(p+4)==value&&fs::r32(p+36)==value;
     }
-    static bool early_geometry(const u8*p){
-        return fs::r32(p+48)<=8192&&fs::r32(p+24);
+    static bool early_geometry(const u8*p,bool big=false){
+        return get(p+48,4,big)<=8192&&get(p+24,4,big);
     }
     static int probe(const Host&h,u32&v){
         if(h.volume_bytes<super+1376)return missing;
@@ -149,8 +150,8 @@ struct Volume : Session {
             // (-1) with no rotation cycle. Only the original Berkeley
             // zero-cycle layout can use zero for the unused table tail.
             if(fixed){
-                const bool unused=!be&&!field(856)&&!field(1356)&&
-                    early_geometry(sb.p)&&old_positions(sb.p+1320);
+                const bool unused=!field(856)&&!field(1356)&&
+                    early_geometry(sb.p,be)&&old_positions(sb.p+1320);
                 if((!unused&&field(1356)!=UINT32_MAX)||cgbytes<984||ipg>2048||
                    r32(p+980)!=cg_magic)return corrupt;
             }
@@ -181,7 +182,7 @@ struct Volume : Session {
             if(blocks>total/R||frags>total||free!=blocks*R+frags)return corrupt;
         }else if(requested)return unsupported;
         if(vendor!=netbsd&&!layout_only&&option!=8&&!dirty&&free!=u64(field(196))*R+field(204)&&(!original||readonly(h)))return corrupt;
-        const bool early=!be&&old_positions(sb.p+1320)&&early_geometry(sb.p);
+        const bool early=!be&&old_positions(sb.p+1320)&&early_geometry(sb.p,be);
         info={sizeof(Info),be?2u:early?berkeley:1u,255,B,u64(total)*F,free*F};
         if(!classic){memcpy(label,sb.p+680,32);label[32]=0;}
         else label[0]=0;

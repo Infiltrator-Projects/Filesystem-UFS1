@@ -18,9 +18,10 @@
         if(!start||h.logical_sector_bytes!=512||start+super>h.volume_bytes)return invalid;
         TRY(chosen_header.alloc(h,super,false));TRY(read(start,chosen_header.p,super));
         auto alt=chosen_header.p;
-        if(fs::r32(alt+1372)!=magic||!old_positions(alt+1320)||!early_geometry(alt))return unsupported;
+        be=get(alt+1372,4,true)==magic;
+        if(r32(alt+1372)!=magic||!old_positions(alt+1320)||!early_geometry(alt,be))return unsupported;
         TRY(open(alt,false,true));
-        if(!original_geometry()||be||dirty||!groups||(groups>1&&base(1)<=base(0)))return unsupported;
+        if(!original_geometry()||dirty||!groups||(groups>1&&base(1)<=base(0)))return unsupported;
         bool match=false;
         u32 size=field(104);
         if(size<1376||size>super)return corrupt;

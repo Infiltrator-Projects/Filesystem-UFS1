@@ -189,11 +189,11 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
             plain.options_bytes=0;plain.options_data=nullptr;plain.options_format_id=nullptr;
             return Volume::format(plain,name?name:"",variant==2,flags,0,block,frag);
         }
-        Volume::BerkeleyLayout custom{};
+        Volume::BerkeleyLayout custom{};bool big=false;
         const bool newer=variant==Volume::berkeley43;
         if((!newer&&variant!=Volume::berkeley)||flags>u32(newer)||(name&&*name)||
-           h->logical_sector_bytes!=512||!Volume::mkfs_parameters(*h,custom))return unsupported;
-        return Volume(*h).format_berkeley(custom,newer,flags);
+           h->logical_sector_bytes!=512||!Volume::mkfs_parameters(*h,custom,big))return unsupported;
+        return Volume(*h).format_berkeley(custom,newer,flags,big);
     }
     if(variant>=Volume::berkeley&&variant<Volume::berkeley_limit){
         const auto layout=(variant-Volume::berkeley)/2;

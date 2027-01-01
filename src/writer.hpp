@@ -714,7 +714,7 @@
             if(classic){
                 // Original Berkeley backups describe the mkfs geometry.
                 // Free-space totals and the time on the primary can age.
-                if(!agrees(backup.p,!be&&early_geometry(sb.p)&&old_positions(sb.p+1320)))return corrupt;
+                if(!agrees(backup.p,early_geometry(sb.p,be)&&old_positions(sb.p+1320)))return corrupt;
                 continue;
             }
             if(vendor){

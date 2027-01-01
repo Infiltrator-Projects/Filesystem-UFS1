@@ -6,8 +6,8 @@ Reviewed 1 January 2027. **Full original-system compatibility remains open.** Co
 |---|---:|---|
 | Native | 41 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
 | Tested | 57 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 16 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
-| Open | 2 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
+| Partial | 17 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Open | 1 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 116 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
 Rows have stable IDs within each section. Each statement applies only to the cases named. A test link identifies the procedure or the nearest implementation boundary. For new cases, require the corresponding job to finish on the exact source tree before counting an operating-system result. A green build by itself changes no classification.
@@ -48,7 +48,7 @@ Compare sys/h/fs.h structures fs, cg and csum, etc/mkfs.c routines mkfs, initcg 
 | B-18 | Tested | Allocation policy | Directory distribution, inode and fragment rotors, smallest partial run, section and rotational preferences, quadratic and fallback searches, quota charges and reserved-space enforcement. Against each original kernel compare six geometries, 36 directory placements, the overflow order and 2,304 preferences. Replacement uses fresh space until publication. | [placement.hpp](../src/placement.hpp), [berkeley-placement.cpp](../tests/berkeley-placement.cpp), [berkeley.sh](../tests/berkeley.sh), [berkeley-limits.hpp](../tests/berkeley-limits.hpp) |
 | B-19 | Tested | Other original mkfs inputs | Supply nsect, ntrak, bsize, fsize, cpg, minfree, rps and nbpi through the original positional interface. 4.3 also accepts the optimisation flag. Six additional whole-image comparisons cover custom densities, one-track and odd-sector media. This covers mkfs inputs within the fixed-group VAX limits, not every hardware disk table. | [berkeley.hpp](../src/berkeley.hpp), [volume.hpp](../src/volume.hpp), [berkeley-parameters.cpp](../tests/berkeley-parameters.cpp), [berkeley.sh](../tests/berkeley.sh) |
 | B-20 | Tested | Historical upper limits | Exercise signed 32-bit EOF, direct and indirect boundaries, link saturation and 94 percent of available space with different caller identities. Match both original formatters byte for byte at 4,194,303 sectors, 512 groups and 983,040 inodes. Reject an extra sector or byte without writes and verify the final signed byte after remount. The separate guest case requires both kernels to check both media origins on all 891,072 RA81 sectors and append near the signed file limit. The 2 GiB boundary is a host comparison, beyond the RA81 capacity. | [capacity](../tests/berkeley-capacity.cpp), [VAX](../tests/vax.py), [berkeley-limits.hpp](../tests/berkeley-limits.hpp), [writer.hpp](../src/writer.hpp) |
-| B-21 | Open | Alternate architecture qualification | No native big-endian Berkeley kernel round trip for the historical fixed-group writer. | [vax.py](../tests/vax.py) |
+| B-21 | Partial | Alternate architecture qualification | Format, edit, tune and repair big-endian fixed groups for both releases. Compare all bytes against hosted Berkeley mkfs across three geometries per release and check edited links and indirect files with hosted PowerPC ncheck and fsck. Original big-endian kernel qualification remains outstanding. | [Berkeley suite](../tests/berkeley.sh), [exchange](../tests/berkeley-parameters.cpp) |
 
 ## Berkeley inodes, data and directory rules
 

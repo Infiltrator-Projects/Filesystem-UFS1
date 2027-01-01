@@ -23,7 +23,7 @@ jobs:
           sudo install -d -m 1777 /Temporary
           opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o Acquire::Languages=none)
           sudo apt-get "${opts[@]}" update
-          sudo apt-get "${opts[@]}" install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils sleuthkit
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends build-essential binutils dpkg-dev xz-utils sleuthkit gcc-powerpc-linux-gnu libc6-dev-powerpc-cross qemu-user
       - name: Verify portable and native drivers and upgrade paths
         run: |
           set -euo pipefail
@@ -51,7 +51,7 @@ jobs:
           done
       - name: Compare Berkeley 4.2BSD and 4.3BSD mkfs and check edited media with ncheck and fsck
         run: |
-          bash tests/berkeley.sh "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" "$RUNNER_TEMP/aggressive/System/Filesystems/UFS1.so"
+          BERKELEY_BIG_ENDIAN=1 bash tests/berkeley.sh "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" "$RUNNER_TEMP/aggressive/System/Filesystems/UFS1.so"
       - name: Prepare native filesystem images
         run: |
           set -euo pipefail
@@ -415,7 +415,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Original Berkeley formatter comparisons up to 4,194,303 sectors. Both VAX kernels check entire RA81 data drives and append near the signed file size limit. Includes portable and offline native builds."
+              --notes "Big-endian fixed-group 4.2BSD and 4.3BSD formatting, tuning and alternate superblock recovery. Check complete images and returned files with Berkeley utilities on emulated PowerPC."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

@@ -60,7 +60,7 @@
         return modern_tune_value(off,field(off))&&modern_tune_value(off,r32(other+off));
     }
     bool tuning_supported(const Node&n)const{
-        return n.id==2&&(classic?(!be&&original_geometry()):editable());
+        return n.id==2&&(classic?original_geometry():editable());
     }
     u32 tuning_size()const{return classic&&identity.release!=43?16:20;}
     int read_tuning(const Node&n,const char*key,void*out,u32 capacity,u32*size)const{
