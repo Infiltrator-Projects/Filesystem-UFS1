@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "growth-image.hpp"
-static void exercise(Driver&d,u32 order,u32 flags,u64 fault=0){
-    using Image=GrowthImage<1025>;
+template<u64 Groups>static void exercise(Driver&d,u32 order,u32 flags,u64 fault=0){
+    using Image=GrowthImage<Groups>;
     Image disk(order==1?512:4096);auto h=disk.volume(),small=h;
     small.volume_bytes=Image::start;
     auto c=d.c;auto ops=d.v;Info info{sizeof info};void*v=nullptr;
@@ -20,6 +20,26 @@ static void exercise(Driver&d,u32 order,u32 flags,u64 fault=0){
     OK(c->write(v,"/regular",0,"regular",7));
     // Capture all old inodes, including the root and indirect tree.
     const u64 pos=u64(word(8192+16))*fragment;
+    if constexpr(Groups==257){
+        // Model an already relocated root. Exchange two one-fragment
+        // allocations and the corresponding pointers on a closed image.
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        const u64 root=pos+2*128+40;
+        u64 ordinary=0;
+        for(u32 id=3;id<word(8192+184);id++){
+            const u64 ptr=pos+id*128+40;
+            const u64 data=u64(word(ptr))*fragment;
+            if(data&&data+7<=Image::start&&!std::memcmp(disk.base+data,"regular",7)){
+                REQUIRE(!ordinary);ordinary=ptr;
+            }
+        }
+        REQUIRE(ordinary&&word(root)==at+1&&word(ordinary)>at+1);
+        const auto a=u64(word(root))*fragment,b=u64(word(ordinary))*fragment;
+        for(u32 i=0;i<fragment;i++)std::swap(disk.base[a+i],disk.base[b+i]);
+        for(u32 i=0;i<4;i++)std::swap(disk.base[root+i],disk.base[ordinary+i]);
+        OK(c->mount(&h,&v,&info));
+        u64 problems=1;OK(ops->check(v,0,&problems));REQUIRE(!problems);
+    }
     const std::vector<u8> old(disk.base+pos,disk.base+pos+128*word(8192+184));
     disk.io={};disk.fail_flush=fault;
     const int rc=ops->resize(v,Image::finish,0);
@@ -35,7 +55,7 @@ static void exercise(Driver&d,u32 order,u32 flags,u64 fault=0){
         if(info.total_bytes==Image::start)OK(ops->resize(v,Image::finish,0));
     }else OK(rc);
     REQUIRE(!std::memcmp(old.data(),disk.base+pos,old.size()));
-    REQUIRE(word(8192+152)==group+at&&word(8192+156)==5*fragment&&word(8192+44)==1025);
+    REQUIRE(word(8192+152)==group+at&&word(8192+156)==(Groups/256+1)*fragment&&word(8192+44)==Groups);
     REQUIRE(disk.base[Image::finish]==0xa7);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     if(!fault){
@@ -57,9 +77,9 @@ static void exercise(Driver&d,u32 order,u32 flags,u64 fault=0){
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     if(!fault){
         REQUIRE(barriers>0&&barriers<=16);
-        for(u64 i=1;i<=barriers;i++)exercise(d,order,flags,i);
-        std::printf("UFS1 order %u flags %u moved summary, 1025 groups, %llu interrupted barriers PASS\n",
-                    order,flags,(unsigned long long)barriers);
+        for(u64 i=1;i<=barriers;i++)exercise<Groups>(d,order,flags,i);
+        std::printf("UFS1 order %u flags %u moved summary, %u groups, %llu interrupted barriers PASS\n",
+                    order,flags,(unsigned)Groups,(unsigned long long)barriers);
     }
 }
 // Supply native FreeBSD with a sparse, provider-grown 129 group
@@ -100,5 +120,8 @@ static void native(Driver&d,const char*path){
 int main(int argc,char**argv){
     REQUIRE(argc==2||argc==3);Driver driver(argv[1],"ufs1");
     native(driver,argc==3?argv[2]:nullptr);
-    for(u32 order:{1u,2u})for(u32 features:{2u,10u})exercise(driver,order,features);
+    for(u32 order:{1u,2u})for(u32 features:{2u,10u}){
+        exercise<257>(driver,order,features);
+        exercise<1025>(driver,order,features);
+    }
 }

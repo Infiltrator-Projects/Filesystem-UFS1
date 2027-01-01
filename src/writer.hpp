@@ -103,13 +103,18 @@
         v.ipg=max(256,v.B/128);v.total=host.volume_bytes/v.F;
         // The cylinder group maps must fit in one filesystem block.
         // Balance the groups while keeping fragment offsets aligned.
-        const u32 capacity=(v.B-174-v.ipg/8)*8;
+        // The native group-size check also reserves a 32-bit alignment
+        // word after the fragment map, even without a cluster summary.
+        const u32 capacity=(v.B-174-4-v.ipg/8)*8;
         const u32 maxgroup=min(2048*MiB/v.F,capacity-capacity%v.R);
         v.groups=block?ceildiv(v.total,maxgroup):ceildiv(host.volume_bytes,2048*MiB);
         v.fpg=align(ceildiv(v.total,v.groups),v.R);
-        v.sblk=align(16384,v.B)/v.F;v.cblk=v.sblk+v.R;v.iblk=v.cblk+v.R;
+        // A 4 KiB block contains only half of the reserved superblock.
+        // Every alternate needs the full 8 KiB before its group map.
+        v.sblk=align(2*super,v.B)/v.F;
+        v.cblk=v.sblk+align(super,v.B)/v.F;v.iblk=v.cblk+v.R;
         v.dblk=v.iblk+v.ipg*128ull/v.F;
-        v.cgbytes=align(174+v.ipg/8+ceildiv(v.fpg,8),v.F);
+        v.cgbytes=align(174+v.ipg/8+ceildiv(v.fpg,8)+4,v.F);
         if(v.cgbytes>v.B||v.dblk+ceildiv(16ull*v.groups,v.F)+v.R>=v.limit(0)||
            v.dblk+v.R>=v.limit(v.groups-1))return unsupported;
         return v.initialise(name,flags);

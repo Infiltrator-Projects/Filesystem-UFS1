@@ -455,7 +455,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Relocate FreeBSD summaries during growth. Support short final groups and 64 KiB blocks on NetBSD and OpenBSD FFSv1. Preserve repeated OpenBSD mount flags. Install fresh 4.2BSD and 4.3BSD RA81 roots through the provider and boot them under SIMH."
+              --notes "Format 4 KiB blocks with all fragment sizes and grow the summary past occupied file data."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

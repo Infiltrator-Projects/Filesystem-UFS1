@@ -54,6 +54,27 @@ for image in format-oracle/*.img; do
         *geometry-*) test "$(tail -c 8 "$mnt/edge")" = indirect;;
     esac
     detach
+    case "$image" in
+        *geometry-*-4096-*.img)
+            # Allocate beyond the direct range in FreeBSD and check
+            # both origins again from a new read-only attachment.
+            device=$(mdconfig -a -t vnode -f "$PWD/$image")
+            mount -t ufs "/dev/$device" "$mnt"
+            attached=1
+            dd if=/dev/zero of="$mnt/kernel" bs=4096 count=15
+            printf 'kernel' >> "$mnt/kernel"
+            detach
+            device=$(mdconfig -a -t vnode -f "$PWD/$image" -o readonly)
+            check
+            mount -t ufs -o ro "/dev/$device" "$mnt"
+            attached=1
+            test "$(stat -f '%z' "$mnt/kernel")" = 61446
+            test "$(tail -c 6 "$mnt/kernel")" = kernel
+            test "$(tail -c 8 "$mnt/edge")" = indirect
+            test "$(cat "$mnt/soft")" = UFS1-test
+            detach
+            echo "FreeBSD $image kernel allocation and cold remount PASS";;
+    esac
 done
 mkdir returned
 cp format-oracle/portable-512.img returned/modified.img

@@ -6,14 +6,18 @@ static void geometry(Driver&d,u32 order,const char*prefix=nullptr){
     auto meta=(const IfsFsMetadataOpsV2*)ifs_fs_group_v2(d.api,IFS_FS_GROUP_METADATA);
     Disk disk(512);auto h=disk.host(),rw=disk.host(),ro=disk.host(true);
     h.options_format_id="ufs1";
-    for(auto bad:{"newfs=4096/4096","newfs=8192/512","newfs=0/0","newfs=8192/10240",
+    for(auto bad:{"newfs=2048/512","newfs=4096/256","newfs=4096/8192","newfs=8192/512","newfs=0/0","newfs=8192/10240",
                   "newfs=8192/1024/","newfs=08192/2048","newfs=8192/4095",
                   "newfs=65536/4096","newfs=8192/","newfs=8192x4096","newfs=8192/16384"}){
         h.options_data=bad;h.options_bytes=std::strlen(bad);
         REQUIRE(d.v->format(&h,order,"Invalid",0)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
     }
+    auto wide=h;wide.logical_sector_bytes=wide.physical_sector_bytes=4096;
+    wide.options_data="newfs=4096/512";wide.options_bytes=14;
+    REQUIRE(d.v->format(&wide,order,"Mismatch",0)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
     struct Size {u32 b,f;};
-    for(auto layout:{Size{8192,1024},Size{8192,2048},Size{16384,8192},Size{8192,8192},
+    for(auto layout:{Size{4096,512},Size{4096,1024},Size{4096,2048},Size{4096,4096},
+                     Size{8192,1024},Size{8192,2048},Size{16384,8192},Size{8192,8192},
                      Size{32768,4096},Size{65536,8192}}){
         const auto b=layout.b,f=layout.f;
         char option[40];h.options_bytes=std::snprintf(option,sizeof option,"newfs=%u/%u",b,f);
@@ -30,7 +34,8 @@ static void geometry(Driver&d,u32 order,const char*prefix=nullptr){
         REQUIRE(sb(104)==((1376+f-1)/f)*f);
         const u32 groups=sb(44),fpg=sb(188);
         REQUIRE(groups>=1&&groups<20&&fpg%(b/f)==0);
-        if(f==1024)REQUIRE(groups>1);
+        if(f<=1024)REQUIRE(groups>1);
+        if(b==4096)REQUIRE(sb(8)*f==16384&&sb(12)*f==24576&&sb(16)*f==28672);
         for(u32 i=0;i<groups;i++){
             u64 base=u64(i)*fpg*f,alt=base+u64(sb(8))*f,cg=base+u64(sb(12))*f;
             REQUIRE(alt%b==0&&cg%b==0&&cg>=alt+8192);

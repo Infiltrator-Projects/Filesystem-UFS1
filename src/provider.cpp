@@ -181,7 +181,7 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
             };
             u32 block,frag;
             if(!number(block)||pos>=h->options_bytes||p[pos++]!='/'||!number(frag)||
-               pos!=h->options_bytes||block<8192||frag<1024||frag>8192||
+               pos!=h->options_bytes||block<4096||frag<512||frag>8192||
                frag<h->logical_sector_bytes||block<frag||block>8*frag||
                h->volume_bytes/frag>INT32_MAX)return unsupported;
             if(cancelled(*h))return busy;

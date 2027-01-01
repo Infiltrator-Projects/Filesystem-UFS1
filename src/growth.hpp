@@ -153,7 +153,14 @@
         // When soft updates would require relocating more than the
         // single root fragment, stage the summary in the first new
         // group instead. No live data or indirect pointer changes.
-        const bool move=expand&&(prior!=dblk||((field(1312)&softdep)&&needed-old_size>F));
+        bool move=expand&&(prior!=dblk||((field(1312)&softdep)&&needed-old_size>F));
+        if(expand&&!move&&(field(1312)&softdep)&&!isfree(first_data())){
+            // Even one additional fragment may collide with a file or
+            // metadata once the original root has moved. Leave its owner
+            // in place. Only the original root has a relocation proof.
+            u8 root[128];TRY(inode(2,root));
+            move=r32(root+40)!=first_data()||r64(sb.p+872)!=total;
+        }
         if(move){
             const u64 next=u64(was)*fpg+dblk;
             if(was>=n||next>=target||!summary_layout(next,needed,target))return unsupported;
