@@ -56,7 +56,10 @@ MEDIA_TESTS := $(B)/test_format $(B)/test_module $(B)/historical
 else
 MEDIA_TESTS := $(B)/test_probe
 endif
-check: audit $(B)/test_contract $(B)/test_lifecycle $(MEDIA_TESTS)
+$(B)/nfs4: tests/nfs4.cpp tests/host.hpp $(SO)
+	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
+check: $(B)/nfs4 audit $(B)/test_contract $(B)/test_lifecycle $(MEDIA_TESTS)
+	for order in 1 2; do for sector in 512 4096; do $(B)/nfs4 "$(abspath $(SO))" $$order $$sector || exit 1; done; done
 	bash tests/check.sh "$(B)" "$(NAME)"
 	"$(B)/historical" "$(abspath $(SO))"
 sanitise:

@@ -25,9 +25,77 @@
         mode=(mode&~0777u)|access;
         return ok;
     }
+    // FreeBSD vfs.acl_nfs4_old_semantics. Emit propagating and effective
+    // entries separately, then apply the mode to the effective rules. Build
+    // into a new slot so an expanding ACL cannot overwrite its input.
+    int draft_nfs4(u8*out,u32 mode,u32 owner,bool folder,const u8*source,
+                   bool inherit,bool&extended)const{
+        const auto rights=[](u32 m){return (m&4?8u:0u)|(m&2?48u:0u)|(m&1);};
+        constexpr u32 data=0x39,allow=256,deny=512;
+        const u32 user=rights(mode>>6),group=rights(mode>>3);
+        u32 count=0;
+        auto entry=[&](u32 i){return out+24+16*i;};
+        auto emit=[&](u32 tag,u32 id,u32 perm,u32 kind,u32 flags){
+            if(count>=254)return full;
+            auto e=entry(count++);
+            w32(e,tag);w32(e+4,id);w32(e+8,perm);w16(e+12,kind);w16(e+14,flags);
+            return ok;
+        };
+        const u32 n=source?r32(source+4):0;
+        for(u32 i=0;i<n;i++){
+            const auto e=source+24+16*i;
+            const u32 tag=r32(e),who=r32(e+4),kind=r16(e+12);
+            u32 perm=r32(e+8),flags=r16(e+14);
+            if(inherit){
+                if(!(flags&3)||(!folder&&!(flags&1))||
+                   (folder&&!(flags&2)&&(flags&4)))continue;
+                if(folder&&!(flags&4)){
+                    TRY(emit(tag,who,perm,kind,flags|8));
+                    if(!(flags&2))continue;
+                }
+                flags&=~15u;
+                if(kind==allow)perm&=~0x6000u;
+            }else if(flags&8){
+                TRY(emit(tag,who,perm,kind,flags));continue;
+            }else if(flags&3){
+                TRY(emit(tag,who,perm,kind,flags|8));flags&=~7u;
+            }
+            if(tag!=2&&tag!=8)perm&=~data;
+            else if(kind==allow){
+                // Reuse only an immediately preceding matching deny covering
+                // a subset of these data permissions. Other denies stand.
+                auto prev=count?entry(count-1):nullptr;
+                if(!prev||r32(prev)!=tag||r32(prev+4)!=who||r16(prev+12)!=deny||
+                   r16(prev+14)||(r32(prev+8)&~(perm&data))){
+                    TRY(emit(tag,who,0,deny,flags));prev=entry(count-1);
+                }
+                if(tag==8)perm&=~(group&~user);
+                const u32 ceiling=tag==2&&who==owner?user:group;
+                w32(prev+8,perm&data&~ceiling);
+            }
+            TRY(emit(tag,who,perm,kind,flags));
+        }
+        // Recognise the six mode entries after clearing data permissions.
+        // Repeated chmod must not grow an already canonical tail.
+        const u32 tags[]={1,1,4,4,64,64},base[]={0,0x6480,0,0,0x6480,0x9240};
+        bool tail=count>=6;
+        for(u32 j=0;tail&&j<6;j++){
+            const auto e=entry(count-6+j);
+            tail=r32(e)==tags[j]&&r32(e+4)==UINT32_MAX&&r32(e+8)==base[j]&&
+                 r16(e+12)==(j%2?allow:deny)&&!r16(e+14);
+        }
+        if(tail)count-=6;
+        extended=count!=0;
+        for(u32 j=0;j<6;j++){
+            const u32 bits=rights(mode>>(6-3*(j/2)));
+            TRY(emit(tags[j],UINT32_MAX,base[j]|(j%2?bits:data&~bits),j%2?allow:deny,0));
+        }
+        w32(out,254);w32(out+4,count);return ok;
+    }
     // PSARC/2010/029. Deny rules before the inheritable portion stop
     // later everyone/group entries granting bits withheld by the mode.
-    int make_nfs4(u8*out,u32 mode,bool folder,const u8*parent,bool&extended)const{
+    int make_nfs4(u8*out,u32 mode,bool folder,const u8*parent,bool&extended,u32 uid)const{
+        if(draft_acl)return draft_nfs4(out,mode,uid,folder,parent,true,extended);
         const auto allowed=[](u32 rwx){
             return 0x9240u|(rwx&4?8u:0u)|(rwx&2?48u:0u)|(rwx&1);
         };
@@ -61,7 +129,7 @@
         Buffer a;TRY(a.alloc(h,nfs4_bytes));u32 bytes=0,mode=n.mode;
         int rc=fetch_slot(n,nfs4_key,a.p,nfs4_bytes,&bytes);
         if(rc==missing){
-            bool ext=false;TRY(make_nfs4(a.p,mode,n.type==dir,nullptr,ext));
+            bool ext=false;TRY(make_nfs4(a.p,mode,n.type==dir,nullptr,ext,n.uid));
         }else{
             if(rc)return rc==full?corrupt:rc;
             if(validate_nfs4(a.p,bytes,n.type==dir,mode,false))return corrupt;
@@ -77,8 +145,10 @@
         if(rc)return rc==full?corrupt:rc;
         if(validate_nfs4(a.p,bytes,true,mode,false))return corrupt;
         Buffer result;TRY(result.alloc(h,nfs4_bytes));
-        bool extra=false;TRY(make_nfs4(result.p,r16(s.table.p+128ull*child),folder,a.p,extra));
+        auto inode=s.table.p+128ull*child;u32 child_mode=r16(inode);
+        bool extra=false;TRY(make_nfs4(result.p,child_mode,folder,a.p,extra,r32(inode+112)));
         if(!extra)return ok;
+        TRY(validate_nfs4(result.p,nfs4_bytes,folder,child_mode,false));w16(inode,child_mode);
         Store store;TRY(backing(nfs4_key,0,store,false));
         return put_slot(s,child,store,result.p,nfs4_bytes);
     }

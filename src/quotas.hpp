@@ -5,6 +5,20 @@
         if(host.structure_bytes<IFS_FS_HOST_V2_OPTIONS_BYTES||!host.options_bytes)return 0;
         if(!ifs_fs_format_id_equal(host.options_format_id,id))return UINT32_MAX;
         if(!host.options_data)return UINT32_MAX;
+        const auto bytes=host.options_bytes;
+        const auto data=(const char*)host.options_data;
+        if(bytes==7&&same(data,"nfs4old",7))return draft_policy;
+        if(bytes>8&&same(data,"nfs4old,",8)){
+            Host rest{};memcpy(&rest,&host,min(host.structure_bytes,sizeof rest));
+            rest.options_bytes-=8;rest.options_data=data+8;
+            const auto other=standard_options(rest,out);
+            if(other&~23u)return UINT32_MAX;
+            return other|draft_policy;
+        }
+        return standard_options(host,out);
+    }
+    static constexpr u32 draft_policy=512;
+    static u32 standard_options(const Host&host,Credentials*out){
         if(host.options_bytes==6&&same(host.options_data,"netbsd",6))return netbsd;
         if(host.options_bytes==7&&same(host.options_data,"openbsd",7))return openbsd;
         if(backup_sector(host))return 32;
@@ -38,12 +52,14 @@
     } quotas[2];
     bool accounting_enabled()const{return quotas[0].ino||quotas[1].ino;}
     bool quota_inode(u64 ino)const{return ino&&(ino==quotas[0].ino||ino==quotas[1].ino);}
-    bool replace_allowed=false;
+    bool replace_allowed=false,draft_acl=false;
     int configure_quotas(){
         Credentials parsed{};
         const auto policy=mount_options(h,&parsed);if(policy==UINT32_MAX)return unsupported;
         if(vendor||policy==netbsd||policy==openbsd)
             return policy==vendor||(!policy&&readonly(h))?ok:unsupported;
+        draft_acl=(policy&draft_policy)!=0;
+        if(draft_acl&&(classic||!(field(1312)&nfs4_flag)))return unsupported;
         if(parsed.release){
             if(dirty)return unsupported;
             if(parsed.release==14){if(classic||!editable())return unsupported;}

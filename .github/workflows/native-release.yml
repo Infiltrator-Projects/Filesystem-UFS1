@@ -407,7 +407,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Set FreeBSD UFS1 metadata space on the primary or every copy. Keep the first indirect block inline on sequential writes and apply the FreeBSD time and space policies when fragment growth is blocked. Test both byte orders, interrupted writes, native tunefs and fsck_ffs. Includes the Common V2 driver and offline installer."
+              --notes "Add the optional FreeBSD draft NFSv4 inheritance and chmod policy. Compare both policies with native UFS. Keep aligned tail growth in place and seek contiguous runs across fragmented free space. Includes the Common V2 driver and offline installer."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

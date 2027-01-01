@@ -1133,10 +1133,33 @@
                 return ok;
             }
             const u32 was=fragments(old,j),need=fragments(bytes,j);
+            // Append only beyond the published EOF. A sector shared
+            // with visible data, a saved view or a recovery edit still
+            // takes the replacement path. No old pointer changes here.
+            if(!classic&&!vendor&&!corrected&&!shared_snapshot&&s.rotors.p&&j<12&&
+               (r16(p)&0170000)==0100000&&bytes>old&&old>start&&old<stop&&
+               old%h.logical_sector_bytes==0&&(lo>=hi||lo>=old)&&extend_fragment(s,f,was,need)){
+                const auto skip=old-start;
+                const u32 extra=need*F-skip;
+                memset(data.p,0,extra);
+                if(hi>lo)memcpy(data.p+(lo-old),(const u8*)ch.data+(lo-ch.offset),hi-lo);
+                const u64 where=u64(f)*F+skip;
+                TRY(write(where,data.p,extra));TRY(verify(where,data.p,extra));
+                units+=need-was;return ok;
+            }
             if(f){retire(s,f,was);units-=was;}
             if(!need){w32(ptr,0);return ok;}
             const bool whole=f&&need>was&&was<R&&grow_fragment(s,f,was,need);
-            u32 dst=placed_block(s,ino,r16(p),j,ptr,index,need,false,j==12?after_indirect:0,whole);
+            u32 cluster=1;
+            if(!classic&&!vendor&&!f&&need==R&&j>=old_n&&lo==start&&hi==stop&&
+               (r16(p)&0170000)==0100000&&field(1316)>1){
+                const u32 window=min(field(1316),field(88));
+                if(window>1&&index%window==0){
+                    const u64 remaining=(ch.offset+ch.count-start)/B;
+                    cluster=min(window,min(remaining,(j<12?12:fan)-index));
+                }
+            }
+            u32 dst=placed_block(s,ino,r16(p),j,ptr,index,need,false,j==12?after_indirect:0,whole,cluster);
             if(!dst&&whole)dst=placed_block(s,ino,r16(p),j,ptr,index,need);
             if(!dst)return full;
             memset(data.p,0,need*F);
@@ -1334,6 +1357,10 @@
             }
             inode_clock(p,16,stamp);if(!classic)w32(p+108,gen?gen:1);
             mark(imap,i,true);
+            // Validate ACL expansion before even writing an unpublished
+            // directory block. A failed inheritance leaves the image intact.
+            if(!classic&&!internal&&!symbolic&&(field(1312)&nfs4_flag))
+                TRY(inherit_nfs4(s,parent,i,folder));
             if(folder){
                 if(!classic&&!vendor)w32(p+4,r32(s.table.p+parent*128ull+4)+1);
                 TRY(names(s,i,nullptr,0,nullptr,parent,true));
@@ -1347,7 +1374,6 @@
             }
             if(!classic&&!internal&&!symbolic){
                 if(field(1312)&acl_flag)TRY(inherit_acl(s,parent,i,folder));
-                if(field(1312)&nfs4_flag)TRY(inherit_nfs4(s,parent,i,folder));
             }
             TRY(names(s,parent,nullptr,i,leaf));
         }else{
@@ -1509,8 +1535,17 @@
             if(rc!=missing){
                 if(rc!=full||bytes!=nfs4_bytes)return rc&&rc!=full?rc:corrupt;
                 Store b;TRY(backing(nfs4_key,0,b,false));
+                Buffer result;bool extra=false;
+                if(draft_acl){
+                    Buffer prior;TRY(prior.alloc(h,nfs4_bytes));
+                    TRY(read_nfs4(n,prior.p,nfs4_bytes,&bytes));TRY(result.alloc(h,nfs4_bytes));
+                    u32 mode=r16(p);
+                    TRY(draft_nfs4(result.p,mode,r32(p+112),n.type==dir,prior.p,false,extra));
+                    TRY(validate_nfs4(result.p,nfs4_bytes,n.type==dir,mode,false));w16(p,mode);
+                }
                 Stage s;TRY(prepare(s));memcpy(s.table.p+n.id*128ull,p,128);
-                TRY(put_slot(s,n.id,b,nullptr,0,true));return commit(s,false);
+                TRY(put_slot(s,n.id,b,extra?result.p:nullptr,extra?nfs4_bytes:0,!extra));
+                return commit(s,false);
             }
         }
         return store_inode(n,p);

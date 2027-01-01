@@ -171,6 +171,15 @@
         }
         return group*fpg+data_start(group);
     }
+    // Like ffs_fragextend, stay inside the original physical block.
+    // Only the newly occupied suffix is reserved. The original block
+    // was partial so neither whole-block count changes.
+    bool extend_fragment(Stage&s,u32 at,u32 was,u32 need)const{
+        if(!at||!was||was>=need||at%R+need>R||u64(at)+need>total)return false;
+        for(u32 i=was;i<need;i++)if(!bit(s.map.p,at+i))return false;
+        for(u32 i=was;i<need;i++)mark(s.map.p,at+i,false);
+        return true;
+    }
     // FreeBSD ffs_realloccg changes policy only when the old fragment
     // cannot grow in place. Preserve the old bytes until publication.
     // A time-oriented move starts in a whole block but claims only the
@@ -187,7 +196,7 @@
         }else if(reserve>5&&frags<=usable*reserve/200)s.optim=0;
         return time&&need<R;
     }
-    u32 placed_block(Stage&s,u32 ino,u16 mode,u64 logical,const u8*ptr,u32 index,u32 need,bool indirect=false,u32 adjacent=0,bool whole_only=false)const{
+    u32 placed_block(Stage&s,u32 ino,u16 mode,u64 logical,const u8*ptr,u32 index,u32 need,bool indirect=false,u32 adjacent=0,bool whole_only=false,u32 cluster=1)const{
         if(!s.rotors.p)return take(s.map.p,need);
         if(!need||need>R)return 0;
         if(ino>=slots())return 0;
@@ -232,6 +241,16 @@
                 if(best<R){r.fragment=where&~7u;return claim(where,false);}
             }
             const u32 exact=pref/R*R;
+            // On a fresh sequential write choose the start of a complete
+            // run before settling for an isolated block. Cylinder-group
+            // summaries can be stale within a stage, so check its map.
+            if(cluster>1&&need==R&&r.free>=cluster){
+                u32 consecutive=0;
+                for(u32 n=exact;n+R<=span;n+=R){
+                    consecutive=free_block(n)?consecutive+1:0;
+                    if(consecutive==cluster)return claim(n-(cluster-1)*R,true);
+                }
+            }
             if(pref&&free_block(exact))return claim(exact,true);
             if(!classic){
                 const u32 end=align(span,R);

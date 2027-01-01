@@ -10,6 +10,8 @@ opts=(-O1 -g -Iinclude -Imodule -fno-omit-frame-pointer -fsanitize=address,undef
 "${CXX:-g++}" -std=c++20 -fPIC -shared -fvisibility=hidden -DSANITISE "${opts[@]}" src/provider.cpp -o "$so"
 "${CXX:-g++}" -std=c++20 -no-pie "${opts[@]}" tests/test_contract.cpp -ldl -o "$base/contract"
 "${CC:-gcc}" -std=c11 -no-pie "${opts[@]}" tests/test_lifecycle.c -ldl -o "$base/lifecycle"
+"${CXX:-g++}" -std=c++20 -no-pie "${opts[@]}" tests/nfs4.cpp -ldl -o "$base/nfs4"
 export ASAN_OPTIONS=detect_leaks=0
+for order in 1 2;do for sector in 512 4096;do "$base/nfs4" "$so" "$order" "$sector";done;done
 "$base/contract" "$so" "${name,,}"
 for s in 512 4096;do "$base/lifecycle" "$so" "${name,,}" "$s";done

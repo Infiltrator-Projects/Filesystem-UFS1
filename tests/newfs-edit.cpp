@@ -40,6 +40,26 @@ int main(int argc,char**argv){
         std::puts("Both native quota databases remained protected across growth PASS");
     }
     const u64 block=info.block_bytes,fan=block/4;
+    if(!reversed){
+        // Make a succession of isolated blocks before the first free
+        // cluster on a native volume with cylinder-group cluster summaries.
+        std::vector<u8> span(8*block,0x63);char temp[32];
+        auto fence=[&](u32 i){std::snprintf(temp,sizeof temp,"/fence%02u",i);return temp;};
+        for(u32 i=0;i<16;i++){
+            OK(c->create(v,fence(i),IFS_FS_ENTRY_FILE));OK(c->write(v,temp,0,span.data(),block));
+        }
+        for(u32 i=0;i<16;i+=2)OK(c->remove(v,fence(i)));
+        OK(c->create(v,"/cluster",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/cluster",0,span.data(),span.size()));
+        IfsFsExtentV2 runs[16]{};u32 count=0;
+        OK(driver.df->map(v,"/cluster",0,runs,16,&count));
+        REQUIRE(count==1&&runs[0].length==span.size());
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+        std::vector<u8> got(span.size());OK(c->read(v,"/cluster",0,got.data(),got.size()));REQUIRE(got==span);
+        OK(c->remove(v,"/cluster"));for(u32 i=1;i<16;i+=2)OK(c->remove(v,fence(i)));
+        OK(driver.v->check(v,0,&errors));REQUIRE(!errors);
+        std::puts("FreeBSD clustered allocation past eight isolated blocks PASS");
+    }
     const u64 triple=(12+fan+fan*fan)*block;
     OK(c->create(v,"/tiers",IFS_FS_ENTRY_FILE));
     OK(c->write(v,"/tiers",triple-1,"xyz",3));

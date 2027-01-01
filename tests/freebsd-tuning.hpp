@@ -145,6 +145,34 @@ static void tune_modern(Driver&d,u32 variant,u32 sector){
     OK(c->mount(&ro,&v,&info));verify_zone(reserve,true);
     OK(c->read(v,"/adjacent",0,back.data(),back.size()));REQUIRE(data==back);OK(c->unmount(v));
     std::printf("FreeBSD UFS1 %u %u metadata zone, retries and first indirect placement PASS\n",variant,sector);
+    // Append and sparse extension inside a partially occupied block.
+    // A rejected data write or first flush must preserve the visible file.
+    for(u32 fault:{1u,2u,0u}){
+        disk.image=expected;OK(c->mount(&rw,&v,&info));
+        OK(c->create(v,"/lead",IFS_FS_ENTRY_FILE));
+        OK(c->create(v,"/tail",IFS_FS_ENTRY_FILE));
+        OK(c->write(v,"/lead",0,data.data(),2*frag));
+        OK(c->write(v,"/tail",0,data.data(),frag));
+        const auto at=read(inode+128,40);REQUIRE(at&&at%ratio+3<=ratio);
+        if(fault){
+            if(fault==1)disk.fail_write=disk.io.writes+1;
+            else disk.fail_flush=disk.io.flushes+1;
+            REQUIRE(c->write(v,"/tail",frag+23,data.data(),frag-23)==IFS_FS_IO_ERROR);
+            disk.fail_flush=disk.fail_write=0;OK(c->unmount(v));OK(c->mount(&rw,&v,&info));
+            Entry e{};e.structure_bytes=sizeof e;OK(c->stat(v,"/tail",&e));
+            REQUIRE(e.size_bytes==frag);OK(c->read(v,"/tail",0,back.data(),frag));
+            REQUIRE(!std::memcmp(back.data(),data.data(),frag));check();
+        }
+        OK(c->write(v,"/tail",frag+23,data.data(),frag-23));
+        REQUIRE(read(inode+128,40)==at);
+        OK(c->truncate(v,"/tail",3*frag));REQUIRE(read(inode+128,40)==at);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));check();
+        OK(c->read(v,"/tail",0,back.data(),3*frag));
+        for(u32 j=0;j<3*frag;j++)
+            REQUIRE(back[j]==((j<frag||(j>=frag+23&&j<2*frag))?0xa6:0));
+        OK(c->unmount(v));
+    }
+    std::printf("FreeBSD UFS1 %u %u physical tail retained across append, sparse extension and retries PASS\n",variant,sector);
     // Leave a two-fragment hole and block the next fragment of a
     // different file. Compare both the chosen run and the next policy.
     for(u32 policy:{0u,1u})for(u32 minfree:{2u,8u}){

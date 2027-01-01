@@ -157,6 +157,28 @@ for image in nfs4-images/*.img; do
     detach
     echo "FreeBSD libc decoded inherited NFSv4 ACL from $image"
 done
+# Both policies use the same UFS kernel code. Compare the exact ordered
+# entries and modes independently of the UFS1 backing-file checks above.
+cc -Wall -Wextra -Werror -o /tmp/check-policy tests/freebsd-policy.c
+oldpolicy=$(sysctl -n vfs.acl_nfs4_old_semantics)
+trap 'sysctl vfs.acl_nfs4_old_semantics="$oldpolicy"; detach; rmdir "$mnt"' EXIT
+device=$(mdconfig -a -t swap -s 128m)
+newfs -O 2 "/dev/$device"
+tunefs -N enable "/dev/$device"
+mount -t ufs "/dev/$device" "$mnt"
+attached=1
+for policy in psarc draft; do
+    case "$policy" in draft) useold=1;; psarc) useold=0;; esac
+    sysctl vfs.acl_nfs4_old_semantics="$useold"
+    for trace in nfs4-images/*.img."$policy"; do
+        folder="$mnt/${trace##*/}"
+        mkdir "$folder"
+        /tmp/check-policy "$trace" "$folder"
+    done
+done
+sysctl vfs.acl_nfs4_old_semantics="$oldpolicy"
+detach
+trap 'detach; rmdir "$mnt"' EXIT
 truncate -s 64m returned/snap.img
 device=$(mdconfig -a -t vnode -f "$PWD/returned/snap.img")
 newfs -O 1 -b 16384 -f 4096 "/dev/$device"

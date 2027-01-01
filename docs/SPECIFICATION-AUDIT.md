@@ -1,12 +1,12 @@
 # UFS1 specification audit
 
-Reviewed 31 December 2026. **Full original-system compatibility remains open.** Common V2 is the interface. The format, its native implementations and their recovery behaviour determine these requirements.
+Reviewed 1 January 2027. **Full original-system compatibility remains open.** Common V2 is the interface. The format, its native implementations and their recovery behaviour determine these requirements.
 
 | Evidence | Rows | Interpretation |
 |---|---:|---|
 | Native | 40 | The named operating system exercised this specific case in an exchange suite. Wider configurations remain separate. |
-| Tested | 56 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
-| Partial | 18 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
+| Tested | 57 | Implementation with a reproducible fixture, independent utility or local regression. Native equivalence is unproven. |
+| Partial | 17 | Only some cases work or qualification is incomplete. The result column identifies the gap. |
 | Open | 2 | A function or an entire qualification target is missing. The nearest relevant path is given for review. |
 | Total | 116 | Counts describe this inventory. They are neither weighted estimates nor an exhaustive count of OS behaviours. |
 
@@ -115,7 +115,7 @@ Compare ffs/fs.h, ufs/dinode.h, ufs/dir.h, ffs_alloc.c, ffs_balloc.c, ufs_bmap.c
 | F-04 | Native | Multiple groups and summaries | Check newfs maps and native cluster summaries and publish consistent alternate copies after edits. | [newfs-edit.cpp](../tests/newfs-edit.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
 | F-05 | Tested | Format size boundary | Use anonymous sparse space at 2147483647 × 8192 bytes. The next fragment must be refused before writing. | [limits.cpp](../tests/limits.cpp) |
 | F-06 | Partial | Arbitrary newfs geometry | Editing requires recognised offsets, modern entries, 60-byte short links and compatible flags. Unsupported skew and other layouts are outside the write profile. | [volume.hpp](../src/volume.hpp), [writer.hpp](../src/writer.hpp) |
-| F-07 | Partial | Space and placement policy | Place directories using depth, parent links, per-group counts and tuning hints. Test block locality, fragment allocation, exhausted inode groups, fallback and reuse across four groups and both byte orders. Exercise inline single-indirect placement, metadata-zone preferences and both optimisation switches on blocked tail growth. In-place extension, concurrent allocation and kernel clustering remain open. | [placement.hpp](../src/placement.hpp), [writer.hpp](../src/writer.hpp), [freebsd-placement.hpp](../tests/freebsd-placement.hpp), [policy tests](../tests/freebsd-tuning.hpp) |
+| F-07 | Partial | Space and placement policy | Place directories using depth, parent links, per-group counts and tuning hints. Test block locality, fragment allocation, exhausted inode groups, fallback and reuse across four groups and both byte orders. Exercise inline single-indirect placement, metadata-zone preferences and both optimisation switches on blocked tail growth. Extend aligned private tails in place with fault tests. Seek complete runs on clustered media and test eight isolated gaps and a write spanning groups. Live kernel reallocation and concurrent writers remain open. | [placement.hpp](../src/placement.hpp), [writer.hpp](../src/writer.hpp), [freebsd-placement.hpp](../tests/freebsd-placement.hpp), [policy tests](../tests/freebsd-tuning.hpp), [newfs](../tests/newfs-edit.cpp) |
 | F-08 | Native | Directory records and hard links | The FreeBSD reader verifies nested data, symbolic targets and two names for the same inode. | [freebsd-vm.sh](../tests/freebsd-vm.sh) |
 | F-09 | Native | Inline and external symlinks | Resolve both short and long links through the FreeBSD kernel. The provider exposes their bytes through readlink. | [freebsd-vm.sh](../tests/freebsd-vm.sh) |
 | F-10 | Native | Indirect and sparse files | Native recheck reads provider changes on multi-group media through triple indirection and holes. | [newfs-edit.cpp](../tests/newfs-edit.cpp), [freebsd-recheck.sh](../tests/freebsd-recheck.sh) |
@@ -140,7 +140,7 @@ Compare ufs_extattr.c, ufs_acl.c and the native ACL and extattr interfaces. Data
 | A-03 | Tested | POSIX access ACLs | Use the oldacl layout. Validate mask, named principals and permission bits and keep mode consistent. | [attributes.cpp](../tests/attributes.cpp) |
 | A-04 | Tested | POSIX default ACLs | Inherit directory defaults and distinguish disabled and conflicting ACL feature bits. | [attributes.cpp](../tests/attributes.cpp) |
 | A-05 | Native | NFSv4 ACL interchange | Guest checks ordered access entries, mode synthesis and child inheritance on enabled media. | [freebsd-nfs4.c](../tests/freebsd-nfs4.c), [freebsd-vm.sh](../tests/freebsd-vm.sh) |
-| A-06 | Partial | NFSv4 limits and policy | Read up to 254 entries and set up to 124. The set ceiling follows FreeBSD ufs_acl.c. Ordered permissions and inherited-only entries are handled. Alternate inheritance policies and full kernel checks remain unverified. | [nfs4.hpp](../src/nfs4.hpp), [nfs4.cpp](../tests/nfs4.cpp) |
+| A-06 | Tested | NFSv4 limits and policy | Read up to 254 entries and set up to 124. The set ceiling follows FreeBSD ufs_acl.c. Test PSARC and the optional draft inheritance policy, mode changes and explicit deny rules in both byte orders. Check exact expansion to 254 entries and refusal beyond capacity without writes. The guest compares ACLs and modes against the shared UFS kernel code on UFS2. UFS1 backing slots are checked separately. | [nfs4.hpp](../src/nfs4.hpp), [nfs4.cpp](../tests/nfs4.cpp), [kernel comparison](../tests/freebsd-policy.c) |
 | A-07 | Partial | Host identity and authorisation | Bind a caller and groups on Berkeley or FreeBSD. Test POSIX masks, ordered NFSv4 decisions, traversal, sticky directories and inheritance of ownership. Live credential changes, privilege overrides and complete kernel equivalence remain open. | [credentials.hpp](../src/credentials.hpp), [provider.cpp](../src/provider.cpp), [credentials.hpp](../tests/credentials.hpp), [FreeBSD access](../tests/freebsd-access.hpp) |
 
 ## Soft updates, journal and maintenance
