@@ -646,6 +646,7 @@
                 }else if(special)return corrupt;
                 order[detached++]=i;refs[i]=1;
             }
+            if(soft&&orphan&&i==proof.cleared_dir)continue;
             const bool held_here=held_unlinked&&!refs[i]&&held_without_name(i);
             if(held_here){
                 const auto kind=r16(p)&0170000;
@@ -878,16 +879,20 @@
             }
             if(replay||soft){
                 if(replay)TRY(detached_trees(proof,claims.p));
-                TRY(reclaim_orphans(inodes.p,claims.p,proof));
+                if((proof.cleared_dir||proof.counters_only)&&correcting)return corrupt;
+                if(!proof.counters_only)TRY(reclaim_orphans(inodes.p,claims.p,proof));
                 if(orphans.p){TRY(count_directories(inodes.p));correcting=true;}
-                u64 pending=0;
+                u64 pending=0;u32 last=0;
                 for(u32 j=0;j<total;j++)if(isfree(j)!=bit(claims.p,j)){
+                    last=j;
                     if(isfree(j)||(replay&&!bit(proof.blocks.p,j)))return corrupt;
                     pending+=F/512;
                 }
                 // Without a journal require exact accounting for all
                 // outstanding frees, including detached inode storage.
-                if(soft&&pending!=r64(sb.p+1104))return corrupt;
+                if(soft&&(proof.cleared_dir||proof.counters_only)){
+                    TRY(resume_rmdir(proof,inodes.p,refs,claims.p,pending,last));
+                }else if(soft&&pending!=r64(sb.p+1104))return corrupt;
                 corrections.reset();
                 if(correcting){
                     corrections.owner=&h;corrections.p=inodes.p;corrections.size=inodes.size;inodes.p=nullptr;
@@ -1072,7 +1077,9 @@
             w64(sb.p+1104,0);w32(sb.p+1112,0);w32(sb.p+1216,0);
             orphans.reset();
         }
-        if(!classic&&!journalled()&&(field(1312)&softdep))w64(sb.p+1104,0);
+        if(!classic&&!journalled()&&(field(1312)&softdep)){
+            w64(sb.p+1104,0);w32(sb.p+1112,0);
+        }
         if(classic)memcpy(cgs.p,verified_groups.p,cgs.size);
         else scatter(rebuilt.p);
         TRY(counts());TRY(flush());
@@ -1084,7 +1091,14 @@
         // The final changed sector holds the clean byte. Original vendor
         // alternates and NetBSD's old counter fields are immutable.
         if(vendor)TRY(publish(false,true));
-        TRY(publish(true,false));TRY(publish(true,true));
+        TRY(publish(true,false));
+        if(staged&&!vendor){
+            // The pending counters and journal epoch are beyond byte
+            // 512. Commit them before the sector containing fs_clean.
+            // The shadow records only changes, even on 4 KiB hosts.
+            TRY(write(super+512,sb.p+512,super-512));TRY(flush());
+        }
+        TRY(publish(true,true));
         prior_group.reset();prior_end=0;
         TRY(audit(false));rebuilt.reset();verified_groups.reset();verified_summary.reset();
         dirty=failed=false;number=1;return ok;

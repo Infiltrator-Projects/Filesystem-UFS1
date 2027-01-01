@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.117
+## C++20 Common V2 provider 1.0.118
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -207,6 +207,8 @@ The caller controls authorisation and delivery of terminal messages. See the ori
 
 ### Root type recovery
 
+A pending soft updates repair writes the primary clean sector last. An interrupted removal of a single empty directory can resume on a non-journalled FreeBSD layout. If the allocated inode has already been cleared, its generation must survive and the only unowned fragment must still identify that inode and its reachable parent through the two directory entries. If the allocation map is already complete, every live allocation must agree with the reconstructed tree. Both paths require the exact change in the primary directory, inode and free-space totals. A fresh check repeats the evidence before writing. The [pending directory tests](tests/pending-directory.cpp) stop every subsequent write at each transfer boundary and compare the retried image byte for byte.
+
 With `salvage`, a missing type on FreeBSD inode 2 can be restored from its allocated first fragment. The inode map, both dot entries, their record boundaries and both inode numbers must agree. The driver checks the native type tags when present and reads both 16-bit name lengths on older layouts. A conflicting type or an unidentified extent stops the repair. The driver preserves permission bits and checks the complete proposed namespace before committing the repair.
 
 When an older FreeBSD layout has no directory type tags, recovery of an erased subdirectory type requires the parent entry, matching links back to the parent and an intact child directory that independently names the damaged directory as its parent. The observed link count must match the tree, with a complete path to inode 2. A directory without that evidence stays untouched. Both byte orders and both supported test sector sizes have cold remount and interrupted repair tests.
@@ -328,7 +330,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.117-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.118-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.

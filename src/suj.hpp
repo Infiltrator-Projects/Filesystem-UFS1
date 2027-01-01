@@ -11,6 +11,8 @@
     };
     struct Replay {
         Buffer refs,blocks,latest;
+        u32 cleared_dir=0;
+        bool counters_only=false;
         RefProof&entry(u32 i){return ((RefProof*)refs.p)[i];}
     };
     Buffer corrections,orphans,shrinks;
@@ -148,9 +150,16 @@
             if(!allocated(i)||refs[i])continue;
             const auto p=table+128ull*i;
             const u32 type=r16(p)&0170000;
-            if(++count>field(1112)||r16(p+2)||(type!=0040000&&r32(p+4))||r32(p+100)||
-               (type!=0100000&&type!=0120000&&type!=0010000&&type!=0140000&&
-                type!=0020000&&type!=0060000&&type!=0040000))return unsupported;
+            if(++count>field(1112)||r16(p+2)||(type!=0040000&&r32(p+4))||r32(p+100))return unsupported;
+            if(!type){
+                // A stopped rmdir repair may have cleared the inode before
+                // releasing its allocation. Do not infer ownership here.
+                // Reconcile the single remaining fragment after the walk.
+                if(field(1112)!=1||r64(sb.p+1104)!=F/512||!typed_names()||!r32(p+108))return corrupt;
+                for(u32 k=0;k<128;k++)if((k<108||k>=112)&&p[k])return corrupt;
+                proof.cleared_dir=i;
+            }else if(type!=0100000&&type!=0120000&&type!=0010000&&type!=0140000&&
+                     type!=0020000&&type!=0060000&&type!=0040000)return unsupported;
             if(type==0040000){
                 // Without SUJ no child can be classified as a stale
                 // name. Require a complete, empty directory whose ".."
@@ -173,8 +182,35 @@
             if(!orphans.p)TRY(orphans.alloc(h,ceildiv(slots(),8)));
             mark(orphans.p,i,true);
         }
-        if(count!=field(1112))return corrupt;
+        if(!count&&field(1112)==1&&r64(sb.p+1104)==F/512&&typed_names())
+            proof.counters_only=true;
+        else if(count!=field(1112))return corrupt;
         if(count)TRY(proof.blocks.alloc(h,ceildiv(total,8)));
+        return ok;
+    }
+    // Finish a single, one-fragment rmdir only if all live names
+    // and storage have been proved. The old primary totals must
+    // describe exactly one more directory and its outstanding space.
+    int resume_rmdir(const Replay&proof,const u8*table,const u32*refs,
+                     const u8*claims,u64 pending,u32 last)const{
+        if(field(1216)||field(1116)||field(1112)!=1||r64(sb.p+1104)!=F/512)return corrupt;
+        u64 folders=0,free_inodes=0;
+        for(u32 g=0;g<groups;g++){
+            folders+=((const u32*)folder_counts.p)[g];
+            free_inodes+=ipg-set_bits(used(g),ipg);
+        }
+        const u64 prior_free=u64(field(196))*R+field(204);
+        if(folders+1!=field(192)||set_bits(claims,total)!=prior_free+1)return corrupt;
+        if(proof.counters_only)
+            return !pending&&free_inodes==u64(field(200))+1?ok:corrupt;
+        if(!proof.cleared_dir||free_inodes!=field(200)||pending!=F/512||
+           !last||last>=total||protected_fragment(last))return corrupt;
+        // The only unowned fragment must still identify the exact empty
+        // directory, with an independently reachable live parent.
+        u8 pair[512];TRY(read(u64(last)*F,pair,512));
+        const u32 up=r32(pair+12);
+        if(up<2||up>=slots()||!refs[up]||(r16(table+128ull*up)&0170000)!=0040000||
+           r16(pair+16)!=500||!canonical_pair(pair,proof.cleared_dir,up))return corrupt;
         return ok;
     }
     int journal_record(Replay&proof,const u8*p,const u8*table){

@@ -64,6 +64,7 @@ static void exercise(Driver&driver,bool be,u32 sector){
         OK(c->unmount(v));verify();return cost;
     };
     reset();const auto cost=repair();REQUIRE(cost.writes&&cost.flushes);
+    const auto expected=disk.image;
     for(u32 mode=0;mode<3;mode++)for(u64 k=1;k<=(mode==2?cost.flushes:cost.writes);k++){
         reset();auto trial=h;
         if(mode==1)trial.write_at=[](void*ctx,u64 off,const void*bytes,u32 n){
@@ -77,6 +78,47 @@ static void exercise(Driver&driver,bool be,u32 sector){
         OK(c->unmount(v));REQUIRE(disk.image==damaged&&!disk.allocated);
         repair();
     }
+    // After a simulated storage cut every later write fails too. Retry
+    // the exact saved bytes without retaining the former repair plan.
+    u32 cuts=0,contradictions=0;
+    for(u64 cut=0;cut<=cost.writes;++cut){
+        reset();auto stop=h;
+        stop.write_at=[](void*ctx,u64 off,const void*bytes,u32 n){
+            auto&host=*(Disk*)ctx;REQUIRE(host.valid(off,n));
+            if(++host.io.writes>host.fail_write)return -1;
+            std::memcpy(host.image.data()+off,bytes,n);return 0;
+        };
+        OK(c->mount(&stop,&v,&info));disk.io={};disk.fail_write=cut;
+        const int rc=driver.v->repair(v,0,&fixed);disk.fail_write=0;
+        REQUIRE(rc==(cut==cost.writes?0:IFS_FS_IO_ERROR));
+        c->unmount(v);REQUIRE(!disk.allocated);
+        if(cut!=cost.writes){
+            REQUIRE(!sb[209]&&c->mount(&ro,&v,&info)!=0&&!v);
+            if(!get(p,2)&&get(sb+1112)){
+                auto disagree=[&](u8*where){
+                    const auto writes=disk.io.writes;
+                    *where^=1;
+                    REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&!disk.allocated&&disk.io.writes==writes);
+                    *where^=1;++contradictions;
+                };
+                for(u32 offset:{192u,196u,200u,204u,1104u,1112u})disagree(sb+offset);
+                const auto cg=raw+(u64(id/ipg)*fpg+get(sb+12))*F;
+                if(cg[get(cg+92)+(id%ipg)/8]&(1u<<(id%8))){
+                    for(u32 delta:{0u,6u,12u,16u,18u,21u})disagree(index+delta);
+                    disagree(p+40);
+                    const auto writes=disk.io.writes;
+                    OK(c->mount(&h,&v,&info));index[12]^=1;
+                    REQUIRE(driver.v->repair(v,0,&fixed)!=0&&!fixed&&writes==disk.io.writes);
+                    index[12]^=1;OK(c->unmount(v));++contradictions;
+                }
+            }
+            repair();
+        }
+        REQUIRE(disk.image==expected);verify();++cuts;
+    }
+    REQUIRE(contradictions>=8);
+    std::printf("UFS1 pending rmdir sector %u big endian %u, %u simulated storage cuts and %u contradictions PASS\n",
+                sector,u32(be),cuts,contradictions);
     reset();put(p+8,0,8);reject();
     put(p+8,0,8);put(p+40,0);put(p+104,0);repair();
     std::printf("UFS1 pending rmdir sector %u big endian %u, 11 refusals, %llu cold retries and truncated directory PASS\n",
