@@ -40,6 +40,22 @@ for profile in portable aggressive;do
     detach
     rm "$image"
     echo "FreeBSD $profile relocated summary, allocation and cold remount PASS"
+    tar -xf "summary-$profile.tar" -C /tmp "spare-$profile.img"
+    image="/tmp/spare-$profile.img"
+    device=$(mdconfig -a -t vnode -f "$image")
+    check
+    mount -t ufs "/dev/$device" "$mnt"; attached=1
+    test "$(cat "$mnt/regular")" = regular
+    test "$(cat "$mnt/after")" = ok
+    printf 'returned' > "$mnt/new-file"
+    umount "$mnt"; attached=0
+    check
+    mount -t ufs -o ro "/dev/$device" "$mnt"; attached=1
+    test "$(cat "$mnt/regular")" = regular
+    test "$(cat "$mnt/new-file")" = returned
+    detach
+    rm "$image"
+    echo "FreeBSD $profile short group and occupied summary suffix PASS"
 done
 for image in format-oracle/*.img; do
     echo "$image"

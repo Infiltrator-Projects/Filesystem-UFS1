@@ -91,9 +91,9 @@ jobs:
             done
             build/geometry "$so" "format-oracle/geometry-$profile"
             build/small-blocks "$so"
-            build/moved-summary "$so" "$RUNNER_TEMP/moved-$profile.img"
-            tar -Scf "summary-$profile.tar" -C "$RUNNER_TEMP" "moved-$profile.img"
-            rm "$RUNNER_TEMP/moved-$profile.img"
+            build/moved-summary "$so" "$RUNNER_TEMP/moved-$profile.img" "$RUNNER_TEMP/spare-$profile.img"
+            tar -Scf "summary-$profile.tar" -C "$RUNNER_TEMP" "moved-$profile.img" "spare-$profile.img"
+            rm "$RUNNER_TEMP/moved-$profile.img" "$RUNNER_TEMP/spare-$profile.img"
             build/test_format "$so" "format-oracle/$profile-large.img" 1 4096 2048
           done
           build/test_format "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" format-oracle/multigroup.img 1 4096 3072
@@ -476,7 +476,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Bind alternate user attribute stores, honour trusted FreeBSD VFS permissions and protect SUJ orphan recovery against interrupted writes."
+              --notes "Grow past occupied summary boundaries, preserve legacy directory entries and support recorded link thresholds. Verify interrupted moves and read through relative link chains."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

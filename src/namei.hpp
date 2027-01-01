@@ -30,10 +30,12 @@
             if(equal(name,"..")){
                 if(n.id==2)return invalid;
                 u8 hdr[24];TRY(data(n,0,hdr,sizeof hdr));
-                if(r16(hdr+4)!=12||r16(hdr+18)!=2||!same(hdr+20,"..",3))return corrupt;
+                if(r16(hdr+4)!=12||(typed_names()?(hdr[18]!=4||hdr[19]!=2):r16(hdr+18)!=2)||
+                   !same(hdr+20,"..",3))return corrupt;
                 TRY(node(r32(hdr+12),"..",n));continue;
             }
             const u32 containing=n.id;
+            if(!classic&&restricted()&&containing==2&&equal(name,".attribute"))return denied;
             u32 found=0;
             TRY(entries(n,[&](u32 ino,const char*s){
                 if(equal(s,name)){if(found)return corrupt;found=ino;}
@@ -47,7 +49,7 @@
                 n=next;continue;
             }
             const auto suffix=len(rest);
-            if(++links>8||!next.size||next.size>=1024||next.size+suffix>=1023)return invalid;
+            if(++links>(classic?8u:32u)||!next.size||next.size>=1024||next.size+suffix>=1023)return invalid;
             // Keep the unresolved suffix before overwriting the prior
             // expansion. A relative link starts in its containing directory.
             memmove(expanded+next.size,rest,suffix+1);

@@ -26,7 +26,7 @@
         for(u32 j=1;j<R;j++)if(!isfree(start+j)||protected_fragment(start+j))return corrupt;
         Buffer original;TRY(original.alloc(h,B,false));TRY(read(u64(start)*F,original.p,B));
         const auto entry=original.p+512;
-        if(r32(entry)!=journal||r16(entry+4)!=512||entry[6]!=8||entry[7]!=10||
+        if(r32(entry)!=journal||r16(entry+4)!=512||(typed_names()?(entry[6]!=8||entry[7]!=10):r16(entry+6)!=10)||
            !same(entry+8,".sujournal",11))return corrupt;
         u8 empty[512]{};w16(empty+4,512);
         for(u32 pos=1024;pos<B;pos+=512)if(!same(original.p+pos,empty,512))return corrupt;
@@ -128,7 +128,7 @@
             // The union holds device numbers and inline symlinks too.
             // Their bytes must never be treated as fragment addresses.
             u32 type=r16(p)&0170000;
-            if(type==0100000||type==0040000||(type==0120000&&bytes>=60))
+            if(type==0100000||type==0040000||(type==0120000&&!short_link(bytes)))
                 TRY(allocated_tree(p,bytes,[&](u8*ptr,u64 block){
                     return release(r32(ptr),fragments(bytes,block));
                 },[&](u8*ptr,u8*){return release(r32(ptr),R);}));

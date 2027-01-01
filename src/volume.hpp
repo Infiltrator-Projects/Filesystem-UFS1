@@ -293,10 +293,14 @@ struct Volume : Session {
         out.created_ns=u64(r32(p+24))*1000000000+r32(p+28);
         return ok;
     }
+    // FreeBSD OFSFMT follows the short-link threshold. A zero value
+    // means 16-bit directory name lengths, even with 4.4-format inodes.
+    bool typed_names()const{return !classic&&field(1324)==2&&field(1320)!=0;}
+    bool short_link(u64 size)const{return typed_names()&&size<field(1320)&&size<60;}
     int transfer(const Node&n,u64 off,u8*out,u64 bytes,Page*page)const{
         u8 p[128];TRY(inode(n.id,p));
         if(n.type==IFS_FS_ENTRY_LINK){
-            if(!classic&&field(1324)==2&&n.size<field(1320)&&n.size<60){
+            if(short_link(n.size)){
                 if(page)page->add(off,ipos(n.id)+40+off,bytes,false);
                 else memcpy(out,p+40+off,bytes);
                 return ok;
@@ -343,12 +347,22 @@ struct Volume : Session {
         // sector. The last d_reclen still runs to the sector boundary.
         const u64 bytes_on_disk=classic?align(n.size,512):n.size;
         // Read complete directory blocks once, even on 4Kn hosts.
+        bool typed=typed_names();
         Buffer chunk;TRY(chunk.alloc(h,min(B,bytes_on_disk),false));
         for(u64 off=0;off<bytes_on_disk;off+=B){
             const u32 size=min(B,bytes_on_disk-off);TRY(data(n,off,chunk.p,size));
+            // Compact read-only media can omit both the format threshold
+            // and superblock location. Require both typed dot entries
+            // before inferring the directory layout on those images.
+            if(!off&&!typed&&!classic&&readonly(h)&&!field(1320)&&field(1324)==2&&
+               !r64(sb.p+1000)&&!field(1356)&&size>=24){
+                const auto q=chunk.p;
+                typed=r32(q)==n.id&&r16(q+4)==12&&q[6]==4&&q[7]==1&&same(q+8,".",2)&&
+                      r32(q+12)>=2&&r16(q+16)>=12&&q[18]==4&&q[19]==2&&same(q+20,"..",3);
+            }
             for(u32 k=0;k<size;){
                 u8*p=chunk.p+k;u32 ino=r32(p),rec=get(p+4,2,be);
-                u32 bytes=!classic&&field(1324)==2?p[7]:get(p+6,2,be);
+                u32 bytes=typed?p[7]:get(p+6,2,be);
                 if(rec<8||rec%4||rec>512-k%512)return corrupt;
                 if(!ino&&table&&off+k<24)return corrupt;
                 if(ino){
@@ -362,10 +376,10 @@ struct Volume : Session {
                     if(table){
                         if(bytes+8>=rec||p[8+bytes]||ino>=slots())return corrupt;
                         if(!off&&!k){
-                            if(ino!=n.id||(!classic&&p[6]!=4)||!equal(name,".")||rec!=12)return corrupt;
+                            if(ino!=n.id||(typed_names()&&p[6]!=4)||!equal(name,".")||rec!=12)return corrupt;
                         }else if(!off&&k==12){
-                            if(ino!=parent||(!classic&&p[6]!=4)||!equal(name,".."))return corrupt;
-                        }else if(ino<3||(!classic&&p[6]!=r16(table+128ull*ino)>>12)||
+                            if(ino!=parent||(typed_names()&&p[6]!=4)||!equal(name,".."))return corrupt;
+                        }else if(ino<3||(typed_names()&&p[6]!=r16(table+128ull*ino)>>12)||
                                  equal(name,".")||equal(name,".."))return corrupt;
                     }
                     if(!equal(name,".")&&!equal(name,"..")){
@@ -410,6 +424,10 @@ struct Volume : Session {
             if(parent)*parent=n.id;
             if(!target)return *path&&parent?invalid:missing;
             TRY(node(target,name,n));
+            // Read and enumeration requests can follow links, including
+            // relative targets. Entry edits and readlink keep the link.
+            if(n.type==IFS_FS_ENTRY_LINK&&follow_last&&!store&&!parent)
+                return bsd_find(root_path,n,nullptr,true);
             if(!restricted()&&!readonly(h)&&!*path&&n.type==file&&equal(root_path+1,name)){
                 recent.ino=target;recent.mode=n.mode;recent.size=n.size;
                 recent.uid=n.uid;recent.gid=n.gid;recent.attrs=n.attrs;

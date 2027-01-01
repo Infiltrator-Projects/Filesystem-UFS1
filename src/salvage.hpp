@@ -163,7 +163,7 @@
         // their type tags and the original extent still identify it.
         // Never substitute a different root or accept a conflicting type.
         auto root=s.table.p+256;
-        if(!classic&&!final&&!(r16(root)&0170000)){
+        if(typed_names()&&!final&&!(r16(root)&0170000)){
             const auto f=r32(root+40);
             const auto size=r64(root+8);
             if(!bit(s.inodes.p,2)||size<512||size%512||size>max_directory||
@@ -181,7 +181,7 @@
             // FreeBSD may retain data in a free inode. Never resurrect it.
             if(!classic&&!bit(s.inodes.p,i))continue;
             auto type=r16(p)&0170000;
-            if(!classic&&!type&&i>2&&!final&&parents&&r64(p+8)){
+            if(typed_names()&&!type&&i>2&&!final&&parents&&r64(p+8)){
                 // For a non-root directory require independent witnesses
                 // in both directions. The forward entry and its type tag
                 // are checked during the full graph walk below.
@@ -220,7 +220,7 @@
             if(type!=0100000&&type!=0040000&&type!=0120000)return unsupported;
             const u64 bytes=r64(p+8);
             if(type==0120000&&(!bytes||bytes>=1024))return corrupt;
-            if(!classic&&type==0120000&&bytes<60){
+            if(type==0120000&&short_link(bytes)){
                 if(r32(p+104))return corrupt;
                 continue;
             }
@@ -255,7 +255,7 @@
             if(!bit(s.inodes.p,i))continue;
             const auto p=s.table.p+128ull*i;
             const auto type=r16(p)&0170000;
-            if(!classic&&type==0120000&&r64(p+8)<60)continue;
+            if(type==0120000&&short_link(r64(p+8)))continue;
             if(type!=0100000&&type!=0120000&&type!=0040000)continue;
             const u64 bytes=r64(p+8),fan=B/4;
             auto visit=[&](auto&self,u8*ptr,u64 start,u64 span,u32 level)->int{
@@ -351,7 +351,7 @@
                         v[d].changed=true;break;
                     }
                     auto row=page.p+k;
-                    const u32 i=r32(row),n=classic?r16(row+6):row[7];
+                    const u32 i=r32(row),n=typed_names()?row[7]:r16(row+6);
                     u32 span=r16(row+4);
                     if(span<8||span%4||span>512-k){
                         // The first two slots have fixed positions. For
@@ -383,7 +383,7 @@
                     if(row[8+n])v[d].changed=true;
                     if(!classic){
                         const bool pair=equal(name,".")||equal(name,"..");
-                        if(pair?row[6]!=4:(i<slots()&&row[6]!=(r16(s.table.p+128ull*i)>>12)))v[d].changed=true;
+                        if(typed_names()&&(pair?row[6]!=4:(i<slots()&&row[6]!=(r16(s.table.p+128ull*i)>>12))))v[d].changed=true;
                         if(d==2&&(equal(name,"quota.user")||equal(name,"quota.group")||
                            equal(name,".sujournal")||equal(name,".attribute")))return unsupported;
                     }
@@ -394,7 +394,7 @@
                         if(dotdot||off+k!=12)v[d].changed=true;
                         v[d].old_parent=i;dotdot=true;
                     }else{
-                        if(parents&&i<slots()&&parents[i]&&(parents[i]!=d||row[6]!=4))return corrupt;
+                        if(parents&&i<slots()&&parents[i]&&(parents[i]!=d||!typed_names()||row[6]!=4))return corrupt;
                         const auto prior=known(d,name);
                         // Identical forward names for the same inode
                         // describe just one link. Never choose between

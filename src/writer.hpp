@@ -52,7 +52,7 @@
         if(field(24)&&(vendor||field(24)%R||field(24)>INT32_MAX||
            ~field(28)>INT32_MAX||u64(field(24))*(~field(28))+dblk>=fpg))return false;
         if((field(1308)&&!updated)||contig>64||
-           field(1324)!=2||field(1320)!=60||ipg>UINT16_MAX||ipg%8||
+           field(1324)!=2||field(1320)>60||ipg>UINT16_MAX||ipg%8||
            total>INT32_MAX||F<h.logical_sector_bytes||fpg%R||
            total>h.volume_bytes/F||h.volume_bytes%h.logical_sector_bytes||u64(sblk)*F<2*super||
            cblk<sblk+ceildiv(super,F)||iblk<cblk+ceildiv(cgbytes,F)||
@@ -262,7 +262,7 @@
     }
     void directory_record(u8*p,u32 ino,const char*name,u32 bytes,u8 type){
         auto n=len(name);memset(p,0,bytes);w32(p,ino);w16(p+4,bytes);
-        if(classic)w16(p+6,n);
+        if(!typed_names())w16(p+6,n);
         else{p[6]=type;p[7]=n;}
         memcpy(p+8,name,n);
     }
@@ -689,7 +689,7 @@
             if(r16(p+2)!=refs[i])return corrupt;
             if(type==0120000){
                 if(!r64(p+8)||r64(p+8)>=1024)return unsupported;
-                if(!classic&&r64(p+8)<60){
+                if(short_link(r64(p+8))){
                     if(r32(p+104))return corrupt;
                     continue;
                 }
@@ -811,6 +811,25 @@
                     if(prior_summary==summary_at()){
                         for(u32 j=previous;j<field(156)/F;j++)mark(current.p,prior_summary+j,false);
                     }else{
+                        if(summary_at()<prior_end){
+                            // Only an occupied suffix can justify an alternate
+                            // old group. Recover the old free-space choice
+                            // independently of the partially published maps.
+                            const u32 dest=summary_at(),size=field(156);
+                            bool clear=summary_layout(prior_summary,size,prior_end);
+                            for(u32 j=previous;clear&&j<size/F;j++)
+                                clear=bit(claims.p,prior_summary+j);
+                            if(clear)return corrupt;
+                            const bool unclaimed=bit(current.p,dest);
+                            for(u32 j=0;j<size/F;j++){
+                                if(bit(current.p,dest+j)!=unclaimed)return corrupt;
+                                mark(current.p,dest+j,false);
+                                mark(claims.p,dest+j,true);
+                            }
+                            const auto chosen=spare_summary(prior_summary,size,prior_end,claims.p);
+                            for(u32 j=0;j<size/F;j++)mark(claims.p,dest+j,false);
+                            if(chosen!=dest)return corrupt;
+                        }
                         // The joining maps can still reserve the old copy.
                         // Require the entire old extent to be unreferenced
                         // and uniformly claimed or uniformly released.
@@ -823,12 +842,21 @@
                     }
                 }
                 Buffer saved;TRY(saved.alloc(h,current.size));gather(saved.p);
+                Buffer staged_summary;
+                if(prior_end&&prior_summary!=summary_at()&&summary_at()<prior_end){
+                    TRY(staged_summary.alloc(h,field(156),false));
+                    TRY(read(u64(summary_at())*F,staged_summary.p,staged_summary.size));
+                }
                 auto totals_match=[&](){
+                    bool match=true;
                     scatter(current.p);u32 totals[4]{};
                     for(u32 g=0;g<groups;g++){
-                        auto t=count(g);for(u32 i=0;i<4;i++)totals[i]+=t.numbers[i];
+                        auto t=count(g);for(u32 i=0;i<4;i++){
+                            totals[i]+=t.numbers[i];
+                            if(staged_summary.p&&r32(staged_summary.p+16*g+4*i)!=t.numbers[i])match=false;
+                        }
                     }
-                    scatter(saved.p);
+                    scatter(saved.p);if(!match)return false;
                     for(u32 i=0;i<4;i++)
                         if(totals[i]!=field(192+i*4)||totals[i]!=r64(sb.p+1008+i*8))return false;
                     return true;
@@ -1391,7 +1419,7 @@
             s.retain_inode=n.id;
             w16(p+2,0);inode_clock(p,32,stamp);
         }else{
-            if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&(classic||n.size>=60)))
+            if(n.type==file||n.type==dir||(n.type==IFS_FS_ENTRY_LINK&&!short_link(n.size)))
                 TRY(resize(s,n.id,0,{Edit::unlink,nullptr}));
             drop_inode(s,n.id);clear_inode(p);
         }
@@ -1494,7 +1522,7 @@
                 TRY(resize(s,i,ch.count,{Edit::write,ch.path,nullptr,0,ch.data,ch.count}));
             }else if(symbolic){
                 const u32 bytes=len(ch.to);
-                if(!classic&&bytes<60){w64(p+8,bytes);memcpy(p+40,ch.to,bytes);}
+                if(short_link(bytes)){w64(p+8,bytes);memcpy(p+40,ch.to,bytes);}
                 else TRY(resize(s,i,bytes,{Edit::write,ch.path,nullptr,0,ch.to,bytes}));
             }
             if(!classic&&!internal&&!symbolic){

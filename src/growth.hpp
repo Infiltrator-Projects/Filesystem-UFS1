@@ -28,6 +28,20 @@
         extend_group(g,before);
         return ok;
     }
+    // A short joining group may fit only the inode table and a single
+    // fragment. Prefer the old suffix, then the first whole free extent
+    // at a group data boundary. The original summary is never a candidate.
+    u32 spare_summary(u32 prior,u32 size,u32 before,const u8*free_map=nullptr)const{
+        const u32 original=ceildiv(before,fpg);
+        for(u32 g=0;g<original;g++){
+            const auto at=base(g)+dblk;
+            if(at>=before||at==prior||!summary_layout(at,size,before))continue;
+            u32 i=0;
+            while(i<size/F&&(free_map?bit(free_map,at+i):isfree(at+i)))++i;
+            if(i==size/F)return at;
+        }
+        return 0;
+    }
     bool older_shape(const u8*alt,u32 g){
         const u32 before=r32(alt+36),n=r32(alt+44);
         if(!before||before>=total||!n||g>=n||ceildiv(before,fpg)!=n||
@@ -38,9 +52,16 @@
            r64(sb.p+872)!=total||r32(alt+176)!=n||field(1116))return false;
         const auto at=r32(alt+152),size=r32(alt+156);
         if(r64(alt+1096)!=at||!summary_layout(at,size,before))return false;
-        // A moved summary must begin in the first added group. No
-        // alternate can nominate a different former allocation.
-        if(at!=summary_at()&&(size>=field(156)||summary_at()!=base(n)+dblk))return false;
+        if(at!=summary_at()){
+            if(size>=field(156)||n>=groups)return false;
+            const auto next=base(n)+dblk;
+            if(summary_at()!=next){
+                // Only a short joining group permits an old-space move.
+                // The full ownership walk proves the choice below.
+                if((next<total&&summary_layout(next,field(156),total))||
+                   !summary_layout(summary_at(),field(156),before))return false;
+            }
+        }
         if(!g&&(!prior_end||prior_end==before)){prior_end=before;prior_summary=at;}
         return prior_end==before&&prior_summary==at;
     }
@@ -90,7 +111,7 @@
             auto p=move.table.p+128ull*i;
             const u32 type=r16(p)&0170000;
             const u64 bytes=r64(p+8);
-            if(type!=0100000&&type!=0040000&&!(type==0120000&&bytes>=60))continue;
+            if(type!=0100000&&type!=0040000&&!(type==0120000&&!short_link(bytes)))continue;
             for(u32 j=0;j<12&&j*B<bytes;j++){
                 auto ptr=p+40+4*j;const u32 f=r32(ptr);
                 if(!f||f>=stop)continue;
@@ -168,24 +189,27 @@
             u8 root[128];TRY(inode(2,root));
             move=r32(root+40)!=first_data()||r64(sb.p+872)!=total;
         }
-        const u64 next=base(was)+dblk;
-        if(move&&(was>=n||next>=target||!summary_layout(next,needed,target))){
-            // A short final group can have room for its inode table
-            // but too few fragments for a new copy. Grow the existing
-            // summary only over a completely free, verified suffix.
-            if(!summary_layout(prior,needed,before))return unsupported;
-            for(u32 j=old_size/F;j<needed/F;j++)
-                if(!isfree(prior+j))return unsupported;
-            for(u32 j=old_size/F;j<needed/F;j++)
-                mark(avail(prior/fpg),prior%fpg+j,false);
-            w32(sb.p+156,needed);move=false;
-        }else if(move){
+        u64 next=base(was)+dblk;
+        const bool short_group=move&&(was>=n||next>=target||!summary_layout(next,needed,target));
+        if(short_group){
+            bool clear=summary_layout(prior,needed,before);
+            for(u32 j=old_size/F;clear&&j<needed/F;j++)clear=isfree(prior+j);
+            if(clear){
+                for(u32 j=old_size/F;j<needed/F;j++)mark(avail(prior/fpg),prior%fpg+j,false);
+                w32(sb.p+156,needed);move=false;
+            }else{
+                next=spare_summary(prior,needed,before);
+                if(!next)return full;
+                for(u32 j=0;j<needed/F;j++)mark(avail(next/fpg),next%fpg+j,false);
+            }
+        }
+        if(move){
             for(u32 j=0;j<old_size/F;j++){
                 if(isfree(prior+j))return corrupt;
                 mark(avail(prior/fpg),prior%fpg+j,true);
             }
             w32(sb.p+152,next);w64(sb.p+1096,next);w32(sb.p+156,needed);
-        }else if(expand){
+        }else if(expand&&!short_group){
             const auto stop=dblk+needed/F;
             for(u32 f=first_data();f<stop;f++)if(!isfree(f)){
                 if(relocated)return corrupt;
@@ -232,8 +256,12 @@
             w64(sb.p+992,pos);TRY(write(pos,sb.p,super));
         }
         w64(sb.p+992,super);
-        // The destination is wholly beyond the old geometry. It must
-        // be durable before a primary or a map can publish the switch.
+        // Recheck the live destination before using pre-existing free
+        // space. Only the new geometry will claim these fragments.
+        if(short_group&&move){
+            TRY(verify(super,live.sb.p,super));
+            TRY(verify((base(next/fpg)+cblk)*F,live.cg(next/fpg),cgbytes));
+        }
         if(move)TRY(write(u64(summary_at())*F,summary.p,summary.size));
         TRY(flush());if(cancelled(h))return busy;
         if(move)TRY(verify(u64(summary_at())*F,summary.p,summary.size));
@@ -248,6 +276,8 @@
         w32(sb.p+1312,field(1312)&~needs_fsck);
         TRY(write((base(was-1)+cblk)*F,cg(was-1),cgbytes));
         if(expand&&prior/fpg!=was-1)TRY(write((base(prior/fpg)+cblk)*F,cg(prior/fpg),cgbytes));
+        if(short_group&&move&&next/fpg!=was-1)
+            TRY(write((base(next/fpg)+cblk)*F,cg(next/fpg),cgbytes));
         if(!move)TRY(write(u64(summary_at())*F,summary.p,summary.size));
         TRY(flush());
         TRY(publish(true,false));TRY(publish(true,true));
