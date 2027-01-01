@@ -156,11 +156,38 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     if(h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h->options_bytes){
         const auto vendor=Volume::mount_options(*h);
         if(vendor==Volume::netbsd||vendor==Volume::openbsd){
-            if(flags||(name&&*name)||h->logical_sector_bytes!=512||
+            if((flags&&flags!=8192&&flags!=16384&&flags!=32768)||
+               (name&&*name)||h->logical_sector_bytes!=512||
                (variant!=1&&(variant!=2||vendor==Volume::openbsd))||
                h->volume_bytes%(16*MiB)||!Volume::fits(h->volume_bytes,512))return unsupported;
             if(cancelled(*h))return busy;
-            return Volume::format(*h,"",variant==2,0,vendor);
+            return Volume::format(*h,"",variant==2,flags,vendor);
+        }
+        // A format-only option. Never treat a mounted volume as having
+        // geometry supplied by the host. Re-read all fields from disk.
+        if(h->options_data&&ifs_fs_format_id_equal(h->options_format_id,"ufs1")&&
+           h->options_bytes>6&&same(h->options_data,"newfs=",6)){
+            if(!Volume::fits(h->volume_bytes,h->logical_sector_bytes)||
+               !Volume::format_flags(flags)||(variant!=1&&variant!=2))return unsupported;
+            const auto p=(const u8*)h->options_data;u32 pos=6;
+            auto number=[&](u32&value){
+                if(pos>=h->options_bytes||p[pos]=='0')return false;
+                value=0;
+                while(pos<h->options_bytes&&p[pos]>='0'&&p[pos]<='9'){
+                    value=value*10+p[pos++]-'0';
+                    if(value>65536)return false;
+                }
+                return power(value);
+            };
+            u32 block,frag;
+            if(!number(block)||pos>=h->options_bytes||p[pos++]!='/'||!number(frag)||
+               pos!=h->options_bytes||block<8192||frag<1024||frag>8192||
+               frag<h->logical_sector_bytes||block<frag||block>8*frag||
+               h->volume_bytes/frag>INT32_MAX)return unsupported;
+            if(cancelled(*h))return busy;
+            Host plain{};memcpy(&plain,h,min(sizeof plain,h->structure_bytes));
+            plain.options_bytes=0;plain.options_data=nullptr;plain.options_format_id=nullptr;
+            return Volume::format(plain,name?name:"",variant==2,flags,0,block,frag);
         }
         Volume::BerkeleyLayout custom{};
         const bool newer=variant==Volume::berkeley43;

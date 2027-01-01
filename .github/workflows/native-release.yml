@@ -56,6 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir format-oracle soft-input attributes nfs4-images
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/geometry.cpp -ldl -o build/geometry
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/nfs4.cpp -ldl -o build/nfs4
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/historical.cpp -ldl -o build/historical
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/limits.cpp -ldl -o build/limits
@@ -84,6 +85,7 @@ jobs:
             for sector in 512 4096;do
               build/test_format "$so" "format-oracle/$profile-$sector.img" 1 "$sector"
             done
+            build/geometry "$so" "format-oracle/geometry-$profile"
             build/test_format "$so" "format-oracle/$profile-large.img" 1 4096 2048
           done
           build/test_format "$RUNNER_TEMP/portable/System/Filesystems/UFS1.so" format-oracle/multigroup.img 1 4096 3072
@@ -146,7 +148,7 @@ jobs:
             done
             build/newfs-edit "$so" 512 returned/native.img "returned/$profile.img"
             for flags in 2 10;do
-              for origin in driver newfs default tail newfs-tail large trim;do
+              for origin in driver newfs default tail newfs-tail large trim frag1 frag2 frag8;do
                 echo "Reopening $origin image with flags $flags"
                 build/softupdates "$so" 512 "$flags" returned "returned/soft-$origin-$flags.img" "returned/edited-$profile-$origin-$flags.img"
               done
@@ -238,6 +240,10 @@ jobs:
             gzip -1c "$RUNNER_TEMP/$profile.img" > "ffs-images/$profile-return.img.gz"
             build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-format.img"
             gzip -1c "$RUNNER_TEMP/$profile-format.img" > "ffs-images/$profile-format-return.img.gz"
+            for block in 8192 32768; do
+              build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-$block.img" "$block"
+              gzip -1c "$RUNNER_TEMP/$profile-$block.img" > "ffs-images/$profile-$block-return.img.gz"
+            done
           done
       - name: NetBSD verify returned FFSv1
         if: matrix.os == 'NetBSD'
@@ -409,7 +415,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Convert clean FreeBSD UFS1 volumes to and from soft updates journalling. Relocate indirect trees when the cylinder group summary grows. Test interrupted conversion and growth and retain the selected ACL policy after resize. Includes the Common V2 driver and offline installer."
+              --notes "Selectable UFS1 block and fragment sizes with balanced cylinder groups, expanded FreeBSD newfs checks and three block sizes for NetBSD and OpenBSD media. See the specification audit for remaining limits."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

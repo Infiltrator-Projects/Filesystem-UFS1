@@ -37,6 +37,13 @@ int main(int argc,char**argv){
     }
     auto sb=disk.image.data()+8192;REQUIRE((sb[1312]&10)==flags&&sb[209]==1);
     if(trim)REQUIRE(sb[1313]&4);
+    for(u32 ratio:{1u,2u,8u}){
+        char key[16];std::snprintf(key,sizeof key,"-frag%u-",ratio);
+        if(std::strstr(argv[5],key)){
+            u32 shape[3]{};std::memcpy(shape,sb+48,sizeof shape);
+            REQUIRE(shape[0]==8192&&shape[1]==8192/ratio&&shape[2]==ratio);
+        }
+    }
     void*v=nullptr;Info info{};info.structure_bytes=sizeof info;
     auto before=disk.io.writes;
     // Without an eligible mount epoch, a dirty journal cannot be replayed.

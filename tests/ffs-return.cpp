@@ -2,7 +2,11 @@
 #include "host.hpp"
 #include <sys/stat.h>
 int main(int argc,char**argv){
-    REQUIRE(argc==6);
+    REQUIRE(argc==6||argc==7);
+    const u32 block=argc==7?std::atoi(argv[6]):16384;
+    REQUIRE(block==8192||block==16384||block==32768);
+    const u32 first=block==32768?32768:16384;
+    const u32 summary=first+2*block+128*1024;
     Driver d(argv[1],"ufs1");
     Disk disk(512);
     FILE *f=nullptr;
@@ -24,7 +28,8 @@ int main(int argc,char**argv){
         if(!net)REQUIRE(d.v->format(&builder,2,"",0)==IFS_FS_UNSUPPORTED);
         REQUIRE(!disk.io.writes&&!disk.allocated);
         std::memset(disk.image.data(),0xa5,8192);
-        OK(d.v->format(&builder,variant,"",0));
+        REQUIRE(d.v->format(&builder,variant,"",65536)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
+        OK(d.v->format(&builder,variant,"",argc==7?block:0));
         for(u32 j=0;j<8192;j++)REQUIRE(disk.image[j]==0xa5);
         OK(d.c->mount(&builder,&v,&info));
         OK(d.c->create(v,"/vendor",IFS_FS_ENTRY_DIRECTORY));
@@ -33,7 +38,7 @@ int main(int argc,char**argv){
         OK(m->hardlink(v,"/vendor/text","/second"));
         OK(m->symlink(v,"/link","vendor/text"));
         OK(d.c->create(v,"/vendor/large",IFS_FS_ENTRY_FILE));
-        OK(d.c->write(v,"/vendor/large",14*16384,"indirect",8));
+        OK(d.c->write(v,"/vendor/large",14*block,"indirect",8));
         OK(d.c->unmount(v));REQUIRE(!disk.allocated&&disk.io.writes);
         disk.io={};
     }else{
@@ -44,14 +49,14 @@ int main(int argc,char**argv){
     }
     for(int i=0;i<2;i++){
         OK(d.c->mount(&h,&v,&info));
-        REQUIRE(info.variant==(!std::strcmp(argv[4],"sparc64")?2u:1u)&&info.block_bytes==16384);
+        REQUIRE(info.variant==(!std::strcmp(argv[4],"sparc64")?2u:1u)&&info.block_bytes==block);
         char out[32]{};u32 got=0;
         for(auto path:{"/vendor/text","/second"}){
             OK(d.c->read(v,path,0,out,size));REQUIRE(!std::memcmp(out,expected,size));
         }
         OK(m->readlink(v,"/link",out,sizeof out,&got));
         REQUIRE(got==11&&!std::memcmp(out,"vendor/text",11));
-        OK(d.c->read(v,"/vendor/large",14*16384-8,out,16));
+        OK(d.c->read(v,"/vendor/large",14*block-8,out,16));
         REQUIRE(!std::memcmp(out,"\0\0\0\0\0\0\0\0indirect",16));
         OK(d.c->unmount(v));REQUIRE(!disk.io.writes&&!disk.allocated);
     }
@@ -64,7 +69,7 @@ int main(int argc,char**argv){
     // No preference may excuse an inconsistent current total, summary
     // or alternate geometry. Check the primary in both byte orders.
     const auto original=disk.image;
-    for(u32 pos:{8192+1016,8192+1024,16384+52,44*4096+4}){
+    for(u32 pos:{8192u+1016,8192u+1024,first+52,summary+4}){
         disk.image[pos]^=1;
         REQUIRE(d.c->mount(&rw,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
         disk.image[pos]^=1;
@@ -82,23 +87,23 @@ int main(int argc,char**argv){
     OK(m->symlink(v,"/provider-sym","exchange/renamed"));
     OK(d.c->rename(v,"/exchange/temp","/exchange/renamed"));
     OK(d.c->create(v,"/exchange/large",IFS_FS_ENTRY_FILE));
-    std::vector<u8> payload(14*16384+8,'x');
-    std::memcpy(payload.data()+14*16384,"boundary",8);
+    std::vector<u8> payload(14*block+8,'x');
+    std::memcpy(payload.data()+14*block,"boundary",8);
     OK(d.c->write(v,"/exchange/large",0,payload.data(),payload.size()));
-    OK(d.c->truncate(v,"/vendor/large",16384+1));
+    OK(d.c->truncate(v,"/vendor/large",block+1));
     OK(d.c->create(v,"/gone",IFS_FS_ENTRY_FILE));OK(d.c->remove(v,"/gone"));
     OK(d.v->check(v,0,&errors));REQUIRE(!errors);
     OK(d.c->unmount(v));REQUIRE(disk.io.writes&&!disk.allocated);
     for(u32 g=0;g<4;g++){
-        u32 pos=g*16777216+16384;
+        u32 pos=g*16777216+first;
         REQUIRE(!std::memcmp(original.data()+pos,disk.image.data()+pos,8192));
     }
     OK(d.c->mount(&h,&v,&info));char out[16]{};
-    OK(d.c->read(v,"/exchange/large",14*16384,out,8));REQUIRE(!std::memcmp(out,"boundary",8));
+    OK(d.c->read(v,"/exchange/large",14*block,out,8));REQUIRE(!std::memcmp(out,"boundary",8));
     OK(d.c->read(v,"/provider-link",0,out,8));REQUIRE(!std::memcmp(out,"provider",8));
     OK(d.c->read(v,"/vendor/text",0,out,6));REQUIRE(!std::memcmp(out,"shared",6));
     OK(d.c->unmount(v));REQUIRE(!disk.allocated);
     f=std::fopen(argv[5],"wbx");REQUIRE(f);
     REQUIRE(std::fwrite(disk.image.data(),1,disk.image.size(),f)==disk.image.size()&&!std::fclose(f));
-    std::printf("Read %s %s %s UFS1, hard link, short symlink and indirect data twice PASS\n",format?"provider-formatted":"native",argv[3],argv[4]);
+    std::printf("Read %s %s %s UFS1 block %u, hard link, short symlink and indirect data twice PASS\n",format?"provider-formatted":"native",argv[3],argv[4],block);
 }

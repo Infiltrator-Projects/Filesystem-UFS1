@@ -38,7 +38,7 @@ clean:
 	rm -rf build
 
 .PHONY: benchmark exchange packages run
-$(B)/test_contract: tests/test_contract.cpp tests/handles.hpp tests/credentials.hpp tests/freebsd-access.hpp tests/attribute-admin.hpp tests/flags-time.hpp tests/berkeley-orphan.hpp tests/berkeley-tail.hpp tests/berkeley-salvage.hpp tests/freebsd-salvage.hpp tests/snapshot-space.hpp tests/snapshot-transfer.hpp tests/link-capacity.hpp tests/berkeley-clear.hpp tests/selected-super.hpp tests/tunefs.hpp tests/freebsd-tuning.hpp tests/journal-tuning.hpp tests/resize.hpp tests/summary-growth.hpp tests/freebsd-placement.hpp tests/quotas.hpp tests/berkeley-limits.hpp tests/maintenance.hpp tests/host.hpp $(SO)
+$(B)/test_contract: tests/test_contract.cpp tests/handles.hpp tests/credentials.hpp tests/freebsd-access.hpp tests/attribute-admin.hpp tests/flags-time.hpp tests/berkeley-orphan.hpp tests/berkeley-tail.hpp tests/berkeley-salvage.hpp tests/freebsd-salvage.hpp tests/snapshot-space.hpp tests/snapshot-transfer.hpp tests/link-capacity.hpp tests/berkeley-clear.hpp tests/selected-super.hpp tests/tunefs.hpp tests/freebsd-tuning.hpp tests/geometry.hpp tests/journal-tuning.hpp tests/resize.hpp tests/summary-growth.hpp tests/freebsd-placement.hpp tests/quotas.hpp tests/berkeley-limits.hpp tests/maintenance.hpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"
 $(B)/historical: tests/historical.cpp tests/host.hpp $(SO)
 	$(CXX) -std=c++20 -O2 $(WARN) $(INCLUDES) "$<" -ldl -o "$@"

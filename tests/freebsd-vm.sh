@@ -29,6 +29,9 @@ for image in format-oracle/*.img; do
         test "$(cat "$mnt/$path")" = UFS1-test
     done
     test "$(stat -f '%l' "$mnt/hard")" = 2
+    case "$image" in
+        *geometry-*) test "$(tail -c 8 "$mnt/edge")" = indirect;;
+    esac
     detach
 done
 mkdir returned
@@ -58,7 +61,7 @@ done
 # Exercise both clean native profiles in both directions. Only vnode
 # devices attached here are ever passed to newfs, fsck or mount.
 for flags in 2 10; do
-    for origin in driver newfs default tail newfs-tail large trim; do
+    for origin in driver newfs default tail newfs-tail large trim frag1 frag2 frag8; do
         image="$PWD/returned/soft-$origin-$flags.img"
         if [ "$origin" = driver ];then
             cp "soft-input/soft-$flags.img" "$image"
@@ -80,6 +83,11 @@ for flags in 2 10; do
             option=-U
             if [ "$flags" = 10 ];then option=-j;fi
             newfs -O 1 "$option" -b 65536 -f 8192 "/dev/$device"
+        elif [ "${origin#frag}" != "$origin" ];then
+            option=-U
+            if [ "$flags" = 10 ];then option=-j;fi
+            ratio=${origin#frag}
+            newfs -O 1 "$option" -b 8192 -f "$((8192/ratio))" "/dev/$device"
         elif [ "$origin" = default ]; then
             option=-U
             if [ "$flags" = 10 ];then option=-j;fi

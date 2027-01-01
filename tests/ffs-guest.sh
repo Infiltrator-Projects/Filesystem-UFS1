@@ -34,7 +34,13 @@ check(){
     if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|WRONG|BAD CG|SUMMARY INFORMATION BAD|MISSING|UNALLOCATED|UNREFERENCED' "$work/check";then exit 1;fi
 }
 if [ "${1:-}" = verify ];then
-    for profile in portable aggressive portable-format aggressive-format;do
+    for profile in portable aggressive portable-format aggressive-format \
+        portable-8192 aggressive-8192 portable-32768 aggressive-32768;do
+        case "$profile" in
+            *-8192) block=8192;;
+            *-32768) block=32768;;
+            *) block=16384;;
+        esac
         gzip -dc "$out/$profile-return.img.gz" > "$image"
         test "$(wc -c < "$image" | tr -d '[:space:]')" = 67108864
         "$tool" vnd0 "$image"
@@ -50,7 +56,8 @@ if [ "${1:-}" = verify ];then
         test ! -e "$mnt/exchange/temp"
         test ! -e "$mnt/gone"
         test "$(tail -c 8 "$mnt/exchange/large")" = boundary
-        test "$(wc -c < "$mnt/vendor/large" | tr -d '[:space:]')" = 16385
+        test "$(wc -c < "$mnt/vendor/large" | tr -d '[:space:]')" = "$((block+1))"
+        test "$(wc -c < "$mnt/exchange/large" | tr -d '[:space:]')" = "$((14*block+8))"
         printf 'returned' > "$mnt/provider-link"
         umount "$mnt"
         mounted=0

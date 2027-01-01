@@ -61,31 +61,39 @@
         }
         return true;
     }
-    static int format(const Host&host,const char*name,bool big_endian,u32 flags,u32 target=0){
+    static int format(const Host&host,const char*name,bool big_endian,u32 flags,u32 target=0,u32 block=0,u32 fragment=0){
         const auto n=len(name);if(n>31)return invalid;
         for(unsigned i=0;i<n;i++)if(name[i]<32||name[i]>126||name[i]=='/')return invalid;
         Volume v(host);v.be=big_endian;
-        // Vendor FFSv1 uses 16 MB cylinder groups, 16 KB blocks and
-        // one inode per 16 KB. Use only complete groups with enough
-        // space in group zero for the summary and the root fragment.
+        // Vendor FFSv1 keeps 1024 inodes per complete 16 MiB group.
+        // Place each area at a block boundary. The primary superblock
+        // remains at byte 8192 regardless of fragment size.
         if(target){
             const u64 groups=host.volume_bytes/(16*MiB);
-            if(!groups||groups*4096>INT32_MAX||44+ceildiv(groups*16,4096)+1>=4096)return unsupported;
-            v.vendor=target;v.B=16384;v.F=4096;v.R=4;v.ipg=1024;
-            v.fpg=4096;v.groups=groups;v.total=groups*v.fpg;v.cgbytes=v.F;
-            v.sblk=4;v.cblk=8;v.iblk=12;v.dblk=44;
+            v.vendor=target;v.B=flags?flags:16384;
+            v.F=v.B==8192?2048:4096;v.R=v.B/v.F;v.ipg=1024;
+            v.fpg=16*MiB/v.F;v.cgbytes=v.F;
+            v.sblk=align(2*super,v.B)/v.F;v.cblk=v.sblk+v.R;
+            v.iblk=v.cblk+v.R;v.dblk=v.iblk+128*v.ipg/v.F;
+            if(!groups||groups>INT32_MAX/v.fpg||
+               v.dblk+ceildiv(groups*16,v.F)+1>=v.fpg)return unsupported;
+            v.groups=groups;v.total=groups*v.fpg;
             return v.initialise(name,0);
         }
         const bool large=host.volume_bytes>128*MiB;
-        v.B=large?65536:16384;v.F=large?8192:4096;v.R=v.B/v.F;
-        v.ipg=large?512:256;v.total=host.volume_bytes/v.F;
-        // Balance the groups and leave enough room in the final one for
-        // its own alternate superblock, maps, inode table and data.
-        v.groups=ceildiv(host.volume_bytes,2048*MiB);
+        v.B=block?block:large?65536:16384;v.F=fragment?fragment:large?8192:4096;v.R=v.B/v.F;
+        v.ipg=max(256,v.B/128);v.total=host.volume_bytes/v.F;
+        // The cylinder group maps must fit in one filesystem block.
+        // Balance the groups while keeping fragment offsets aligned.
+        const u32 capacity=(v.B-174-v.ipg/8)*8;
+        const u32 maxgroup=min(2048*MiB/v.F,capacity-capacity%v.R);
+        v.groups=block?ceildiv(v.total,maxgroup):ceildiv(host.volume_bytes,2048*MiB);
         v.fpg=align(ceildiv(v.total,v.groups),v.R);
         v.sblk=align(16384,v.B)/v.F;v.cblk=v.sblk+v.R;v.iblk=v.cblk+v.R;
         v.dblk=v.iblk+v.ipg*128ull/v.F;
         v.cgbytes=align(174+v.ipg/8+ceildiv(v.fpg,8),v.F);
+        if(v.cgbytes>v.B||v.dblk+ceildiv(16ull*v.groups,v.F)+v.R>=v.limit(0)||
+           v.dblk+v.R>=v.limit(v.groups-1))return unsupported;
         return v.initialise(name,flags);
     }
     int initialise(const char*name,u32 flags){
@@ -120,7 +128,7 @@
         set(1312,flags);
         if(vendor){
             set(60,5);wide(872,0);set(1352,0);
-            if(vendor==netbsd){set(88,4);set(1316,4);}
+            if(vendor==netbsd){set(88,65536/B);set(1316,65536/B);}
         }
         TRY(folder_counts.alloc(h,u64(groups)*4));((u32*)folder_counts.p)[0]=1;
         for(u32 group=0;group<groups;group++){

@@ -556,9 +556,11 @@ static void interrupted_restore(Driver&driver,u32 variant,u32 sector,u32 flags){
 #include "berkeley-limits.hpp"
 #include "handles.hpp"
 #include "freebsd-salvage.hpp"
+#include "geometry.hpp"
 int main(int argc,char**argv){
     REQUIRE(argc==3);
     Driver driver(argv[1],argv[2]);
+    for(u32 order:{1u,2u})geometry(driver,order);
     // The interface is a menu. Only advertise native operations.
     const u64 groups=IFS_FS_GROUP_BIT(IFS_FS_GROUP_CORE)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_VOLUME)|
         IFS_FS_GROUP_BIT(IFS_FS_GROUP_DEFRAG)|IFS_FS_GROUP_BIT(IFS_FS_GROUP_ALLOCATION)|
