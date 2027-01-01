@@ -36,7 +36,7 @@ static void link_geometry(Driver&d,u32 order){
         }
         REQUIRE(disk.image[root+6]==(threshold?4:order==1?1:0));
         REQUIRE(disk.image[root+7]==(!threshold&&order==1?0:1));
-        Info info{sizeof info};void*v=nullptr;
+        Info info{};info.structure_bytes=sizeof info;void*v=nullptr;
         OK(c->mount(&rw,&v,&info));
         OK(c->create(v,"/folder",IFS_FS_ENTRY_DIRECTORY));
         OK(c->create(v,"/folder/value",IFS_FS_ENTRY_FILE));
