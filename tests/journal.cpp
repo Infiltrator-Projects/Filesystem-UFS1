@@ -41,6 +41,35 @@ int main(int argc,char**argv){
     target[2]=9;REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&!disk.io.writes);
     target[2]=1;
     const auto image=disk.image;
+    // Match an observed FreeBSD return where the root kept a full block
+    // count after its empty directory padding was freed. Use an aligned
+    // free run for this separate trial, then restore the exact guest image.
+    auto root_inode=inodes+256;
+    const auto root_block=get(root_inode+40),block_bytes=get(sb+48);
+    auto root_data=img+u64(root_block)*frag;
+    if(get(root_inode+8)==1024&&frag==4096&&block_bytes==16384&&
+       !std::memcmp(root_data+520,".sujournal",11)&&root_data[517]==2){
+        auto cg=img+get(sb+12)*frag;
+        auto avail=cg+get(cg+96);
+        u32 spare=0;
+        for(u32 k=4;k+4<get(cg+20);k+=4)if(((avail[k/8]>>(k%8))&15)==15){spare=k;break;}
+        REQUIRE(spare&&root_block<get(cg+20));
+        auto clone=img+u64(spare)*frag;
+        std::memcpy(clone,root_data,1024);std::memset(clone+1024,0,block_bytes-1024);
+        for(u32 pos=1024;pos<block_bytes;pos+=512)clone[pos+5]=2;
+        avail[root_block/8]|=1u<<(root_block%8);avail[spare/8]&=~(1u<<(spare%8));
+        std::memcpy(root_inode+40,&spare,4);
+        const u32 stale=block_bytes/512;std::memcpy(root_inode+104,&stale,4);
+        for(auto p:{root_inode+104,clone+1024,clone+frag+5,clone+block_bytes-1}){
+            *p^=1;REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&!disk.io.writes);*p^=1;
+        }
+        OK(c->mount(&h,&v,&info));
+        u64 repairs=0;OK(drv.v->repair(v,0,&repairs));REQUIRE(repairs&&get(root_inode+104)==frag/512);
+        OK(c->unmount(v));OK(c->mount(&ro,&v,&info));OK(drv.v->check(v,0,&repairs));REQUIRE(!repairs);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+        std::memcpy(img,image.data(),image.size());disk.io={};
+        std::puts("SUJ root sector count, four contradictory states and cold repair PASS");
+    }
     target[2]=0;
     OK(c->mount(&h,&v,&info));REQUIRE(!disk.io.writes);
     u64 count=0;OK(drv.v->repair(v,0,&count));REQUIRE(count&&target[2]==1&&sb[209]==1);

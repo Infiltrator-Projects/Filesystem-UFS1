@@ -241,7 +241,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/ffs-return.cpp -ldl -o build/ffs-return
           # The VM action also synchronises RUNNER_TEMP. Retain the
           # checked compressed media and retire each duplicate before
-          # the second boot instead of transferring another 944 MiB.
+          # the second boot instead of transferring the expanded images.
           pack_return() {
             local source="$RUNNER_TEMP/$1.img" target="ffs-images/$1-return.img.gz"
             gzip -6c "$source" > "$target"
@@ -258,6 +258,12 @@ jobs:
             for block in 4096 8192 32768; do
               build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-$block.img" "$block"
               pack_return "$profile-$block"
+            done
+            for fragment in 512 1024 4096 8192; do
+              block=4096
+              if [[ $fragment == 1024 || $fragment == 8192 ]];then block=8192;fi
+              build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-f$fragment.img" "$block" 67108864 "$fragment"
+              pack_return "$profile-f$fragment"
             done
             for key in short 65536;do
               block=8192
@@ -301,11 +307,13 @@ jobs:
           for profile in portable aggressive;do
             so=build/UFS1.so
             if [[ $profile == aggressive ]];then so=build/native/UFS1.so;fi
-            for suffix in "" -format -4096 -8192 -32768 -short -65536;do
+            for suffix in "" -format -4096 -8192 -32768 -short -65536 -f512 -f1024 -f4096 -f8192;do
               block=16384
               bytes=67108864
               case "$suffix" in
                 -4096|-8192|-32768) block=${suffix#-};;
+                -f512|-f4096) block=4096;;
+                -f1024|-f8192) block=8192;;
                 -short) block=8192;bytes=62914560;;
                 -65536) block=65536;bytes=62914560;;
               esac
@@ -466,7 +474,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Support staggered cylinder groups and growth from exhausted volumes. Exercise FreeBSD mappings, locks, FIFOs and executable lifetime on provider images."
+              --notes "Handle stale SUJ root counts, staggered group layouts, growth from full volumes, attribute preallocation and additional NetBSD and OpenBSD fragment sizes."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

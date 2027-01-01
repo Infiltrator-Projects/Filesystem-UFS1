@@ -2,11 +2,12 @@
 #include "host.hpp"
 #include <sys/stat.h>
 int main(int argc,char**argv){
-    REQUIRE(argc>=6&&argc<=8);
+    REQUIRE(argc>=6&&argc<=9);
     const u32 block=argc>=7?std::atoi(argv[6]):16384;
     REQUIRE(block==4096||block==8192||block==16384||block==32768||block==65536);
     const u32 first=block>=32768?block:16384;
-    const u32 bytes=argc==8?std::atoi(argv[7]):64u<<20;
+    const u32 fragment=argc==9?std::atoi(argv[8]):0;
+    const u32 bytes=argc>=8?std::atoi(argv[7]):64u<<20;
     REQUIRE(bytes>=(16u<<20)&&bytes<=(128u<<20));
     const u32 summary=first+(block<8192?8192:block)+block+128*1024;
     Driver d(argv[1],"ufs1");
@@ -33,7 +34,29 @@ int main(int argc,char**argv){
         REQUIRE(d.v->format(&builder,variant,"",131072)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
         bad.volume_bytes=(16u<<20)+summary;
         REQUIRE(d.v->format(&bad,variant,"",block)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
-        OK(d.v->format(&builder,variant,"",argc>=7?block:0));
+        char options[64];
+        auto maker=builder;
+        if(fragment){
+            for(auto suffix:{"", "0","0512","1025","256","16384","4096x"}){
+                maker.options_bytes=std::snprintf(options,sizeof options,"%s,fragment=%s",net?"netbsd":"openbsd",suffix);
+                maker.options_data=options;
+                REQUIRE(d.v->format(&maker,variant,"",block)==IFS_FS_UNSUPPORTED&&!disk.io.writes);
+            }
+            maker.options_bytes=std::snprintf(options,sizeof options,"%s,fragment=%u",net?"netbsd":"openbsd",fragment);
+            maker.options_data=options;
+        }
+        OK(d.v->format(&maker,variant,"",argc>=7?block:0));
+        if(fragment){
+            const u8*p=disk.image.data()+8192;
+            auto field=[&](u32 k){
+                u32 x=0;for(u32 i=0;i<4;i++)x=x*256+p[k+(variant==2?i:3-i)];
+                return x;
+            };
+            REQUIRE(field(52)==fragment&&field(56)==block/fragment);
+            REQUIRE(field(160)%fragment==0&&field(160)<=block);
+            if(fragment<2048)REQUIRE(field(160)>fragment);
+            REQUIRE(d.c->mount(&maker,&v,&info)!=0&&!v);
+        }
         for(u32 j=0;j<8192;j++)REQUIRE(disk.image[j]==0xa5);
         OK(d.c->mount(&builder,&v,&info));REQUIRE(info.total_bytes==bytes);
         if(bytes%(16u<<20)){

@@ -175,7 +175,7 @@ struct Volume : Session {
         const bool requested=option==netbsd||option==openbsd;
         if(!classic&&sb.p[211]==0x80&&!r64(sb.p+992)&&r64(sb.p+1000)==super&&
            field(1324)==2&&field(1320)==60&&field(1356)==1&&field(860)==B&&
-           (((B==4096||B==8192)&&F==2048)||((B==16384||B==32768)&&F==4096)||(B==65536&&F==8192))&&
+           F<=8192&&
            field(1312)==0&&r64(sb.p+1080)==total&&
            (B==65536?!field(1316):(field(1316)==65536/B||(!be&&field(1316)==0)))){
             // At 64 KiB one block fills MAXPHYS. Neither vendor uses a

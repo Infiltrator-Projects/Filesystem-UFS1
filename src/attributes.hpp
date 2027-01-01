@@ -182,6 +182,27 @@
     // V3 extattr administration. The width is a property of a whole
     // backing file, so a width change must migrate every live generation.
     static constexpr char width_prefix[]="system.ufs1.extattr_size.";
+    static constexpr char reserve_prefix[]="system.ufs1.extattr_preallocate.";
+    // Match the number of file slots reported by FreeBSD statfs.
+    // Preserve every existing slot, including live empty values. A
+    // backing file may already extend past the last preallocated slot.
+    int reserve_attribute(const Node&n,const char*key,u32 bytes){
+        if(n.id!=2||bytes)return invalid;
+        if(acl_backing(key))return denied;
+        if(opened||held_unlinked)return busy;
+        Store b;TRY(backing(key,0,b,false));
+        if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
+        const u64 target=max(b.node.size,12+u64(slots()-2)*(12+b.width));
+        if(target>u64(total)*F||target>r64(sb.p+1328))return full;
+        Stage s;TRY(prepare(s));
+        u64 leaves=0;
+        TRY(allocated_tree(s.table.p+128ull*b.node.id,b.node.size,[&](u8*,u64){
+            ++leaves;return cancelled(h)?busy:ok;
+        },[](u8*,u8*){return ok;}));
+        if(target==b.node.size&&leaves==ceildiv(target,B))return ok;
+        TRY(resize(s,b.node.id,target,{Edit::reserve_slots,nullptr}));
+        return commit(s,false);
+    }
     static constexpr char remove_prefix[]="system.ufs1.extattr_remove.";
     static constexpr char drop_prefix[]="system.ufs1.extattr_drop.";
     static bool acl_backing(const char*key){

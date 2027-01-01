@@ -43,11 +43,22 @@ int main(int argc,char**argv){
     OK(m->hardlink(v,"/folder/sub/test","/alias"));
     u32 width=1023;
     OK(m->set_xattr(v,"/","system.ufs1.extattr_size.user.prepared",&width,4,0));
+    const auto reserve="system.ufs1.extattr_preallocate.user.prepared";
+    REQUIRE(m->set_xattr(v,"/alias",reserve,nullptr,0,0)==IFS_FS_INVALID);
+    REQUIRE(m->set_xattr(v,"/",reserve,&width,4,0)==IFS_FS_INVALID);
+    REQUIRE(m->set_xattr(v,"/","system.ufs1.extattr_preallocate.user.missing",nullptr,0,0)==IFS_FS_NOT_FOUND);
+    REQUIRE(m->set_xattr(v,"/","system.ufs1.extattr_preallocate.system.posix1e.acl_access",nullptr,0,0)==IFS_FS_ACCESS);
+    disk.fail_write=disk.io.writes+2;
+    REQUIRE(m->set_xattr(v,"/",reserve,nullptr,0,0)==IFS_FS_IO_ERROR);
+    disk.fail_write=0;
+    OK(m->set_xattr(v,"/",reserve,nullptr,0,0));
+    auto count=disk.io.writes;OK(m->set_xattr(v,"/",reserve,nullptr,0,0));REQUIRE(count==disk.io.writes);
     OK(m->set_xattr(v,"/","system.ufs1.extattr_size.user.gone",&width,4,0));
     OK(m->set_xattr(v,"/","system.ufs1.extattr_drop.user.gone",nullptr,0,0));
     OK(m->set_xattr(v,"/alias","user.colour","cerulean",8,0));
     REQUIRE(m->get_xattr(v,"/folder/sub/test","user.colour",nullptr,0,&got)==IFS_FS_NO_SPACE&&got==8);
     OK(m->set_xattr(v,"/folder/sub/test","user.colour","blue",4,0));
+    OK(m->set_xattr(v,"/","system.ufs1.extattr_preallocate.user.colour",nullptr,0,0));
     OK(m->set_xattr(v,"/alias","system.note","note",4,0));
     OK(m->set_xattr(v,"/alias","user.empty",nullptr,0,0));
     OK(m->get_xattr(v,"/alias","user.empty",nullptr,0,&got));REQUIRE(!got);
@@ -66,6 +77,7 @@ int main(int argc,char**argv){
     OK(m->get_xattr(v,"/alias","user.long",out.data(),out.size(),&got));REQUIRE(got==out.size()&&out==large);
     OK(m->get_xattr(v,"/folder/sub/test","user.colour",buf.data(),buf.size(),&got));REQUIRE(got==4&&!std::memcmp(buf.data(),"blue",4));
     OK(m->get_acl(v,"/alias",buf.data(),buf.size(),&got));REQUIRE(got==a.size()&&buf==a);
+    REQUIRE(m->set_xattr(v,"/",reserve,nullptr,0,0)==IFS_FS_ACCESS);
     REQUIRE(m->set_acl(v,"/alias",a.data(),a.size())==IFS_FS_ACCESS);
     OK(c->unmount(v));REQUIRE(!disk.allocated);
     if(argc==5){

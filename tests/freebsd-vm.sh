@@ -193,7 +193,12 @@ for image in attributes/*.img; do
     test "$(stat -f '%Lp' "$mnt/alias")" = 740
     prepared="$mnt/.attribute/user/prepared"
     extattrctl showattr "$prepared" | grep 'version 3, size 1023'
-    test "$(stat -f '%z' "$prepared")" = 12
+    expected=$(mktemp -d)
+    extattrctl initattr -p "$mnt" 1023 "$expected/reference"
+    cmp "$prepared" "$expected/reference"
+    test "$(( $(stat -f '%b' "$prepared") * 512 ))" -ge "$(stat -f '%z' "$prepared")"
+    rm "$expected/reference"
+    rmdir "$expected"
     test ! -e "$mnt/.attribute/user/gone"
     store="$mnt/.attribute/user/colour"
     extattrctl showattr "$store" | grep 'version 3, size 256'

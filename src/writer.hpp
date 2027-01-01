@@ -86,10 +86,18 @@
         // Place each area at a block boundary. The primary superblock
         // remains at byte 8192 regardless of fragment size.
         if(target){
-            const u64 groups=ceildiv(host.volume_bytes,16*MiB);
             v.vendor=target;v.B=flags?flags:16384;
-            v.F=v.B<=8192?2048:v.B==65536?8192:4096;v.R=v.B/v.F;v.ipg=1024;
-            v.fpg=16*MiB/v.F;v.cgbytes=v.F;
+            v.F=fragment?fragment:v.B<=8192?2048:v.B==65536?8192:4096;
+            v.R=v.B/v.F;v.ipg=1024;
+            // Small fragments need more than one fragment for the maps.
+            // Include the entire last cluster byte and the summary bins.
+            v.fpg=min(16384,16*MiB/v.F);
+            const u64 groups=ceildiv(host.volume_bytes,u64(v.fpg)*v.F);
+            const u32 bitmap=174+v.ipg/8+ceildiv(v.fpg,8);
+            const u32 maps=target==netbsd&&v.B<65536?
+                align(bitmap,4)+4*(65536/v.B)+ceildiv(v.fpg/v.R,8):bitmap;
+            v.cgbytes=align(maps,v.F);
+            if(v.cgbytes>v.B)return unsupported;
             // A 4 KiB block is half of the reserved alternate area.
             v.sblk=align(2*super,v.B)/v.F;v.cblk=v.sblk+align(super,v.B)/v.F;
             v.iblk=v.cblk+v.R;v.dblk=v.iblk+128*v.ipg/v.F;
@@ -701,6 +709,9 @@
             if(observed&&accounted!=recorded){
                 if(accounted>INT32_MAX)return corrupt;
                 TRY(adjust_counts());w32(p+104,accounted);
+            }else if(accounted!=recorded&&replay&&i==2&&type==0040000&&!flags){
+                TRY(journal_root_count(p,accounted,recorded));
+                w32(p+104,accounted);correcting=true;
             }else if(accounted!=recorded){
                 // Soft updates can write di_blocks before or after the
                 // corresponding pointer. Limit adjustments to journalled
@@ -1152,7 +1163,11 @@
         auto update=[&](auto&self,u8*ptr,u64 j,u64 span,unsigned level,u32 index)->int{
             const u32 f=r32(ptr);
             const u64 start=j*B,stop=start+span*B;
-            const u64 lo=max(ch.offset,start),hi=min(ch.offset+ch.count,stop);
+            const bool reserve=ch.op==Edit::reserve_slots;
+            // Materialise holes using one zeroed block at a time. Data
+            // already visible through a live leaf must never be zeroed.
+            if(reserve&&!level&&f&&(old==bytes||stop<=old))return ok;
+            const u64 lo=max(ch.offset,start),hi=min(reserve?bytes:ch.offset+ch.count,stop);
             if(!f&&lo>=hi&&!(j<n&&n<=j+span))return ok;
             if(f&&lo>=hi&&stop<=min(old,bytes))return ok;
             if(j>=max(n,old_n))return f?corrupt:ok;
@@ -1220,8 +1235,8 @@
             if(!dst)return full;
             memset(data.p,0,need*F);
             const u64 preserve=f?min(min(bytes,old)-start,B):0;
-            if(f&&was&&(lo>start||hi<start+preserve))TRY(read(u64(f)*F,data.p,preserve));
-            if(hi>lo)memcpy(data.p+(lo-start),(const u8*)ch.data+(lo-ch.offset),hi-lo);
+            if(f&&was&&(reserve||lo>start||hi<start+preserve))TRY(read(u64(f)*F,data.p,preserve));
+            if(!reserve&&hi>lo)memcpy(data.p+(lo-start),(const u8*)ch.data+(lo-ch.offset),hi-lo);
             TRY(write(u64(dst)*F,data.p,need*F));w32(ptr,dst);units+=need;
             return ok;
         };

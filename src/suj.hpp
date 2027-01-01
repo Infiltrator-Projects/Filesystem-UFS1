@@ -14,6 +14,24 @@
         RefProof&entry(u32 i){return ((RefProof*)refs.p)[i];}
     };
     Buffer corrections,orphans,shrinks;
+    // FreeBSD can publish the initial journal directory block with
+    // a full-block sector count after releasing the unused fragments.
+    // The directory walk proves the live names. Require the original
+    // journal dirent, an aligned pointer, free suffix and empty records
+    // throughout the padding. No allocation or pointer can change here.
+    int journal_root_count(const u8*p,u64 sectors,u32 recorded)const{
+        const u32 start=r32(p+40);
+        if(!journal||r64(p+8)!=1024||F<1024||R<2||!start||start%R||
+           start>total-R||sectors!=F/512||recorded!=B/512)return corrupt;
+        for(u32 j=1;j<R;j++)if(!isfree(start+j)||protected_fragment(start+j))return corrupt;
+        Buffer original;TRY(original.alloc(h,B,false));TRY(read(u64(start)*F,original.p,B));
+        const auto entry=original.p+512;
+        if(r32(entry)!=journal||r16(entry+4)!=512||entry[6]!=8||entry[7]!=10||
+           !same(entry+8,".sujournal",11))return corrupt;
+        u8 empty[512]{};w16(empty+4,512);
+        for(u32 pos=1024;pos<B;pos+=512)if(!same(original.p+pos,empty,512))return corrupt;
+        return ok;
+    }
     // UFS1 stores the next SUJ orphan in the di_freelink union.
     // Trust no link until the independent name walk, allocated inode
     // map and link count all agree. For a detached directory, require

@@ -154,14 +154,32 @@ static int format(const Host*h,u32 variant,const char*name,u32 flags){
     for(auto&s:slots)if(s.v)return busy;
     if(ifs_fs_host_legacy_codepage_v2(h)||(h->capabilities&IFS_FS_HOST_MEMBERS))return unsupported;
     if(h->structure_bytes>=IFS_FS_HOST_V2_OPTIONS_BYTES&&h->options_bytes){
-        const auto vendor=Volume::mount_options(*h);
+        auto vendor=Volume::mount_options(*h);
+        u32 fragment=0;
+        if(h->options_data&&ifs_fs_format_id_equal(h->options_format_id,"ufs1")&&h->options_bytes>16){
+            auto p=(const char*)h->options_data;
+            const u32 start=same(p,"netbsd,fragment=",16)?16:same(p,"openbsd,fragment=",17)?17:0;
+            if(start){
+                if(h->options_bytes<=start||p[start]=='0')return unsupported;
+                for(u32 k=start;k<h->options_bytes;k++){
+                    if(p[k]<'0'||p[k]>'9')return unsupported;
+                    fragment=fragment*10+p[k]-'0';
+                    if(fragment>8192)return unsupported;
+                }
+                const u32 block=flags?flags:16384;
+                if(!power(fragment)||fragment<512||fragment>block||block>8*fragment)return unsupported;
+                vendor=start==16?Volume::netbsd:Volume::openbsd;
+            }
+        }
         if(vendor==Volume::netbsd||vendor==Volume::openbsd){
             if((flags&&flags!=4096&&flags!=8192&&flags!=16384&&flags!=32768&&flags!=65536)||
                (name&&*name)||h->logical_sector_bytes!=512||
                (variant!=1&&(variant!=2||vendor==Volume::openbsd))||
                !Volume::fits(h->volume_bytes,512))return unsupported;
             if(cancelled(*h))return busy;
-            return Volume::format(*h,"",variant==2,flags,vendor);
+            Host plain{};memcpy(&plain,h,min(sizeof plain,h->structure_bytes));
+            plain.options_bytes=vendor==Volume::netbsd?6:7;
+            return Volume::format(plain,"",variant==2,flags,vendor,0,fragment);
         }
         // A format-only option. Never treat a mounted volume as having
         // geometry supplied by the host. Re-read all fields from disk.
@@ -442,6 +460,8 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     if(!v.classic&&Volume::prefix(key,Volume::quota_prefix))return v.write_limits(n,key,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::width_prefix))
         return v.resize_attribute(n,key+sizeof(Volume::width_prefix)-1,data,size);
+    if(!v.classic&&Volume::prefix(key,Volume::reserve_prefix))
+        return v.reserve_attribute(n,key+sizeof(Volume::reserve_prefix)-1,size);
     if(!v.classic&&Volume::prefix(key,Volume::drop_prefix))
         return v.drop_attribute(n,key+sizeof(Volume::drop_prefix)-1,size);
     if(!v.classic&&Volume::prefix(key,Volume::remove_prefix))
