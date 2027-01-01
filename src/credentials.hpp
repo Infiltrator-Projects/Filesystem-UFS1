@@ -4,6 +4,7 @@
     struct Credentials {
         u32 release=0,real=0,effective=0,primary=0,count=0,groups[16]{};
         bool system_flags=false,positive_level=false;
+        u32 vfs_rights=0;
         bool member(u32 group)const{
             if(group==primary)return true;
             for(u32 j=0;j<count;j++)if(groups[j]==group)return true;
@@ -17,6 +18,11 @@
             if(size>11&&same(p,"sysflags=",9)){
                 if((p[9]!='0'&&p[9]!='1')||p[10]!=',')return false;
                 system_flags=true;positive_level=p[9]=='1';p+=11;size-=11;
+            }else if(size>6&&same(p,"vfs=",4)){
+                // The trusted host, never a path or a disk attribute,
+                // supplies already evaluated FreeBSD VFS privileges.
+                if(p[4]<'1'||p[4]>'7'||p[5]!=',')return false;
+                vfs_rights=p[4]-'0';p+=6;size-=6;
             }
             u32 at=6;
             if(size>=13&&same(p,"freebsd=",8)){release=14;at=8;}
@@ -38,7 +44,8 @@
                     groups[count++]=value;
                 }
                 ++fields;
-                if(at==size)return fields>=3&&(!system_flags||(release==14&&!effective));
+                if(at==size)return fields>=3&&(!system_flags||(release==14&&!effective))&&
+                                    (!vfs_rights||(release==14&&effective));
                 if(p[at++]!=':')return false;
             }
         }

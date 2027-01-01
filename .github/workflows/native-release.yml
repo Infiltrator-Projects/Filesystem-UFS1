@@ -476,7 +476,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Recover empty directories pending removal, restore interrupted soft-update repairs and validate lost directory types against parent entries."
+              --notes "Bind alternate user attribute stores, honour trusted FreeBSD VFS permissions and protect SUJ orphan recovery against interrupted writes."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

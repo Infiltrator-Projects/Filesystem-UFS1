@@ -165,13 +165,38 @@ int main(int argc,char**argv){
         put(target+40,get(root+40));
         REQUIRE(c->mount(&h,&v,&info)!=0&&!v&&disk.io.writes==start);
         put(target+40,block);OK(c->mount(&h,&v,&info));REQUIRE(disk.io.writes==start);
-        OK(drv.v->repair(v,0,&count));REQUIRE(count&&sb[209]==1);
+        const auto pending=disk.image;
+        // The generation participates in the staged correction. It
+        // cannot change between discovery and final publication.
+        target[108]^=1;REQUIRE(drv.v->repair(v,0,&count)!=0&&!count&&disk.io.writes==start);
+        target[108]^=1;
+        disk.io={};OK(drv.v->repair(v,0,&count));REQUIRE(count&&sb[209]==1);
+        const auto cost=disk.io;
+        REQUIRE(cost.writes&&cost.flushes);
         REQUIRE(!get(sb+1216)&&!get(sb+1112)&&!get(sb+1104)&&!get(target));
         REQUIRE(!(used[i/8]&(1u<<(i%8)))&&(avail[block/8]&(1u<<(block%8))));
         start=disk.io.writes;OK(drv.v->repair(v,0,&count));REQUIRE(!count&&disk.io.writes==start);
         OK(c->unmount(v));OK(c->mount(&h,&v,&info));
         REQUIRE(c->stat(v,"/frombsd",&entry)==IFS_FS_NOT_FOUND);
         OK(c->unmount(v));REQUIRE(!disk.allocated);
+        const auto final_image=disk.image;
+        for(u32 mode=0;mode<3;mode++)for(u64 k=1;k<=(mode==2?cost.flushes:cost.writes);k++){
+            std::memcpy(img,pending.data(),pending.size());auto trial=h;
+            if(mode==1)trial.write_at=[](void*context,u64 pos,const void*data,u32 n){
+                auto&d=*(Disk*)context;REQUIRE(d.valid(pos,n));
+                const bool stop=++d.io.writes==d.fail_write;
+                std::memcpy(d.image.data()+pos,data,stop?n/2:n);return stop?-1:0;
+            };
+            OK(c->mount(&trial,&v,&info));disk.io={};
+            (mode==2?disk.fail_flush:disk.fail_write)=k;
+            REQUIRE(drv.v->repair(v,0,&count)==IFS_FS_IO_ERROR&&!count);
+            disk.fail_flush=disk.fail_write=0;OK(c->unmount(v));
+            REQUIRE(disk.image==pending&&!disk.allocated);
+            OK(c->mount(&h,&v,&info));OK(drv.v->repair(v,0,&count));REQUIRE(count);
+            OK(c->unmount(v));REQUIRE(!disk.allocated&&disk.image==final_image);
+        }
+        std::printf("SUJ unlink route %u, generation conflict and %llu byte-exact cold retries PASS\n",
+            route,(unsigned long long)(2*cost.writes+cost.flushes));
         if(!route&&argc>=5){
             FILE*out=std::fopen(argv[4],"wbx");REQUIRE(out);
             REQUIRE(std::fwrite(img,1,disk.image.size(),out)==disk.image.size()&&!std::fclose(out));

@@ -28,7 +28,7 @@
     }
     // FreeBSD sys/kern/subr_acl_nfs4.c. Only the first matching decision
     // on each requested bit counts. Directory inheritance is separate.
-    int nfs_permission(const Node&n,u32 pending,bool*explicit_denial=nullptr)const{
+    int nfs_decision(const Node&n,u32 pending,bool*explicit_denial)const{
         if(explicit_denial)*explicit_denial=false;
         if(!restricted())return ok;
         if(n.uid==identity.effective)pending&=~0x3600u;
@@ -54,15 +54,28 @@
         }
         return denied;
     }
+    // FreeBSD checks the complete requested operation when ordinary
+    // access was denied. A read/write grant cannot change an ACL, set
+    // ownership, authorise a named-attribute ACE or execute a file.
+    int nfs_permission(const Node&n,u32 pending,bool*explicit_denial=nullptr)const{
+        const int rc=nfs_decision(n,pending,explicit_denial);
+        if(rc!=denied||!identity.vfs_rights)return rc;
+        const auto rights=identity.vfs_rights;
+        const u32 allowed=((rights&1)&&n.type==dir?1u:0u)|
+                          (rights&2?0x130u:0u)|(rights&4?8u:0u);
+        if(pending&~allowed)return denied;
+        if(explicit_denial)*explicit_denial=false;
+        return ok;
+    }
     int permission(const Node&n,u32 bits)const{
         if(!restricted())return ok;
-        if(!classic){
-            if(field(1312)&acl_flag)return posix_permission(n,bits);
-            if(field(1312)&nfs4_flag)
-                return nfs_permission(n,(bits&4?8u:0u)|(bits&2?16u:0u)|(bits&1));
-        }
+        if(!classic&&(field(1312)&nfs4_flag))
+            return nfs_permission(n,(bits&4?8u:0u)|(bits&2?16u:0u)|(bits&1));
         const u32 shift=identity.effective==n.uid?6:identity.member(n.gid)?3:0;
-        return ((n.mode>>shift)&bits)==bits?ok:denied;
+        const int rc=!classic&&(field(1312)&acl_flag)?posix_permission(n,bits):
+                     ((n.mode>>shift)&bits)==bits?ok:denied;
+        if(rc!=denied||classic||(bits&~identity.vfs_rights))return rc;
+        return (bits&1)&&n.type!=dir?denied:ok;
     }
     int permission_parent(u32 parent,const Node*victim=nullptr,bool folder_create=false)const{
         if(!restricted())return ok;

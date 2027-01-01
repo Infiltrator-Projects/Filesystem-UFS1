@@ -444,6 +444,8 @@ static int get_property(void*handle,const char*path,const char*key,void*out,u32 
             else TRY(v.permission(n,4));
         }
         if(equal(key,Volume::service_key))return v.service_get(n,nullptr,out,capacity,size);
+        if(Volume::prefix(key,Volume::file_prefix))
+            return v.store_path(n,key+sizeof(Volume::file_prefix)-1,out,capacity,size);
         if(Volume::prefix(key,Volume::enabled_prefix))
             return v.service_get(n,key+sizeof(Volume::enabled_prefix)-1,out,capacity,size);
         if(Volume::prefix(key,Volume::width_prefix))
@@ -474,6 +476,8 @@ static int set_property(void*handle,const char*path,const char*key,const void*da
     }
     if(v.classic&&equal(key,"system.ufs1.inode"))return denied;
     if(!v.classic&&equal(key,Volume::service_key))return v.service_set(n,nullptr,data,size);
+    if(!v.classic&&Volume::prefix(key,Volume::file_prefix))
+        return v.bind_store(n,key+sizeof(Volume::file_prefix)-1,data,size);
     if(!v.classic&&Volume::prefix(key,Volume::enabled_prefix))
         return v.service_set(n,key+sizeof(Volume::enabled_prefix)-1,data,size);
     if(Volume::tuning_key(key))return v.write_tuning(n,key,data,size);

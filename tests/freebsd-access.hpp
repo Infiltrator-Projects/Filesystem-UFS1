@@ -72,7 +72,9 @@ static void freebsd_access(Driver&d,u32 order,u32 policy){
     }
     OK(c->unmount(v));
     for(auto id:{"freebsd=0:0","freebsd=1:4294967295:2","freebsd=2:-1:4","freebsd=3:4:5:","bsd43=1:2:3",
-                 "sysflags=2,freebsd=0:0:0","sysflags=0,freebsd=42:42:4","sysflags=0,bsd42=0:0:0"}){
+                 "sysflags=2,freebsd=0:0:0","sysflags=0,freebsd=42:42:4","sysflags=0,bsd42=0:0:0",
+                 "vfs=0,freebsd=1:1:1","vfs=8,freebsd=1:1:1","vfs=7,freebsd=0:0:0",
+                 "vfs=7,bsd43=1:1:1","vfs=2,sysflags=0,freebsd=1:1:1","vfs=11,freebsd=1:1:1"}){
         as(caller,id);REQUIRE(c->mount(&caller,&v,&info)==IFS_FS_UNSUPPORTED&&!v);
     }
     auto flags=[&](u32 value){
@@ -83,6 +85,9 @@ static void freebsd_access(Driver&d,u32 order,u32 policy){
     REQUIRE(flags(0x200000)==IFS_FS_ACCESS);REQUIRE(flags(0x80000)==IFS_FS_UNSUPPORTED);
     OK(flags(0x10000));OK(flags(0x20000));REQUIRE(flags(0)==IFS_FS_ACCESS);
     REQUIRE(c->write(v,"/space/read",0,"x",1)==IFS_FS_ACCESS);OK(c->unmount(v));
+    as(caller,"vfs=7,freebsd=70001:70001:80002");OK(c->mount(&caller,&v,&info));
+    REQUIRE(c->write(v,"/space/read",0,"x",1)==IFS_FS_ACCESS);
+    REQUIRE(flags(0)==IFS_FS_ACCESS);OK(c->unmount(v));
     OK(c->mount(&root,&v,&info));REQUIRE(flags(0)==IFS_FS_ACCESS);OK(c->unmount(v));
     as(caller,"sysflags=0,freebsd=0:0:0");OK(c->mount(&caller,&v,&info));
     OK(flags(0x40000));REQUIRE(c->write(v,"/space/read",0,"x",1)==IFS_FS_ACCESS);
@@ -128,5 +133,32 @@ static void freebsd_access(Driver&d,u32 order,u32 policy){
     OK(c->read(v,"/space/owned",0,&byte,1));REQUIRE(byte=='w');OK(c->unmount(v));
     OK(c->mount(&caller,&v,&info));OK(c->remove(v,"/space/owned"));
     u64 issues=1;OK(d.v->check(v,0,&issues));REQUIRE(!issues);OK(c->unmount(v));REQUIRE(!disk.allocated);
+    for(unsigned mask=1;mask<=7;mask++){
+        char grants[96];std::snprintf(grants,sizeof grants,"vfs=%u,%s",mask,account);
+        as(caller,grants);OK(c->mount(&caller,&v,&info));
+        auto count=disk.io.writes;
+        const auto lookup=c->stat(v,"/locked/child",&e);
+        REQUIRE(lookup==((mask&1)?0:IFS_FS_ACCESS));
+        const auto read=c->read(v,"/space/none",0,&byte,0);
+        REQUIRE(read==((mask&4)?0:IFS_FS_ACCESS));
+        REQUIRE(c->stat(v,"/.attribute",&e)==IFS_FS_ACCESS);
+        REQUIRE(m->set_acl(v,"/space/read",&byte,1)==IFS_FS_ACCESS);
+        REQUIRE(m->set_xattr(v,"/","system.ufs1.extattr_service",nullptr,0,0)==IFS_FS_ACCESS);
+        if(policy==256){
+            REQUIRE(m->get_xattr(v,"/space/none",key,data,sizeof data,&used)==IFS_FS_ACCESS);
+            REQUIRE(m->set_xattr(v,"/space/none",key,"x",1,0)==IFS_FS_ACCESS);
+        }
+        REQUIRE(count==disk.io.writes);
+        auto write=c->write(v,"/space/none",0,"p",1);
+        REQUIRE(write==((mask&2)?0:IFS_FS_ACCESS));
+        if(!(mask&2))REQUIRE(count==disk.io.writes);
+        OK(c->unmount(v));REQUIRE(!disk.allocated);
+    }
+    as(caller,account);OK(c->mount(&caller,&v,&info));
+    REQUIRE(c->read(v,"/space/none",0,&byte,1)==IFS_FS_ACCESS);
+    REQUIRE(c->write(v,"/space/none",0,"x",1)==IFS_FS_ACCESS);
+    OK(c->unmount(v));OK(c->mount(&root,&v,&info));
+    OK(c->read(v,"/space/none",0,&byte,1));REQUIRE(byte=='p');
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
     std::printf("FreeBSD identity, access policy %u, order %u, access masks, named subjects and sticky parent PASS\n",policy,order);
 }

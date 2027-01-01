@@ -15,6 +15,9 @@
     }
     int backing(const char*key,u32 width,Store&b,bool create){
         if(!key)return invalid;
+        // Resolve once. A registered key never redirects through a
+        // second registration, even when both names resemble paths.
+        if(auto source=alternate(key))key=source;
         const bool user=prefix(key,"user.");
         if(!user&&!prefix(key,"system."))return unsupported;
         const char*name=key+(user?5:7);
@@ -55,11 +58,13 @@
     // Internal ACL stores are outside this administrative namespace.
     static constexpr char service_key[]="system.ufs1.extattr_service";
     static constexpr char enabled_prefix[]="system.ufs1.extattr_enabled.";
-    static constexpr u32 key_bytes=70;
+    static constexpr char file_prefix[]="system.ufs1.extattr_file.";
+    static constexpr char user_dir[]="/.attribute/user/";
+    static constexpr u32 key_bytes=70,switch_bytes=key_bytes*2;
     u32 service=2,exceptions=0;
     Buffer switches;
     const char*exception(u32 index)const{
-        return (const char*)switches.p+u64(index)*key_bytes;
+        return (const char*)switches.p+u64(index)*switch_bytes;
     }
     u32 exception_index(const char*key)const{
         for(u32 j=0;j<exceptions;j++)if(equal(exception(j),key))return j;
@@ -69,7 +74,61 @@
         if(index==exceptions)return;
         --exceptions;
         if(index!=exceptions)
-            memcpy(switches.p+u64(index)*key_bytes,exception(exceptions),key_bytes);
+            memcpy(switches.p+u64(index)*switch_bytes,exception(exceptions),switch_bytes);
+    }
+    const char*alternate(const char*key)const{
+        if(service!=1||!prefix(key,"user."))return nullptr;
+        const auto index=exception_index(key);
+        if(index==exceptions)return nullptr;
+        auto target=exception(index)+key_bytes;
+        return *target?target:nullptr;
+    }
+    bool bound(const char*key)const{
+        if(service!=1||!prefix(key,"user."))return false;
+        for(u32 j=0;j<exceptions;j++){
+            const char*name=exception(j),*target=name+key_bytes;
+            if(*target&&(equal(name,key)||equal(target,key)))return true;
+        }
+        return false;
+    }
+    int register_store(const char*key,const char*target=nullptr){
+        if(exceptions>=slots()||len(key)>=key_bytes)return full;
+        TRY(switches.reserve(h,u64(exceptions+1)*switch_bytes,u64(slots())*switch_bytes));
+        auto dest=switches.p+u64(exceptions++)*switch_bytes;
+        memcpy(dest,key,len(key)+1);dest[key_bytes]=0;
+        if(target)memcpy(dest+key_bytes,target,len(target)+1);
+        return ok;
+    }
+    // Keep disk paths within the protected user store directory. The
+    // existing backing check verifies root ownership, link count, file
+    // type, namespace and v3 header for every subsequent operation.
+    int bind_store(const Node&n,const char*key,const void*input,u32 bytes){
+        if(n.id!=2||!input)return invalid;
+        if(service!=1)return unsupported;
+        if(!prefix(key,"user."))return denied;
+        if(!key[5]||len(key)>=key_bytes||equal(key+5,".")||equal(key+5,".."))return invalid;
+        for(auto p=key+5;*p;p++)if(*p=='/')return invalid;
+        constexpr u32 skip=sizeof(user_dir)-1;
+        const auto path=(const char*)input;
+        if(bytes<=skip||bytes-skip>64||!same(path,user_dir,skip))return invalid;
+        char source[key_bytes]="user.";
+        for(u32 i=skip;i<bytes;i++){
+            if(!path[i]||path[i]=='/')return invalid;
+            source[5+i-skip]=path[i];
+        }
+        if(user_active(key))return exists;
+        if(user_active(source)||bound(source)||bound(key))return busy;
+        Store b;TRY(backing(source,0,b,false));
+        if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
+        return register_store(key,equal(source,key)?nullptr:source);
+    }
+    int store_path(const Node&n,const char*key,void*out,u32 cap,u32*bytes){
+        if(n.id!=2)return invalid;
+        if(!prefix(key,"user."))return denied;
+        if(!user_active(key))return service?missing:unsupported;
+        Store b;TRY(backing(key,0,b,false));
+        *bytes=len(b.path);if(cap<*bytes)return full;
+        memcpy(out,b.path,*bytes);return ok;
     }
     bool user_active(const char*key)const{
         if(!prefix(key,"user."))return true;
@@ -100,10 +159,10 @@
         if(user_active(key)==bool(value))return value?exists:missing;
         const auto index=exception_index(key);
         if(index==exceptions){
-            if(exceptions>=slots()||len(key)>=key_bytes)return full;
-            TRY(switches.reserve(h,u64(exceptions+1)*key_bytes,u64(slots())*key_bytes));
-            memcpy(switches.p+u64(exceptions++)*key_bytes,key,len(key)+1);
-        }else forget_exception(index);
+            if(bound(key))return busy;
+            return register_store(key);
+        }
+        forget_exception(index);
         return ok;
     }
     int fetch_slot(const Node&n,const char*key,void*out,u32 cap,u32*size){
@@ -252,7 +311,7 @@
     int reserve_attribute(const Node&n,const char*key,u32 bytes){
         if(n.id!=2||bytes)return invalid;
         if(acl_backing(key))return denied;
-        if(opened||held_unlinked)return busy;
+        if(opened||held_unlinked||bound(key))return busy;
         Store b;TRY(backing(key,0,b,false));
         if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
         const u64 target=max(b.node.size,12+u64(slots()-2)*(12+b.width));
@@ -282,7 +341,7 @@
         const u32 width=fs::r32((const u8*)value);
         if(!width||width>max_extattr)return invalid;
         if(acl_backing(key))return denied;
-        if(opened||held_unlinked)return busy;
+        if(opened||held_unlinked||bound(key))return busy;
         Store b;TRY(backing(key,width,b,true));
         if(b.node.attrs&(immutable|append_only|snapshot_flag)||quota_inode(b.node.id))return denied;
         if(b.width==width)return ok;
@@ -323,7 +382,7 @@
     int drop_attribute(const Node&n,const char*key,u32 bytes){
         if(n.id!=2||bytes)return invalid;
         if(acl_backing(key))return denied;
-        if(opened||held_unlinked)return busy;
+        if(opened||held_unlinked||bound(key))return busy;
         Store b;TRY(backing(key,0,b,false));
         if(b.node.attrs&(immutable|append_only|no_unlink|snapshot_flag)||quota_inode(b.node.id))return denied;
         Buffer inodes;TRY(table(inodes));

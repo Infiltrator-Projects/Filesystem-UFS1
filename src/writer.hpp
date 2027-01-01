@@ -930,9 +930,13 @@
         Trial changes;
         auto view=changes.shadow(h);Volume plan(view);
         TRY(plan.open());
-        if(!plan.dirty||plan.classic||plan.journalled()||
-           !same(sb.p,plan.sb.p,super)||cgs.size!=plan.cgs.size||!same(cgs.p,plan.cgs.p,cgs.size))
-            return corrupt;
+        auto unchanged=[](const Buffer&a,const Buffer&b){
+            return a.size==b.size&&(!a.size||same(a.p,b.p,a.size));
+        };
+        if(!plan.dirty||plan.classic||plan.journalled()!=journalled()||
+           journal!=plan.journal||journal_epoch!=plan.journal_epoch||
+           !unchanged(sb,plan.sb)||!unchanged(cgs,plan.cgs)||!unchanged(orphans,plan.orphans)||
+           !unchanged(corrections,plan.corrections)||!unchanged(rebuilt,plan.rebuilt))return corrupt;
         u64 count=0;
         const int rc=plan.recover(count,explicit_repair,true);
         if(rc)return changes.error?changes.error:rc;
@@ -987,8 +991,9 @@
         }
         if(retry_rows.p)return busy;
         if(restore_primary.p)return complete_restore(number);
-        if(!staged&&dirty&&!classic&&!journalled()&&(field(1312)&softdep)&&
-           !growth_pending()&&(field(1112)||r64(sb.p+1104)))return recover_pending(number,explicit_repair);
+        if(!staged&&dirty&&!classic&&(field(1312)&softdep)&&!growth_pending()&&
+           (journalled()?(orphans.p&&!shrinks.p):(field(1112)||r64(sb.p+1104))))
+            return recover_pending(number,explicit_repair);
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
         failed=true;
         if(classic&&lost_count)return publish_links(number);

@@ -55,6 +55,48 @@ int main(int argc,char**argv){
     auto count=disk.io.writes;OK(m->set_xattr(v,"/",reserve,nullptr,0,0));REQUIRE(count==disk.io.writes);
     OK(m->set_xattr(v,"/","system.ufs1.extattr_size.user.gone",&width,4,0));
     OK(m->set_xattr(v,"/","system.ufs1.extattr_drop.user.gone",nullptr,0,0));
+    // Bind user.hue to an existing file without changing its on-disk
+    // name. The hard link and the long path refer to the same slot.
+    const auto service="system.ufs1.extattr_service",file="system.ufs1.extattr_file.user.hue";
+    const auto target="/.attribute/user/palette",toggle="system.ufs1.extattr_enabled.user.hue";
+    auto mode=[&](const char*name,u32 value){return m->set_xattr(v,"/",name,&value,4,0);};
+    auto bind=[&](const char*name,const char*path){
+        return m->set_xattr(v,"/",name,path,std::strlen(path),0);
+    };
+    OK(m->set_xattr(v,"/alias","user.palette","old",3,0));
+    auto before=disk.io.writes;
+    REQUIRE(bind(file,target)==IFS_FS_UNSUPPORTED);
+    OK(mode(service,0));OK(mode(service,1));
+    for(auto bad:{"/.attribute/system/posix1e.acl_access","/.attribute/user/../system/x",
+                  "/.attribute/user/", "/.attribute/user/.","/.attribute/user/..","/folder/sub/test"})
+        REQUIRE(bind(file,bad)==IFS_FS_INVALID);
+    REQUIRE(m->set_xattr(v,"/",file,target,std::strlen(target)+1,0)==IFS_FS_INVALID);
+    REQUIRE(bind("system.ufs1.extattr_file.system.hue",target)==IFS_FS_ACCESS);
+    REQUIRE(bind(file,"/.attribute/user/absent")==IFS_FS_NOT_FOUND);
+    OK(mode("system.ufs1.extattr_enabled.user.prepared",1));
+    OK(bind(file,target));REQUIRE(bind(file,target)==IFS_FS_EXISTS);
+    REQUIRE(bind("system.ufs1.extattr_file.user.alt",target)==IFS_FS_BUSY);
+    REQUIRE(mode("system.ufs1.extattr_enabled.user.palette",1)==IFS_FS_BUSY);
+    REQUIRE(mode("system.ufs1.extattr_size.user.hue",32)==IFS_FS_BUSY);
+    REQUIRE(mode("system.ufs1.extattr_size.user.palette",32)==IFS_FS_BUSY);
+    REQUIRE(m->set_xattr(v,"/","system.ufs1.extattr_drop.user.hue",nullptr,0,0)==IFS_FS_BUSY);
+    REQUIRE(m->set_xattr(v,"/","system.ufs1.extattr_preallocate.user.palette",nullptr,0,0)==IFS_FS_BUSY);
+    OK(mode("system.ufs1.extattr_enabled.user.prepared",0));
+    REQUIRE(m->get_xattr(v,"/",file,nullptr,0,&got)==IFS_FS_NO_SPACE&&got==std::strlen(target));
+    OK(m->get_xattr(v,"/",file,buf.data(),buf.size(),&got));
+    REQUIRE(got==std::strlen(target)&&!std::memcmp(buf.data(),target,got));
+    REQUIRE(m->get_xattr(v,"/alias","user.palette",buf.data(),buf.size(),&got)==IFS_FS_NOT_FOUND);
+    OK(m->get_xattr(v,"/alias","user.hue",buf.data(),buf.size(),&got));
+    REQUIRE(got==3&&!std::memcmp(buf.data(),"old",3)&&disk.io.writes==before);
+    OK(m->set_xattr(v,"/folder/sub/test","user.hue","amber",5,0));
+    OK(m->set_xattr(v,"/alias","system.ufs1.extattr_remove.user.hue",nullptr,0,0));
+    REQUIRE(m->get_xattr(v,"/alias","user.hue",buf.data(),buf.size(),&got)==IFS_FS_NOT_FOUND);
+    OK(m->set_xattr(v,"/folder/sub/test","user.hue","green",5,0));
+    OK(mode(toggle,0));OK(mode("system.ufs1.extattr_enabled.user.palette",1));
+    OK(m->get_xattr(v,"/alias","user.palette",buf.data(),buf.size(),&got));
+    REQUIRE(got==5&&!std::memcmp(buf.data(),"green",5));
+    OK(mode(service,0));OK(mode(service,2));
+    REQUIRE(m->get_xattr(v,"/alias","user.hue",buf.data(),buf.size(),&got)==IFS_FS_NOT_FOUND);
     OK(m->set_xattr(v,"/alias","user.colour","cerulean",8,0));
     REQUIRE(m->get_xattr(v,"/folder/sub/test","user.colour",nullptr,0,&got)==IFS_FS_NO_SPACE&&got==8);
     OK(m->set_xattr(v,"/folder/sub/test","user.colour","blue",4,0));
@@ -74,6 +116,8 @@ int main(int argc,char**argv){
     REQUIRE(c->write(v,"/.attribute/user/colour",0,"x",1)==IFS_FS_ACCESS);
     u64 errors=1;OK(drv.v->check(v,0,&errors));REQUIRE(!errors);
     OK(c->unmount(v));OK(c->mount(&ro,&v,&info));
+    OK(m->get_xattr(v,"/alias","user.palette",buf.data(),buf.size(),&got));
+    REQUIRE(got==5&&!std::memcmp(buf.data(),"green",5));
     OK(m->get_xattr(v,"/alias","user.long",out.data(),out.size(),&got));REQUIRE(got==out.size()&&out==large);
     OK(m->get_xattr(v,"/folder/sub/test","user.colour",buf.data(),buf.size(),&got));REQUIRE(got==4&&!std::memcmp(buf.data(),"blue",4));
     OK(m->get_acl(v,"/alias",buf.data(),buf.size(),&got));REQUIRE(got==a.size()&&buf==a);
