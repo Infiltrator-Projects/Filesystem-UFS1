@@ -140,11 +140,13 @@ struct Volume : Session {
            u64(total)*F>h.volume_bytes||ceildiv(total,fpg)!=groups||u64(ipg)*groups>UINT32_MAX||
            cgbytes<104||cgbytes>B||u64(cgbytes)*groups>h.volume_bytes||dblk>=fpg||iblk>=dblk||
            cblk>=fpg||sblk>=fpg||ipg>u64(dblk-iblk)*F/128)return unsupported;
-        dirty=sb.p[209]==0;
+        // Both supported FFS1 variants distinguish FS_WASCLEAN (2)
+        // from FS_ISCLEAN (1). Accept 2 only after proving the vendor.
+        dirty=sb.p[209]!=1;
         // On an original fixed-group 4.2BSD volume the formatter
         // leaves fs_clean at zero. Decide only after identifying the
         // layout. Do not interpret rotational tables as new flags.
-        if(sb.p[209]>1)return unsupported;
+        if(sb.p[209]>2||(classic&&sb.p[209]>1))return unsupported;
         TRY(cgs.alloc(h,u64(groups)*cgbytes,false));
         u64 free=0;
         for(u32 g=0;g<groups;g++){
@@ -189,14 +191,14 @@ struct Volume : Session {
                 else return corrupt;
             }else vendor=field(1316)?netbsd:openbsd;
             if(!readonly(h)&&option!=vendor)return denied;
-            if(dirty||layout_only||r64(sb.p+1104)||field(1112))return unsupported;
+            if(layout_only||r64(sb.p+1104)||field(1112))return unsupported;
             for(u32 off=1116;off<1196;off+=4)if(field(off))return unsupported;
             // NetBSD keeps fs_old_cstotal at its original newfs values
             // with FS_FLAGS_UPDATED. Verify the live totals below against
             // each group, its summary and all allocation and inode maps.
             const u64 blocks=r64(sb.p+1016),frags=r64(sb.p+1032);
-            if(blocks>total/R||frags>total||free!=blocks*R+frags)return corrupt;
-        }else if(requested)return unsupported;
+            if(!dirty&&(blocks>total/R||frags>total||free!=blocks*R+frags))return corrupt;
+        }else if(requested||sb.p[209]>1)return unsupported;
         if(vendor!=netbsd&&!layout_only&&option!=8&&!dirty&&free!=u64(field(196))*R+field(204)&&(!original||readonly(h)))return corrupt;
         const bool early=!be&&old_positions(sb.p+1320)&&early_geometry(sb.p,be);
         info={sizeof(Info),be?2u:early?berkeley:1u,255,B,u64(total)*F,free*F};

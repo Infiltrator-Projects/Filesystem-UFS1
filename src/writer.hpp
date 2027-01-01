@@ -332,7 +332,10 @@
                 w32(cg(g)+24+j*4,t.numbers[j]);all[j]+=t.numbers[j];
             }
             for(u32 i=1;i<R;i++)w32(cg(g)+52+4*i,t.runs[i]);
-            if(!classic&&(vendor==netbsd||!field(1316))){
+            // NetBSD no longer updates the old per-cylinder rotational
+            // counts on a live mount. Leave those original bytes alone
+            // while repairing the current summary fields.
+            if(!classic&&!(vendor==netbsd&&dirty)&&(vendor==netbsd||!field(1316))){
                 w32(cg(g)+168,t.numbers[1]);w16(cg(g)+172,t.numbers[1]);
             }
             TRY(clusters(g,true));
@@ -768,7 +771,7 @@
                 if(backup.p[209]!=1||backup.p[211]!=(vendor==netbsd?0x80:0)||
                    (vendor==openbsd&&(r32(backup.p+860)||r32(backup.p+1308))))return corrupt;
                 for(u32 k=0;k<1376;k++){
-                    if((k>=32&&k<36)||(k>=192&&k<208)||(k>=212&&k<680)||
+                    if((k>=32&&k<36)||(k>=192&&k<208)||(k>=212&&k<680)||(rebuild&&dirty&&k==209)||
                        (k>=824&&k<848)||(k>=1008&&k<1040)||(k>=1072&&k<1080)||
                        (vendor==openbsd&&(k==211||(k>=860&&k<864)||(k>=1308&&k<1312))))continue;
                     if(sb.p[k]!=backup.p[k])return corrupt;
@@ -799,6 +802,13 @@
             }
         }
         if(rebuild&&!classic){
+            if(vendor){
+                // The dirty flag permits rebuilding accounting only.
+                // Never infer a free, a new owner or an unrecorded link.
+                Buffer current;TRY(current.alloc(h,claims.size));gather(current.p);
+                if(!same(current.p,claims.p,claims.size)||correcting||detached||resizing||
+                   replay||soft||orphans.p||shrinks.p)return corrupt;
+            }
             if(resizing){
                 // An older alternate proves exactly how much of the
                 // expanded summary was still marked free before group
@@ -956,12 +966,18 @@
     // own preimage. Keep the original dirty marker until rollback ends.
     int recover_pending(u64&number,bool explicit_repair){
         Trial changes;
-        auto view=changes.shadow(h);Volume plan(view);
+        auto view=changes.shadow(h);
+        if(vendor){
+            view.options_format_id="ufs1";
+            view.options_data=vendor==netbsd?"netbsd":"openbsd";
+            view.options_bytes=vendor==netbsd?6:7;
+        }
+        Volume plan(view);
         TRY(plan.open());
         auto unchanged=[](const Buffer&a,const Buffer&b){
             return a.size==b.size&&(!a.size||same(a.p,b.p,a.size));
         };
-        if(!plan.dirty||plan.classic||plan.journalled()!=journalled()||
+        if(!plan.dirty||plan.classic||plan.vendor!=vendor||plan.journalled()!=journalled()||
            journal!=plan.journal||journal_epoch!=plan.journal_epoch||
            !unchanged(sb,plan.sb)||!unchanged(cgs,plan.cgs)||!unchanged(orphans,plan.orphans)||
            !unchanged(corrections,plan.corrections)||!unchanged(rebuilt,plan.rebuilt))return corrupt;
@@ -1019,6 +1035,7 @@
         }
         if(retry_rows.p)return busy;
         if(restore_primary.p)return complete_restore(number);
+        if(!staged&&dirty&&vendor)return recover_pending(number,explicit_repair);
         if(!staged&&dirty&&!classic&&(field(1312)&softdep)&&!growth_pending()&&
            (journalled()?(orphans.p&&!shrinks.p):(field(1112)||r64(sb.p+1104))))
             return recover_pending(number,explicit_repair);
@@ -1063,6 +1080,10 @@
             w64(sb.p+1208,journal_epoch+1);
         }
         if(growth_pending())w32(sb.p+1312,field(1312)&~needs_fsck);
+        // Publish all corrected totals while the primary is still dirty.
+        // The final changed sector holds the clean byte. Original vendor
+        // alternates and NetBSD's old counter fields are immutable.
+        if(vendor)TRY(publish(false,true));
         TRY(publish(true,false));TRY(publish(true,true));
         prior_group.reset();prior_end=0;
         TRY(audit(false));rebuilt.reset();verified_groups.reset();verified_summary.reset();

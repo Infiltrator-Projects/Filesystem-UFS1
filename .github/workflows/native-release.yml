@@ -476,7 +476,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Grow past occupied summary boundaries, preserve legacy directory entries and support recorded link thresholds. Verify interrupted moves and read through relative link chains."
+              --notes "Support legacy link layouts, recover growth past an occupied summary, and restore accounting on verified NetBSD and OpenBSD dirty volumes."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

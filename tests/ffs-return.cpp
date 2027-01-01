@@ -149,6 +149,79 @@ int main(int argc,char**argv){
         REQUIRE(d.c->mount(&rw,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
         disk.image[pos]^=1;
     }
+    // Damage accounting only. Demand a complete ownership proof on
+    // both origins, and feed the repaired image to the real guest.
+    const bool big=!std::strcmp(argv[4],"sparc64");
+    auto field=[&](const u8*p){
+        u32 x=0;for(u32 j=0;j<4;j++)x=x*256+p[big?j:3-j];return x;
+    };
+    const auto sb=original.data()+8192;
+    const auto F=field(sb+52),cg=field(sb+12)*F,cs=field(sb+152)*F;
+    REQUIRE(u64(cg)+160<bytes&&u64(cs)+16<bytes);
+    auto repair=[&](){
+        disk.io={};OK(d.c->mount(&rw,&v,&info));REQUIRE(!disk.io.writes);
+        Entry held{};held.structure_bytes=sizeof held;
+        REQUIRE(d.c->stat(v,"/second",&held)==IFS_FS_BUSY);
+        u64 fixed=0;OK(d.v->repair(v,0,&fixed));REQUIRE(fixed==1);
+        const auto cost=disk.io;REQUIRE(cost.writes&&cost.flushes);
+        OK(d.v->repair(v,0,&fixed));REQUIRE(!fixed&&disk.io.writes==cost.writes);
+        OK(d.c->unmount(v));REQUIRE(!disk.allocated);
+        OK(d.c->mount(&h,&v,&info));char text[32]{};
+        OK(d.c->read(v,"/second",0,text,size));REQUIRE(!std::memcmp(expected,text,size));
+        OK(d.c->unmount(v));REQUIRE(!disk.allocated);
+        return cost;
+    };
+    u64 interrupted=0,cuts=0;
+    for(u8 state:{0,2}){
+        disk.image=original;disk.image[8192+209]=state;
+        disk.image[8192+1016]^=1;disk.image[cg+28]^=1;disk.image[cs+4]^=1;
+        if(!net)disk.image[8192+196]^=1;
+        const auto broken=disk.image;
+        disk.io={};REQUIRE(d.c->mount(&h,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
+        auto reject=[&](u32 pos){
+            disk.image[pos]^=1;disk.io={};
+            REQUIRE(d.c->mount(&rw,&v,&info)!=0&&!v&&!disk.io.writes&&!disk.allocated);
+            disk.image[pos]^=1;REQUIRE(disk.image==broken);
+        };
+        reject(first+52);reject(8192+1112);reject(cg+field(original.data()+cg+96));
+        reject(cg+field(original.data()+cg+92));
+        const auto cost=repair();
+        const auto result=disk.image;REQUIRE(result==original);
+        if(block==16384&&bytes==(64u<<20)&&!fragment)for(u32 mode:{0u,1u,2u,3u}){
+            for(u64 k=1;k<=(mode==2?cost.flushes:cost.writes);k++){
+                disk.image=broken;disk.io={};auto trial=rw;
+                if(mode==1)trial.write_at=[](void*ctx,u64 off,const void*src,u32 n){
+                    auto&store=*static_cast<Disk*>(ctx);REQUIRE(store.valid(off,n));
+                    const bool fail=++store.io.writes==store.fail_write;
+                    std::memcpy(store.image.data()+off,src,fail?n/2:n);return fail?-1:0;
+                };
+                // Disappear immediately after a sector reaches storage.
+                // Keep refusing rollback writes until a new attachment.
+                if(mode==3)trial.write_at=[](void*ctx,u64 off,const void*src,u32 n){
+                    auto&store=*static_cast<Disk*>(ctx);REQUIRE(store.valid(off,n));
+                    if(++store.io.writes>store.fail_write)return -1;
+                    std::memcpy(store.image.data()+off,src,n);
+                    return store.io.writes==store.fail_write?-1:0;
+                };
+                OK(d.c->mount(&trial,&v,&info));disk.io={};
+                (mode==2?disk.fail_flush:disk.fail_write)=k;
+                u64 fixed=0;REQUIRE(d.v->repair(v,0,&fixed)==IFS_FS_IO_ERROR&&!fixed);
+                disk.fail_write=disk.fail_flush=0;
+                REQUIRE(d.c->unmount(v)==(mode==3?IFS_FS_IO_ERROR:IFS_FS_OK));
+                if(mode==3){
+                    REQUIRE(!disk.allocated);
+                    if(disk.image[8192+209]==1)REQUIRE(disk.image==result);
+                    else{repair();REQUIRE(disk.image==result);}
+                    ++cuts;continue;
+                }
+                REQUIRE(!disk.allocated&&disk.image==broken);
+                repair();REQUIRE(disk.image==result);++interrupted;
+            }
+        }
+    }
+    std::printf("Recovered %s %s, both dirty flags, eight contradictions, %llu retries and %llu storage cuts PASS\n",
+                argv[3],argv[4],(unsigned long long)interrupted,(unsigned long long)cuts);
+    disk.io={};
     OK(d.c->mount(&rw,&v,&info));
     u64 errors=1;OK(d.v->check(v,0,&errors));REQUIRE(!errors);
     REQUIRE(d.v->resize(v,disk.image.size(),0)==IFS_FS_UNSUPPORTED);
