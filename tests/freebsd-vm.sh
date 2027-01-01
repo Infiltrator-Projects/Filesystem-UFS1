@@ -217,6 +217,10 @@ for image in attributes/*.img; do
     rmdir "$expected"
     test ! -e "$mnt/.attribute/user/gone"
     test ! -e "$mnt/.attribute/user/hue"
+    store="$mnt/stores/private/pigment"
+    test "$(stat -f '%Lp' "$store")" = 600
+    extattrctl showattr "$store" | grep 'version 3, size 64'
+    test "$(dd if="$store" bs=1 skip=$((24+ino*76)) count=6 2>/dev/null)" = purple
     store="$mnt/.attribute/user/palette"
     extattrctl showattr "$store" | grep 'version 3, size 256'
     test "$(dd if="$store" bs=1 skip=$((24+ino*268)) count=5 2>/dev/null)" = green

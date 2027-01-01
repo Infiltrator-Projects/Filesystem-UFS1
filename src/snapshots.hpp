@@ -519,6 +519,7 @@
     // Resolve the saved and shared parts of a snapshot. Stage
     // and validate its full set of live blocks before the first write.
     int snapshot_revert(u64 id){
+        if(external_inode())return busy;
         if(classic)return unsupported;
         if(!id||id>UINT32_MAX||!has_snapshot(id))return missing;
         const bool retry=retry_rows.p!=nullptr;

@@ -1460,6 +1460,8 @@
     }
     int change(const Change&ch,bool internal=false,u32 ino=0,bool*limit_hit=nullptr){
         if(vendor&&(internal||(ch.op==Edit::create&&ch.offset!=dir&&ch.offset!=file)))return unsupported;
+        if(!classic&&!internal&&((ch.op==Edit::rename&&(external_parent(ch.path)||external_parent(ch.to)))||
+           (ch.op==Edit::unlink&&external_parent(ch.path))))return busy;
         if(!classic&&!internal&&(internal_path(ch.path)||((ch.op==Edit::rename||ch.op==Edit::hardlink)&&internal_path(ch.to))))return denied;
         const u64 stamp=now(h);if(!clock_fits(stamp))return invalid;
         const bool symbolic=ch.op==Edit::symlink;

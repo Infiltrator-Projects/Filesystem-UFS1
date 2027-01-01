@@ -404,13 +404,14 @@ struct Volume : Session {
     mutable Lookup recent{};
 #include "credentials.hpp"
 #include "namei.hpp"
-    int find(const char*path,Node&n,u32*parent=nullptr,bool follow_last=false,bool store=false)const{
+    int find(const char*path,Node&n,u32*parent=nullptr,bool follow_last=false,bool store=false,bool secure_tree=false)const{
         if(parent)*parent=2;
         if(!path||*path!='/')return invalid;
         if(classic)return bsd_find(path,n,parent,follow_last);
         const char*root_path=path;
         if(restricted()&&!store&&internal_path(path))return denied;
-        if(!restricted()&&recent.ino&&equal(path+1,recent.name)){
+        if(!store&&!restricted()&&recent.ino&&equal(path+1,recent.name)){
+            if(external_inode(recent.ino))return denied;
             n.id=recent.ino;n.type=file;n.mode=recent.mode;n.uid=recent.uid;
             n.gid=recent.gid;n.size=recent.size;n.attrs=recent.attrs;
             memcpy(n.name,recent.name,len(recent.name)+1);return ok;
@@ -418,6 +419,7 @@ struct Volume : Session {
         TRY(node(2,"/",n));if(!path[1])return ok;
         while(*path){
             if(n.type!=dir)return invalid;
+            if(secure_tree&&(n.uid||(n.mode&0022)))return denied;
             if(!store)TRY(permission(n,1));
             char name[256];TRY(component(path,name));u32 target=0;
             TRY(entries(n,[&](u32 i,const char*s){
@@ -428,8 +430,11 @@ struct Volume : Session {
             TRY(node(target,name,n));
             // Read and enumeration requests can follow links, including
             // relative targets. Entry edits and readlink keep the link.
-            if(n.type==IFS_FS_ENTRY_LINK&&follow_last&&!store&&!parent)
-                return bsd_find(root_path,n,nullptr,true);
+            if(n.type==IFS_FS_ENTRY_LINK&&follow_last&&!store&&!parent){
+                TRY(bsd_find(root_path,n,nullptr,true));
+                return external_inode(n.id)?denied:ok;
+            }
+            if(!store&&external_inode(n.id))return denied;
             if(!restricted()&&!readonly(h)&&!*path&&n.type==file&&equal(root_path+1,name)){
                 recent.ino=target;recent.mode=n.mode;recent.size=n.size;
                 recent.uid=n.uid;recent.gid=n.gid;recent.attrs=n.attrs;

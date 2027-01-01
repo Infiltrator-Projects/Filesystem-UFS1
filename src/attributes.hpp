@@ -17,7 +17,10 @@
         if(!key)return invalid;
         // Resolve once. A registered key never redirects through a
         // second registration, even when both names resemble paths.
-        if(auto source=alternate(key))key=source;
+        if(auto source=alternate(key)){
+            if(*source=='/')return external_store(source,b,true);
+            key=source;
+        }
         const bool user=prefix(key,"user.");
         if(!user&&!prefix(key,"system."))return unsupported;
         const char*name=key+(user?5:7);
@@ -60,7 +63,9 @@
     static constexpr char enabled_prefix[]="system.ufs1.extattr_enabled.";
     static constexpr char file_prefix[]="system.ufs1.extattr_file.";
     static constexpr char user_dir[]="/.attribute/user/";
-    static constexpr u32 key_bytes=70,switch_bytes=key_bytes*2;
+    // A manual registration may hold a complete UFS path plus its
+    // on-disk inode number and generation. These fields are mount-local.
+    static constexpr u32 key_bytes=70,path_bytes=1024,switch_bytes=key_bytes+path_bytes+8;
     u32 service=2,exceptions=0;
     Buffer switches;
     const char*exception(u32 index)const{
@@ -91,17 +96,59 @@
         }
         return false;
     }
-    int register_store(const char*key,const char*target=nullptr){
-        if(exceptions>=slots()||len(key)>=key_bytes)return full;
+    static const u8*binding_id(const char*target){
+        return (const u8*)target+path_bytes;
+    }
+    bool external_inode(u32 id=0)const{
+        if(service!=1)return false;
+        for(u32 j=0;j<exceptions;j++){
+            const auto target=exception(j)+key_bytes;
+            if(*target=='/'&&(!id||fs::r32(binding_id(target))==id))return true;
+        }
+        return false;
+    }
+    bool external_parent(const char*path)const{
+        if(service!=1||!path)return false;
+        for(u32 j=0;j<exceptions;j++){
+            const auto target=exception(j)+key_bytes;
+            if(*target=='/'&&prefix(target,path)&&target[len(path)]=='/')return true;
+        }
+        return false;
+    }
+    // Outside the automatic namespace require a private, single-link
+    // regular file, reached without following links. Check the hierarchy
+    // and the file again on every slot access. Never create a missing one.
+    int external_store(const char*path,Store&b,bool registered,u32*generation=nullptr){
+        if(internal_path(path))return invalid;
+        TRY(find(path,b.node,nullptr,false,true,true));
+        if(b.node.type!=file||b.node.size<12)return invalid;
+        if(b.node.uid||(b.node.mode&07777)!=0600||b.node.attrs&(immutable|append_only|snapshot_flag)||
+           b.node.id==journal||quota_inode(b.node.id))return denied;
+        u8 p[128];TRY(inode(b.node.id,p));
+        if(r16(p+2)!=1)return denied;
+        const auto gen=r32(p+108);
+        if(registered){
+            const auto pin=binding_id(path);
+            if(fs::r32(pin)!=b.node.id||fs::r32(pin+4)!=gen)return corrupt;
+        }else if(held(b.node.id)||external_inode(b.node.id))return busy;
+        u8 head[12];TRY(data(b.node,0,head,sizeof head));
+        if(r32(head)!=attr_magic||r32(head+4)!=3)return corrupt;
+        b.width=r32(head+8);
+        if(!b.width||b.width>max_extattr)return unsupported;
+        if(generation)*generation=gen;
+        return ok;
+    }
+    int register_store(const char*key,const char*target=nullptr,u32 ino=0,u32 gen=0){
+        if(exceptions>=slots()||len(key)>=key_bytes||(target&&len(target)>=path_bytes))return full;
         TRY(switches.reserve(h,u64(exceptions+1)*switch_bytes,u64(slots())*switch_bytes));
         auto dest=switches.p+u64(exceptions++)*switch_bytes;
         memcpy(dest,key,len(key)+1);dest[key_bytes]=0;
         if(target)memcpy(dest+key_bytes,target,len(target)+1);
+        fs::w32(dest+key_bytes+path_bytes,ino);fs::w32(dest+key_bytes+path_bytes+4,gen);
         return ok;
     }
-    // Keep disk paths within the protected user store directory. The
-    // existing backing check verifies root ownership, link count, file
-    // type, namespace and v3 header for every subsequent operation.
+    // Accept v3 files in the automatic directory by their usual names.
+    // Pin explicit external paths independently of the default namespace.
     int bind_store(const Node&n,const char*key,const void*input,u32 bytes){
         if(n.id!=2||!input)return invalid;
         if(service!=1)return unsupported;
@@ -110,7 +157,17 @@
         for(auto p=key+5;*p;p++)if(*p=='/')return invalid;
         constexpr u32 skip=sizeof(user_dir)-1;
         const auto path=(const char*)input;
-        if(bytes<=skip||bytes-skip>64||!same(path,user_dir,skip))return invalid;
+        if(!bytes||bytes>=path_bytes||path[0]!='/')return invalid;
+        if(bytes<skip||!same(path,user_dir,skip)){
+            char name[path_bytes];
+            for(u32 j=0;j<bytes;j++){if(!path[j])return invalid;name[j]=path[j];}
+            name[bytes]=0;
+            if(user_active(key))return exists;
+            if(bound(key))return busy;
+            Store b;u32 gen=0;TRY(external_store(name,b,false,&gen));
+            return register_store(key,name,b.node.id,gen);
+        }
+        if(bytes==skip||bytes-skip>64)return invalid;
         char source[key_bytes]="user.";
         for(u32 i=skip;i<bytes;i++){
             if(!path[i]||path[i]=='/')return invalid;
@@ -127,8 +184,10 @@
         if(!prefix(key,"user."))return denied;
         if(!user_active(key))return service?missing:unsupported;
         Store b;TRY(backing(key,0,b,false));
-        *bytes=len(b.path);if(cap<*bytes)return full;
-        memcpy(out,b.path,*bytes);return ok;
+        const auto target=alternate(key);
+        const char*path=target&&*target=='/'?target:b.path;
+        *bytes=len(path);if(cap<*bytes)return full;
+        memcpy(out,path,*bytes);return ok;
     }
     bool user_active(const char*key)const{
         if(!prefix(key,"user."))return true;
