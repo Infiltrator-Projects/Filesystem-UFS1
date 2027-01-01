@@ -58,6 +58,7 @@ jobs:
           mkdir format-oracle soft-input attributes nfs4-images
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Wno-missing-field-initializers -Iinclude -Imodule tests/moved-summary.cpp -ldl -o build/moved-summary
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/geometry.cpp -ldl -o build/geometry
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/small-blocks.cpp -ldl -o build/small-blocks
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/nfs4.cpp -ldl -o build/nfs4
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/historical.cpp -ldl -o build/historical
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/limits.cpp -ldl -o build/limits
@@ -87,6 +88,7 @@ jobs:
               build/test_format "$so" "format-oracle/$profile-$sector.img" 1 "$sector"
             done
             build/geometry "$so" "format-oracle/geometry-$profile"
+            build/small-blocks "$so"
             build/moved-summary "$so" "$RUNNER_TEMP/moved-$profile.img"
             tar -Scf "summary-$profile.tar" -C "$RUNNER_TEMP" "moved-$profile.img"
             rm "$RUNNER_TEMP/moved-$profile.img"
@@ -237,26 +239,35 @@ jobs:
           make -j2
           make -j2 PROFILE=aggressive
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/ffs-return.cpp -ldl -o build/ffs-return
+          # The VM action also synchronises RUNNER_TEMP. Retain the
+          # checked compressed media and retire each duplicate before
+          # the second boot instead of transferring another 816 MiB.
+          pack_return() {
+            local source="$RUNNER_TEMP/$1.img" target="ffs-images/$1-return.img.gz"
+            gzip -6c "$source" > "$target"
+            gzip -dc "$target" | cmp - "$source"
+            rm -- "$source"
+          }
           for so in build/UFS1.so build/native/UFS1.so; do
             profile=portable
             if [[ "$so" == build/native/* ]];then profile=aggressive;fi
             build/ffs-return "$so" "$RUNNER_TEMP/ffs.img" "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile.img"
-            gzip -6c "$RUNNER_TEMP/$profile.img" > "ffs-images/$profile-return.img.gz"
+            pack_return "$profile"
             build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-format.img"
-            gzip -6c "$RUNNER_TEMP/$profile-format.img" > "ffs-images/$profile-format-return.img.gz"
+            pack_return "$profile-format"
             for block in 8192 32768; do
               build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-$block.img" "$block"
-              gzip -6c "$RUNNER_TEMP/$profile-$block.img" > "ffs-images/$profile-$block-return.img.gz"
+              pack_return "$profile-$block"
             done
             for key in short 65536;do
               block=8192
               if [[ $key == 65536 ]];then block=65536;fi
               build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-$key.img" "$block" 62914560
-              gzip -6c "$RUNNER_TEMP/$profile-$key.img" > "ffs-images/$profile-$key-return.img.gz"
+              pack_return "$profile-$key"
             done
           done
           mv build "$RUNNER_TEMP/vendor-build"
-          rm "ffs-images/$FFS_OS-$FFS_ARCH.img.gz"
+          rm -- "$RUNNER_TEMP/ffs.img" "ffs-images/$FFS_OS-$FFS_ARCH.img.gz"
       - name: NetBSD verify returned FFSv1
         if: matrix.os == 'NetBSD'
         uses: vmactions/netbsd-vm@21339cf88be0feed8dbf0021713e38f0af80efb0
@@ -455,7 +466,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Format 4 KiB blocks with all fragment sizes and grow the summary past occupied file data."
+              --notes "Verify small blocks across sector sizes and transfer only checked compressed BSD media."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
