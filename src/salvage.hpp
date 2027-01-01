@@ -154,25 +154,33 @@
         }
         return ok;
     }
+    // Read the two mandatory self links without interpreting an old
+    // 16-bit name length as a FreeBSD type byte.
+    bool canonical_pair(const u8*page,u32 self,u32 parent)const{
+        const u32 span=r16(page+16);
+        const bool names=typed_names()
+            ?page[6]==4&&page[7]==1&&page[18]==4&&page[19]==2
+            :r16(page+6)==1&&r16(page+18)==2;
+        return names&&r32(page)==self&&r16(page+4)==12&&page[8]=='.'&&!page[9]&&
+               r32(page+12)==parent&&span>=12&&span<=500&&!(span%4)&&
+               page[20]=='.'&&page[21]=='.'&&!page[22];
+    }
     int survey(Stage&s,Buffer&roles,bool final,bool clear=false,Buffer*parents=nullptr){
         TRY(role_map(roles));
         for(u32 g=0;g<groups;g++)memset(avail(g),0,ceildiv(limit(g),8));
         if(clear)TRY(clear_invalid(s,roles));
         // FreeBSD reserves inode two for the root. A missing type
         // alone can be recovered if allocation, both native self links,
-        // their type tags and the original extent still identify it.
+        // the native name layout and the original extent still identify it.
         // Never substitute a different root or accept a conflicting type.
         auto root=s.table.p+256;
-        if(typed_names()&&!final&&!(r16(root)&0170000)){
+        if(!classic&&!final&&!(r16(root)&0170000)){
             const auto f=r32(root+40);
             const auto size=r64(root+8);
             if(!bit(s.inodes.p,2)||size<512||size%512||size>max_directory||
                !f||f>=total||roles.p[f]||bit(s.map.p,f)||r32(root+100))return corrupt;
             u8 page[512];TRY(read(u64(f)*F,page,512));
-            const auto span=r16(page+16);
-            if(r32(page)!=2||r16(page+4)!=12||page[6]!=4||page[7]!=1||
-               page[8]!='.'||page[9]||r32(page+12)!=2||span<12||span>500||span%4||
-               page[18]!=4||page[19]!=2||page[20]!='.'||page[21]!='.'||page[22])return corrupt;
+            if(!canonical_pair(page,2,2))return corrupt;
             w16(root,0040000|r16(root));
         }
         for(u32 i=2;i<slots();i++){
@@ -181,19 +189,16 @@
             // FreeBSD may retain data in a free inode. Never resurrect it.
             if(!classic&&!bit(s.inodes.p,i))continue;
             auto type=r16(p)&0170000;
-            if(typed_names()&&!type&&i>2&&!final&&parents&&r64(p+8)){
+            if(!classic&&!type&&i>2&&!final&&parents&&r64(p+8)){
                 // For a non-root directory require independent witnesses
-                // in both directions. The forward entry and its type tag
-                // are checked during the full graph walk below.
+                // in both directions. Check the forward entry in the graph
+                // walk below, with an extra child check for old names.
                 const auto f=r32(p+40);const auto size=r64(p+8);
                 if(!f||f>=total||roles.p[f]||bit(s.map.p,f)||r32(p+100)||
                    size%512||size>max_directory||r16(p+2)<2)return corrupt;
                 u8 names[24];TRY(read(u64(f)*F,names,sizeof names));
-                const u32 up=r32(names+12),span=r16(names+16);
-                if(r32(names)!=i||r16(names+4)!=12||names[6]!=4||names[7]!=1||
-                   names[8]!='.'||names[9]||span<12||span>500||span%4||names[18]!=4||
-                   names[19]!=2||names[20]!='.'||names[21]!='.'||names[22]||
-                   up<2||up>=slots()||up==i||!bit(s.inodes.p,up))return corrupt;
+                const u32 up=r32(names+12);
+                if(!canonical_pair(names,i,up)||up<2||up>=slots()||up==i||!bit(s.inodes.p,up))return corrupt;
                 if(!parents->p)TRY(parents->alloc(h,u64(slots())*sizeof(u32)));
                 ((u32*)parents->p)[i]=up;
                 type=0040000;w16(p,type|r16(p));
@@ -394,7 +399,7 @@
                         if(dotdot||off+k!=12)v[d].changed=true;
                         v[d].old_parent=i;dotdot=true;
                     }else{
-                        if(parents&&i<slots()&&parents[i]&&(parents[i]!=d||!typed_names()||row[6]!=4))return corrupt;
+                        if(parents&&i<slots()&&parents[i]&&(parents[i]!=d||(typed_names()&&row[6]!=4)))return corrupt;
                         const auto prior=known(d,name);
                         // Identical forward names for the same inode
                         // describe just one link. Never choose between
@@ -419,6 +424,28 @@
         }
         if(parents)for(u32 i=3;i<slots();i++)if(parents[i]){
             if(v[i].parent!=parents[i]||!v[parents[i]].folder||v[i].old_parent!=parents[i])return corrupt;
+            if(!typed_names()){
+                // Old entries lack the parent's directory type tag. Require
+                // an independently typed child with an intact back link,
+                // the exact link count and an unbroken path to inode two.
+                if(v[i].changed||v[i].links<3||v[i].links!=r16(s.table.p+128ull*i+2))return corrupt;
+                bool witness=false;
+                for(u32 k=v[i].first;k;k=entry(k).next){
+                    const auto c=entry(k).child;
+                    if(!v[c].folder)continue;
+                    if(parents[c]||v[c].changed||v[c].old_parent!=i)return corrupt;
+                    u8 pair[24];const u32 f=r32(s.table.p+128ull*c+40);
+                    TRY(read(u64(f)*F,pair,sizeof pair));
+                    if(!canonical_pair(pair,c,i))return corrupt;
+                    witness=true;
+                }
+                if(!witness)return corrupt;
+                u32 d=v[i].parent;
+                for(u32 depth=0;d!=2;++depth){
+                    if(d<3||depth>=slots()||parents[d]||v[d].old_parent!=v[d].parent)return corrupt;
+                    d=v[d].parent;
+                }
+            }
         }
         // With at most one incoming edge per directory, each disconnected
         // component has either a unique root or one cycle. Break only the

@@ -476,7 +476,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Validate external UFS1 slots before replacement, preserve short final values and use automatic native LTO scheduling."
+              --notes "Recover missing directory types on older FreeBSD UFS1 layouts with independently verified child and parent links. Check 100 contradictory cases and 24 interrupted writes and barriers."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
