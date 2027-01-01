@@ -4,11 +4,11 @@
 int main(int argc,char**argv){
     REQUIRE(argc>=6&&argc<=8);
     const u32 block=argc>=7?std::atoi(argv[6]):16384;
-    REQUIRE(block==8192||block==16384||block==32768||block==65536);
+    REQUIRE(block==4096||block==8192||block==16384||block==32768||block==65536);
     const u32 first=block>=32768?block:16384;
     const u32 bytes=argc==8?std::atoi(argv[7]):64u<<20;
     REQUIRE(bytes>=(16u<<20)&&bytes<=(128u<<20));
-    const u32 summary=first+2*block+128*1024;
+    const u32 summary=first+(block<8192?8192:block)+block+128*1024;
     Driver d(argv[1],"ufs1");
     Disk disk(512,bytes);
     FILE *f=nullptr;

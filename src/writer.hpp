@@ -86,9 +86,10 @@
         if(target){
             const u64 groups=ceildiv(host.volume_bytes,16*MiB);
             v.vendor=target;v.B=flags?flags:16384;
-            v.F=v.B==8192?2048:v.B==65536?8192:4096;v.R=v.B/v.F;v.ipg=1024;
+            v.F=v.B<=8192?2048:v.B==65536?8192:4096;v.R=v.B/v.F;v.ipg=1024;
             v.fpg=16*MiB/v.F;v.cgbytes=v.F;
-            v.sblk=align(2*super,v.B)/v.F;v.cblk=v.sblk+v.R;
+            // A 4 KiB block is half of the reserved alternate area.
+            v.sblk=align(2*super,v.B)/v.F;v.cblk=v.sblk+align(super,v.B)/v.F;
             v.iblk=v.cblk+v.R;v.dblk=v.iblk+128*v.ipg/v.F;
             if(!groups||host.volume_bytes%v.F||host.volume_bytes/v.F>INT32_MAX||
                v.dblk+ceildiv(groups*16,v.F)+1>=v.fpg)return unsupported;

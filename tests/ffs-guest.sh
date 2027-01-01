@@ -35,12 +35,13 @@ check(){
 }
 if [ "${1:-}" = verify ];then
     for profile in portable aggressive portable-format aggressive-format \
-        portable-8192 aggressive-8192 portable-32768 aggressive-32768 \
+        portable-4096 aggressive-4096 portable-8192 aggressive-8192 portable-32768 aggressive-32768 \
         portable-short aggressive-short portable-65536 aggressive-65536;do
         bytes=67108864
         case "$profile" in
             *-short) block=8192;bytes=62914560;;
             *-65536) block=65536;bytes=62914560;;
+            *-4096) block=4096;;
             *-8192) block=8192;;
             *-32768) block=32768;;
             *) block=16384;;

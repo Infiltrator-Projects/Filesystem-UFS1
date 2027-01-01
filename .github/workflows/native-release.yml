@@ -241,7 +241,7 @@ jobs:
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/ffs-return.cpp -ldl -o build/ffs-return
           # The VM action also synchronises RUNNER_TEMP. Retain the
           # checked compressed media and retire each duplicate before
-          # the second boot instead of transferring another 816 MiB.
+          # the second boot instead of transferring another 944 MiB.
           pack_return() {
             local source="$RUNNER_TEMP/$1.img" target="ffs-images/$1-return.img.gz"
             gzip -6c "$source" > "$target"
@@ -255,7 +255,7 @@ jobs:
             pack_return "$profile"
             build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-format.img"
             pack_return "$profile-format"
-            for block in 8192 32768; do
+            for block in 4096 8192 32768; do
               build/ffs-return "$so" format "$FFS_OS" "$FFS_ARCH" "$RUNNER_TEMP/$profile-$block.img" "$block"
               pack_return "$profile-$block"
             done
@@ -301,11 +301,11 @@ jobs:
           for profile in portable aggressive;do
             so=build/UFS1.so
             if [[ $profile == aggressive ]];then so=build/native/UFS1.so;fi
-            for suffix in "" -format -8192 -32768 -short -65536;do
+            for suffix in "" -format -4096 -8192 -32768 -short -65536;do
               block=16384
               bytes=67108864
               case "$suffix" in
-                -8192|-32768) block=${suffix#-};;
+                -4096|-8192|-32768) block=${suffix#-};;
                 -short) block=8192;bytes=62914560;;
                 -65536) block=65536;bytes=62914560;;
               esac
@@ -466,7 +466,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Verify small blocks across sector sizes and transfer only checked compressed BSD media."
+              --notes "Format and edit FFSv1 with 4 KiB blocks and 2 KiB fragments on NetBSD and OpenBSD and verify the two-block alternates."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
