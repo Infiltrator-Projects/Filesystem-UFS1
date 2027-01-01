@@ -43,8 +43,10 @@ jobs:
           cmp "$RUNNER_TEMP/native/"*.deb dist/*+native1_amd64.deb
           dpkg-deb -x release/*.deb "$RUNNER_TEMP/portable"
           dpkg-deb -x "$RUNNER_TEMP/native/"*.deb "$RUNNER_TEMP/aggressive"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/pending-directory.cpp -ldl -o build/pending-directory
           for profile in portable aggressive; do
             so="$RUNNER_TEMP/$profile/System/Filesystems/UFS1.so"
+            build/pending-directory "$so"
             bash tests/check-single-driver.sh "$so"
             build/test_contract "$so" ufs1
             for sector in 512 4096;do build/test_lifecycle "$so" ufs1 "$sector";done
@@ -474,7 +476,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Control user attribute access on mounted volumes, recover missing root types with independent evidence and expand summaries on short final groups."
+              --notes "Recover empty directories pending removal, restore interrupted soft-update repairs and validate lost directory types against parent entries."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"

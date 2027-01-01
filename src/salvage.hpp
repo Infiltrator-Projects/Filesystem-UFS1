@@ -154,7 +154,7 @@
         }
         return ok;
     }
-    int survey(Stage&s,Buffer&roles,bool final,bool clear=false){
+    int survey(Stage&s,Buffer&roles,bool final,bool clear=false,Buffer*parents=nullptr){
         TRY(role_map(roles));
         for(u32 g=0;g<groups;g++)memset(avail(g),0,ceildiv(limit(g),8));
         if(clear)TRY(clear_invalid(s,roles));
@@ -180,7 +180,24 @@
             auto p=s.table.p+128ull*i;
             // FreeBSD may retain data in a free inode. Never resurrect it.
             if(!classic&&!bit(s.inodes.p,i))continue;
-            const auto type=r16(p)&0170000;
+            auto type=r16(p)&0170000;
+            if(!classic&&!type&&i>2&&!final&&parents&&r64(p+8)){
+                // For a non-root directory require independent witnesses
+                // in both directions. The forward entry and its type tag
+                // are checked during the full graph walk below.
+                const auto f=r32(p+40);const auto size=r64(p+8);
+                if(!f||f>=total||roles.p[f]||bit(s.map.p,f)||r32(p+100)||
+                   size%512||size>max_directory||r16(p+2)<2)return corrupt;
+                u8 names[24];TRY(read(u64(f)*F,names,sizeof names));
+                const u32 up=r32(names+12),span=r16(names+16);
+                if(r32(names)!=i||r16(names+4)!=12||names[6]!=4||names[7]!=1||
+                   names[8]!='.'||names[9]||span<12||span>500||span%4||names[18]!=4||
+                   names[19]!=2||names[20]!='.'||names[21]!='.'||names[22]||
+                   up<2||up>=slots()||up==i||!bit(s.inodes.p,up))return corrupt;
+                if(!parents->p)TRY(parents->alloc(h,u64(slots())*sizeof(u32)));
+                ((u32*)parents->p)[i]=up;
+                type=0040000;w16(p,type|r16(p));
+            }
             if(!type){
                 // Only clear incomplete, untyped inodes with no payload,
                 // address or owner claim. Preserve generation words.
@@ -278,7 +295,7 @@
     // move a well-named subtree. The preserving pass refuses competing
     // names. With explicit clearing, retain the first valid forward edge
     // in inode and byte order and reconnect detached survivors by number.
-    int repair_names(Stage&s,bool clear){
+    int repair_names(Stage&s,bool clear,const u32*parents){
         Buffer vertices,edges,page;
         TRY(vertices.alloc(h,u64(slots())*sizeof(Vertex)));
         auto v=(Vertex*)vertices.p;
@@ -293,8 +310,8 @@
         auto entry=[&](u32 idx)->Edge&{return ((Edge*)edges.p)[idx-1];};
         auto known=[&](u32 d,const char*name){
             for(u32 k=v[d].first;k;k=entry(k).next)
-                if(entry(k).child&&equal(entry(k).name,name))return true;
-            return false;
+                if(entry(k).child&&equal(entry(k).name,name))return entry(k).child;
+            return u32(0);
         };
         auto insert=[&](u32 d,u32 i,const char*name){
             if(i<3||i>=slots()||!bit(s.inodes.p,i)||known(d,name))return corrupt;
@@ -377,7 +394,15 @@
                         if(dotdot||off+k!=12)v[d].changed=true;
                         v[d].old_parent=i;dotdot=true;
                     }else{
-                        if(i>=slots()||i<3||!bit(s.inodes.p,i)||known(d,name)||(v[i].folder&&v[i].parent)){
+                        if(parents&&i<slots()&&parents[i]&&(parents[i]!=d||row[6]!=4))return corrupt;
+                        const auto prior=known(d,name);
+                        // Identical forward names for the same inode
+                        // describe just one link. Never choose between
+                        // different targets for a single live name.
+                        if(!classic&&prior==i){
+                            v[d].changed=true;k+=span;continue;
+                        }
+                        if(i>=slots()||i<3||!bit(s.inodes.p,i)||prior||(v[i].folder&&v[i].parent)){
                             if(!clear)return corrupt;
                             // A stale name may survive until its own parent
                             // is installed. Do not recycle its inode below.
@@ -391,6 +416,9 @@
                 }
             }
             if(!dot||!dotdot)v[d].changed=true;
+        }
+        if(parents)for(u32 i=3;i<slots();i++)if(parents[i]){
+            if(v[i].parent!=parents[i]||!v[parents[i]].folder||v[i].old_parent!=parents[i])return corrupt;
         }
         // With at most one incoming edge per directory, each disconnected
         // component has either a unique root or one cycle. Break only the
@@ -527,9 +555,9 @@
             // must not let a normal reader observe an incomplete plan.
             TRY(publish(false,true));
         }
-        Stage s;Buffer roles;
-        TRY(prepare(s));TRY(survey(s,roles,false,clear));
-        TRY(split_claims(s));TRY(repair_names(s,clear));
+        Stage s;Buffer roles,parents;
+        TRY(prepare(s));TRY(survey(s,roles,false,clear,&parents));
+        TRY(split_claims(s));TRY(repair_names(s,clear,(const u32*)parents.p));
         TRY(survey(s,roles,true));
         for(u32 g=0;g<groups;g++)memcpy(used(g),s.inodes.p+g*(ipg/8),ipg/8);
         scatter(s.map.p);TRY(count_directories(s.table.p));TRY(counts());

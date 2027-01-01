@@ -148,9 +148,28 @@
             if(!allocated(i)||refs[i])continue;
             const auto p=table+128ull*i;
             const u32 type=r16(p)&0170000;
-            if(++count>field(1112)||r16(p+2)||r32(p+4)||r32(p+100)||
+            if(++count>field(1112)||r16(p+2)||(type!=0040000&&r32(p+4))||r32(p+100)||
                (type!=0100000&&type!=0120000&&type!=0010000&&type!=0140000&&
-                type!=0020000&&type!=0060000))return unsupported;
+                type!=0020000&&type!=0060000&&type!=0040000))return unsupported;
+            if(type==0040000){
+                // Without SUJ no child can be classified as a stale
+                // name. Require a complete, empty directory whose ".."
+                // still names a reachable directory, or a completed
+                // truncation with no residual allocation.
+                const u64 size=r64(p+8);
+                if(!size){
+                    if(r32(p+104))return corrupt;
+                    for(u32 j=40;j<100;j+=4)if(r32(p+j))return corrupt;
+                }else{
+                    if(size%512||size>max_directory)return corrupt;
+                    Node folder;TRY(node(i,"/",folder));
+                    u8 names[24];TRY(data(folder,0,names,sizeof names));
+                    const u32 up=r32(names+12);
+                    if(up<2||up>=slots()||!refs[up]||(r16(table+128ull*up)&0170000)!=0040000)
+                        return corrupt;
+                    TRY(entries(folder,[](u32,const char*){return unsupported;},table,up));
+                }
+            }
             if(!orphans.p)TRY(orphans.alloc(h,ceildiv(slots(),8)));
             mark(orphans.p,i,true);
         }

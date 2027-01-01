@@ -922,7 +922,54 @@
         if(!repair){number=changes;return corrupt;}
         TRY(commit(stage,false));TRY(check());number=changes;return ok;
     }
-    int recover(u64&number,bool explicit_repair=false){
+    // A pending free can touch inode sectors, allocation maps, group
+    // summaries and both superblocks. Stage the entire repair while the
+    // exclusive host is present. Even a reported partial write needs its
+    // own preimage. Keep the original dirty marker until rollback ends.
+    int recover_pending(u64&number,bool explicit_repair){
+        Trial changes;
+        auto view=changes.shadow(h);Volume plan(view);
+        TRY(plan.open());
+        if(!plan.dirty||plan.classic||plan.journalled()||
+           !same(sb.p,plan.sb.p,super)||cgs.size!=plan.cgs.size||!same(cgs.p,plan.cgs.p,cgs.size))
+            return corrupt;
+        u64 count=0;
+        const int rc=plan.recover(count,explicit_repair,true);
+        if(rc)return changes.error?changes.error:rc;
+        if(!count||!changes.writes)return corrupt;
+        TRY(plan.check());TRY(changes.confirm());
+        u32 attempted=0;
+        auto install=[&](){
+            while(attempted<changes.writes){
+                if(cancelled(h))return busy;
+                auto&out=changes.output(attempted++);
+                const auto pos=changes.input(out.input).pos;
+                TRY(write(pos,out.bytes,512));TRY(flush());TRY(verify(pos,out.bytes,512));
+            }
+            Volume fresh(h);TRY(fresh.open());
+            if(fresh.dirty||fresh.cgs.size!=cgs.size||!same(fresh.cgs.p,plan.cgs.p,cgs.size)||
+               !same(fresh.sb.p,plan.sb.p,super))return corrupt;
+            TRY(fresh.check());info=fresh.info;return ok;
+        };
+        auto rollback=[&](){
+            if(!attempted)return ok;
+            TRY(write(super,sb.p,512));TRY(flush());
+            while(attempted){
+                auto&old=changes.input(changes.output(--attempted).input);
+                if(old.pos!=super)TRY(write(old.pos,old.bytes,512));
+            }
+            TRY(flush());return changes.confirm();
+        };
+        const int status=install();
+        if(status){
+            if(rollback())failed=true;
+            return status;
+        }
+        memcpy(sb.p,plan.sb.p,super);memcpy(cgs.p,plan.cgs.p,cgs.size);
+        recent.ino=0;folder_counts.reset();corrections.reset();rebuilt.reset();orphans.reset();
+        dirty=false;number=count;return ok;
+    }
+    int recover(u64&number,bool explicit_repair=false,bool staged=false){
         if(trial.writes)return explicit_repair?apply_salvage(number):unsupported;
         // Preen cannot decide whether to preserve an empty orphan.
         if(classic&&lost_empty&&!explicit_repair)return unsupported;
@@ -940,6 +987,8 @@
         }
         if(retry_rows.p)return busy;
         if(restore_primary.p)return complete_restore(number);
+        if(!staged&&dirty&&!classic&&!journalled()&&(field(1312)&softdep)&&
+           !growth_pending()&&(field(1112)||r64(sb.p+1104)))return recover_pending(number,explicit_repair);
         recent.ino=0;TRY(audit(true));if(cancelled(h))return busy;
         failed=true;
         if(classic&&lost_count)return publish_links(number);

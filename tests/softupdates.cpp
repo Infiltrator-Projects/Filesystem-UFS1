@@ -183,6 +183,38 @@ int main(int argc,char**argv){
         OK(c->read(v,path,0,buf,7));REQUIRE(!std::memcmp(buf,"checked",7));
         OK(c->unmount(v));REQUIRE(!disk.allocated);
         std::puts("Plain soft updates pending free, excess links, changed map and retry PASS");
+        if(!create){
+            // Recover a removed, empty directory before handing the
+            // image back to FreeBSD. Keep the parent's old link count.
+            OK(c->mount(&h,&v,&info));OK(c->create(v,"/pending-dir",IFS_FS_ENTRY_DIRECTORY));
+            OK(c->unmount(v));
+            const auto B=get(sb+48),ipg=get(sb+184);
+            REQUIRE(!get(sb+24)&&!get(inode+12)&&get(inode+8)<=12*B);
+            u32 id=0;
+            for(u32 off=0;off<get(inode+8);off+=512){
+                auto page=disk.image.data()+u64(get(inode+40+4*(off/B)))*F+off%B;
+                for(u32 k=0;k<512;){
+                    auto e=page+k;u32 size=e[4]+256u*e[5];REQUIRE(size>=8&&size<=512-k);
+                    if(get(e)&&e[7]==11&&!std::memcmp(e+8,"pending-dir",11)){
+                        REQUIRE(!id&&e[6]==4);id=get(e);put(e,0);e[6]=0;
+                    }
+                    k+=size;
+                }
+            }
+            REQUIRE(id>=3&&id<ipg*get(sb+44));
+            auto dir=disk.image.data()+(u64(id/ipg)*get(sb+188)+get(sb+16))*F+128ull*(id%ipg);
+            REQUIRE(dir[2]==2&&!dir[3]&&get(dir+8)==512&&get(dir+104));
+            const auto generation=get(dir+108);
+            dir[2]=0;sb[209]=0;put(sb+1104,get(dir+104));put(sb+1112,1);
+            if(!get(sb+1208))put(sb+1208,get(sb+1072));
+            OK(c->mount(&h,&v,&info));OK(drv.v->repair(v,0,&errors));REQUIRE(errors);
+            OK(c->unmount(v));
+            REQUIRE(!get(dir)&&get(dir+108)==generation&&inode[2]==links&&!get(sb+1112)&&!get(sb+1104));
+            OK(c->mount(&ro,&v,&info));OK(drv.v->check(v,0,&errors));REQUIRE(!errors);
+            OK(c->read(v,path,0,buf,7));REQUIRE(!std::memcmp(buf,"checked",7));
+            OK(c->unmount(v));REQUIRE(!disk.allocated);
+            std::puts("FreeBSD UFS1 pending rmdir recovered for native fsck");
+        }
     }
     if(tail){
         REQUIRE(info.total_bytes==disk.image.size()-512);

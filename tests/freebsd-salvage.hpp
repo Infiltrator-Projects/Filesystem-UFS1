@@ -40,7 +40,10 @@ static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
         OK(c->write(v,name,12*B,"single",6));OK(c->write(v,name,far,"double",6));
         OK(c->write(v,name,deep,"triple",6));
     }
-    OK(meta->hardlink(v,"/first","/other"));OK(c->unmount(v));
+    OK(meta->hardlink(v,"/first","/other"));OK(meta->hardlink(v,"/first","/again"));
+    OK(c->create(v,"/intact",IFS_FS_ENTRY_DIRECTORY));
+    OK(c->create(v,"/intact/live",IFS_FS_ENTRY_FILE));OK(c->write(v,"/intact/live",0,"safe",4));
+    OK(c->unmount(v));
     const auto writes=disk.io.writes;
     OK(c->mount(&opt,&v,&info));OK(d.v->repair(v,0,&fixed));OK(c->unmount(v));
     REQUIRE(!fixed&&disk.io.writes==writes);
@@ -55,6 +58,9 @@ static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
     // Lose only the root type. Both canonical self links and the
     // original allocated root extent remain independently readable.
     const auto root_mode=word(inode(2),2);put(inode(2),root_mode&07777,2);
+    const u32 child=word(row(2,"intact")),childmode=word(inode(child),2);
+    put(inode(child),childmode&07777,2);
+    auto repeated=row(2,"again");std::memcpy(repeated+8,"first",5);
     const auto damaged=disk.image;
     u32 width=0;for(u32 k=ipg*word(sb+44);k;k/=10)++width;
     char path[96]{};std::snprintf(path,sizeof path,"/lost+found/#%0*u/sub/proof",int(width),top);
@@ -66,6 +72,16 @@ static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
         REQUIRE(c->mount(&opt,&v,&info)!=0&&!v&&disk.io.writes==writes);reset();
     }
     put(inode(2),0100644,2);
+    REQUIRE(c->mount(&opt,&v,&info)!=0&&!v&&disk.io.writes==writes);reset();
+    for(u32 field:{0u,4u,6u,7u,8u,12u,18u,19u,20u,21u}){
+        page(child)[field]^=1;
+        REQUIRE(c->mount(&opt,&v,&info)!=0&&!v&&disk.io.writes==writes);reset();
+    }
+    put(repeated,b);
+    REQUIRE(c->mount(&opt,&v,&info)!=0&&!v&&disk.io.writes==writes);reset();
+    put(row(2,"intact"),0);
+    REQUIRE(c->mount(&opt,&v,&info)!=0&&!v&&disk.io.writes==writes);reset();
+    row(2,"intact")[6]=8;
     REQUIRE(c->mount(&opt,&v,&info)!=0&&!v&&disk.io.writes==writes);reset();
     // Cross-role collision and contradictory backups must fail without writes.
     put(inode(b)+40,word(inode(top)+40));
@@ -81,6 +97,8 @@ static void modern_salvage(Driver&d,Disk&disk,bool be,bool faults){
     auto verify=[&](){
         REQUIRE(word(inode(2),2)==root_mode);
         OK(c->mount(&ro,&v,&info));char out[16]{};u32 got=0;
+        REQUIRE(word(inode(child),2)==childmode);
+        OK(c->read(v,"/intact/live",0,out,4));REQUIRE(!std::memcmp(out,"safe",4));
         OK(c->read(v,path,0,out,8));REQUIRE(!std::memcmp(out,"survived",8));
         OK(meta->readlink(v,"/short",out,sizeof out,&got));REQUIRE(got==5&&!std::memcmp(out,"first",5));
         for(auto name:{"/first","/other","/second"}){

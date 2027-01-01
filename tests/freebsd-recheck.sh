@@ -110,6 +110,8 @@ for image in returned/salvaged-*.img; do
     mount -t ufs "/dev/$device" "$mnt"
     mounted=1
     test "$(cat "$mnt"/lost+found/#*/sub/proof)" = survived
+    test "$(cat "$mnt/intact/live")" = safe
+    test "$(stat -f '%l' "$mnt/first")" = 2
     test "$(cat "$mnt/locked")" = keep
     test -p "$mnt/pipe"
     test "$(stat -f '%i' "$mnt/first")" = "$(stat -f '%i' "$mnt/other")"
@@ -159,6 +161,7 @@ for image in returned/edited-*.img returned/replayed-*.img; do
             continue ;;
     esac
     test "$(cat "$mnt/edited")" = checked
+    test ! -e "$mnt/pending-dir"
     test "$(cat "$mnt/frombsd")" = FreeBSD
     test "$(cat "$mnt/locked")" = keep
     test -p "$mnt/pipe"
