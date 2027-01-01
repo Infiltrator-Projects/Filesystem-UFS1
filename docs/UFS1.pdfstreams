@@ -17,7 +17,7 @@ BT /F2 22 Tf 43 784 Td (UFS1 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 519 Td (13. Allocation and namespace changes) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 503 Td (14. Consistency and qualification) Tj ET
 0.08 0.14 0.20 rg BT /F1 11 Tf 43 487 Td (15. Implementation and qualification boundary) Tj ET
-0.08 0.14 0.20 rg BT /F1 11 Tf 43 471 Td (16. Sources and independent implementation) Tj ET
+0.08 0.14 0.20 rg BT /F1 11 Tf 43 471 Td (16. Independent implementation) Tj ET
 0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 1) Tj ET
 
 %%Page
@@ -25,16 +25,15 @@ BT /F2 22 Tf 43 784 Td (UFS1 - technical reference) Tj ET
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
 BT /F2 22 Tf 43 784 Td (UFS1 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F2 15 Tf 43 736 Td (1. Origins and scope) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 706 Td (UFS1 descends from the Berkeley Fast File System introduced in 4.2BSD. It improved) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (Unix allocation locality through cylinder groups and small fragments. Later 4.4BSD) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (inode and directory revisions, Sun UFS and other vendor derivatives are related but) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (not identical. This reference uses the modern BSD-compatible UFS1 profile, notes) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (historical differences, and does not claim that every UFS-labelled disk is safely) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (writable. Magic 0x00011954 identifies the ordinary format.) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 612 Td (Marshall Kirk McKusick and colleagues described the FFS allocation rationale in) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 598 Td (their 1984 paper A Fast File System for UNIX. UFS1 remains a distinct classic) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 584 Td (inode/cylinder-group format; BSD soft updates and later journals are implementation) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (and feature profiles, not universal UFS1 properties.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 706 Td (UFS1 descends from the Berkeley Fast File System introduced in 4.2BSD. It) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (improved Unix allocation locality through cylinder groups and small fragments.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (Later 4.4BSD inode and directory revisions, Sun UFS and other vendor derivatives) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (are related but not identical. This reference uses the modern BSD-compatible UFS1) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (profile, notes historical differences, and does not claim that every UFS-labelled) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (disk is safely writable. Magic 0x00011954 identifies the ordinary format.) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 612 Td (UFS1 remains a distinct classic inode/cylinder-group format; BSD soft updates and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 598 Td (later journals are implementation and feature profiles, not universal UFS1) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 584 Td (properties.) Tj ET
 0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 2) Tj ET
 
 %%Page
@@ -231,35 +230,26 @@ BT /F2 22 Tf 43 784 Td (UFS1 - technical reference) Tj ET
 BT /F2 22 Tf 43 784 Td (UFS1 - technical reference) Tj ET
 0.08 0.14 0.20 rg BT /F2 15 Tf 43 736 Td (15. Implementation and qualification boundary) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 706 Td (Historical revision 184d2e4bb9c3 exposed probe, mount, stat, read and format,) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (including native-endian interpretation. An inventory must preserve host I/O errors) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (and avoid caching partial ownership; inject faults before lazy inventory) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (including native-endian interpretation. An inventory must preserve host I/O) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (errors and avoid caching partial ownership; inject faults before lazy inventory) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (construction. Retained relocation internals do not establish a qualified public) Tj ET
 0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (mutation contract.) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 626 Td (Common V2 is the independent provider interface:) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 612 Td (https://github.com/Infiltrator-Projects/Libraries/blob/main/docs/FILESYSTEM_COMMON_) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 598 Td (ABI_V2.md . Negotiate real operation masks and media profiles. Use bounded host) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 584 Td (I/O, exclusive unmounted ownership and durable flush for mutation; distinguish) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (unsupported, corrupt, I/O and stale-handle results. Test Media and Defragmenter use) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (the same engine only for supported operations. Hosted, freestanding, BOOT, kernel,) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (recovery and package qualification are independent. Current capability and release) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 528 Td (status belongs to the repository README and exact-source qualification records;) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 514 Td (historical evidence is not a current status claim.) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 490 Td (Historical source reference:) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 476 Td (https://github.com/Infiltrator-Projects/Filesystem-UFS1/tree/184d2e4bb9c3 .) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 626 Td (Common V2 is the independent provider interface. Negotiate real operation masks) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 612 Td (and media profiles. Use bounded host I/O, exclusive unmounted ownership and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 598 Td (durable flush for mutation; distinguish unsupported, corrupt, I/O and) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 584 Td (stale-handle results. Test Media and Defragmenter use the same engine only for) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 570 Td (supported operations. Hosted, freestanding, BOOT, kernel, recovery and package) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 556 Td (qualification are independent. Current capability and release status belongs to) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 542 Td (the repository README and exact-source qualification records; historical evidence) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 528 Td (is not a current status claim.) Tj ET
 0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 16) Tj ET
 
 %%Page
 0.06 0.15 0.23 rg 0 768 595 74 re f
 1 1 1 rg BT /F2 10 Tf 43 811 Td (INFILTRATOR / FILESYSTEM ENGINEERING) Tj ET
 BT /F2 22 Tf 43 784 Td (UFS1 - technical reference) Tj ET
-0.08 0.14 0.20 rg BT /F2 15 Tf 43 736 Td (16. Sources and independent implementation) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 706 Td (Primary design: McKusick, Joy, Leffler and Fabry, A Fast File System for UNIX) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (\(1984\). Layout reference: FreeBSD release/14.2.0, sys/ufs/ffs/fs.h,) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (sys/ufs/ufs/dinode.h and sys/ufs/ufs/dir.h:) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 664 Td (https://github.com/freebsd/freebsd-src/tree/release/14.2.0/sys/ufs .) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 650 Td (Independent cross-check: Linux v6.12 fs/ufs/ufs_fs.h and fs/ufs/balloc.c:) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 636 Td (https://github.com/torvalds/linux/tree/v6.12/fs/ufs . Historical provider) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 622 Td (evidence is identified in Implementation and qualification boundary. Exact) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 608 Td (journal replay and all vendor variants require additional source and fixture) Tj ET
-0.08 0.14 0.20 rg BT /F3 10 Tf 43 594 Td (verification.) Tj ET
+0.08 0.14 0.20 rg BT /F2 15 Tf 43 736 Td (16. Independent implementation) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 706 Td (Historical provider evidence is identified in Implementation and qualification) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 692 Td (boundary. Exact journal replay and all vendor variants require additional source) Tj ET
+0.08 0.14 0.20 rg BT /F3 10 Tf 43 678 Td (and fixture verification.) Tj ET
 0.2 0.3 0.4 rg BT /F1 9 Tf 43 32 Td (Historical development and engineering reference | 17) Tj ET
