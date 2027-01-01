@@ -12,6 +12,31 @@ trap 'detach; rmdir "$mnt"' EXIT
 uname -a
 cc -Wall -Wextra -Werror -o /tmp/ufsquota tests/freebsd-quota.c -lutil
 for profile in portable aggressive;do
+    for state in enabled disabled;do
+        image="$PWD/returned/tunefs-j-$profile-$state.img"
+        device=$(mdconfig -a -t vnode -f "$image")
+        fsck_ffs -f -n "/dev/$device" >/tmp/check-j.log 2>&1 || { cat /tmp/check-j.log;exit 1; }
+        if grep -Ei 'INCORRECT|UNEXPECTED|BAD SUPER|SALVAGE|FIX\?|REBUILD\?|ADJUST\?|CORRECT\?|MISSING|UNALLOCATED|ALLOCATED INODE.*UNREFERENCED' /tmp/check-j.log;then exit 1;fi
+        tunefs -p "/dev/$device" > /tmp/journal-tuning.log 2>&1
+        grep -F '(-j)' /tmp/journal-tuning.log | grep -E "[[:space:]]$state[[:space:]]*$"
+        grep -F '(-n)' /tmp/journal-tuning.log | grep -E '[[:space:]]enabled[[:space:]]*$'
+        mount -t ufs "/dev/$device" "$mnt"
+        mounted=1
+        test "$(cat "$mnt/journal-keep")" = keep
+        test "$(stat -f '%z' "$mnt/.sujournal")" -eq 4194304
+        if [ "$state" = disabled ];then rm "$mnt/.sujournal";fi
+        printf 'updated' > "$mnt/kernel-edit"
+        sync
+        umount "$mnt";mounted=0
+        fsck_ffs -f -n "/dev/$device"
+        mount -t ufs -o ro "/dev/$device" "$mnt";mounted=1
+        test "$(cat "$mnt/kernel-edit")" = updated
+        if [ "$state" = enabled ];then test -s "$mnt/.sujournal";else test ! -e "$mnt/.sujournal";fi
+        detach
+        echo "FreeBSD verified $profile SUJ $state, native writes and cold reopen"
+    done
+done
+for profile in portable aggressive;do
     image="$PWD/returned/$profile.img"
     test "$(stat -f '%z' "$image")" = 100663296
     device=$(mdconfig -a -t vnode -f "$image")

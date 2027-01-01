@@ -14,7 +14,7 @@
 - Qualification must include original-system interoperability on genuine hardware or an authentic original OS running in emulation/virtualisation, including both media origins, native limits and variants, and applicable native recovery/maintenance. Record OS/version, geometry, exact source revision, operations, evidence and limitations. Modern-tool exchange, internal tests, packaging, and publication are separate evidence; none alone establishes original-system parity. Never weaken tests or report unsupported operations as successful.
 - Treat any discovered incompatibility as a defect, even after a stable release. Keep implementation completion, original-system interoperability and release status distinct; explicitly record unverified scope and do not claim full compatibility before it is demonstrated.
 
-## C++20 Common V2 provider 1.0.98
+## C++20 Common V2 provider 1.0.99
 
 One freestanding amd64 ELF exports only `infiltrator_filesystem_api_v2`. Boot uses the same `UFS1.so` with a read-only host. The hosted module uses the V2 host for memory, transfers, entropy, time and barriers. It requires no other provider, C++ runtime, kernel mount, FUSE process or external formatter.
 
@@ -122,6 +122,12 @@ On the root, `system.ufs1.tunefs` changes the primary and `system.ufs1.tunefs_al
 The FreeBSD root properties `system.ufs1.metaspace` and `system.ufs1.metaspace_all` follow `tunefs -k` and `tunefs -A -k`. Set one little-endian 32-bit **fragment count**, from 0 through 2147483647. The value rounds down to a whole block and is capped at half a cylinder group, also rounded down. Read either property to obtain the effective primary count. The on-disk field is a 64-bit number in the volume byte order. A value of zero disables the preference. Changing the preference leaves free space and existing file locations intact. The same exclusive-mount restrictions apply.
 
 Read the current FreeBSD flag word with `system.ufs1.features`. Supply the desired little-endian 32-bit value to that property for primary-only updates, or to `system.ufs1.features_all` to change each copy. Supported changes are soft updates (0x2, tunefs -n), TRIM (0x400, tunefs -t), POSIX.1e ACLs (0x10, tunefs -a) and NFSv4 ACLs (0x100, tunefs -N). Select only one ACL mode at a time. A mode change checks for all three system ACL backing files first. If an access, default or NFSv4 ACL store is present, the request returns busy before any write. Existing ACLs are never converted or silently disabled. A journal requires soft updates. Changing TRIM leaves the journal state of every copy intact. Enabling the flag controls the next native mount and does not issue device commands from the provider. The same exclusion and retry rules apply as for allocation tuning.
+
+### FreeBSD journal conversion
+
+Use the root property `system.ufs1.sujournal` on an exclusive, clean FreeBSD UFS1 volume without snapshots, open files or active quota accounting. The little-endian 32-bit value is the journal size in bytes. Reading zero means journalling is disabled. To enable, supply 4 to 256 MiB. The driver rounds up to a filesystem block, stages a protected, fully allocated `.sujournal` file and verifies every byte before publishing the feature. A conflicting name is left untouched. An enabled journal cannot be resized in place.
+
+Writing zero clears the journal flag and inode protections while keeping soft updates enabled and the file in place, following [FreeBSD tunefs](https://github.com/freebsd/freebsd-src/blob/releng/14.5/sbin/tunefs/tunefs.c#L375). Removing that file is a separate operation. On a reported metadata I/O failure the driver attempts to restore the original metadata and recheck the disk. An unsuccessful rollback locks the session. Recovery after a physical power cut during conversion is unqualified.
 
 ### NetBSD and OpenBSD media
 
@@ -296,7 +302,7 @@ The portable DEB installs only `/System/Filesystems/UFS1.so` and `/System/Resour
 A push to main runs qualification before the release job publishes a portable DEB and a native installer RUN. The release installer verifies its embedded source archive and revision, builds the package offline and uses dpkg to install and verify it. Use the following command to build without installing.
 
 ~~~sh
-bash filesystem-ufs1-1.0.98-native-installer.run --profile aggressive --build-only --output packages
+bash filesystem-ufs1-1.0.99-native-installer.run --profile aggressive --build-only --output packages
 ~~~
 
 The release installer needs the local build and packaging tools, Bash, coreutils, tar and a writable /Temporary directory. Git and network access are unnecessary for the build and installation. The offline runner is available separately through make run. Neither installer runs filesystem operations.
@@ -312,3 +318,8 @@ The matrix covers 512 and 4096-byte logical sectors. Check the two signed boot j
 ## Qualification still required
 
 Use disposable images only. The release workflow runs FreeBSD fsck, mounts generated media, follows links, modifies an existing file and creates a separate UFS1 image with newfs. The Linux job checks the returned files through both builds, writes a 17 MiB file across group boundaries and creates a sparse file at the triple-indirect boundary. A second FreeBSD VM checks and reads the results, including a directory with 390 aliases across direct and indirect blocks. Both builds edit driver-formatted and newfs images with soft updates and SUJ. The tests include 64 KiB newfs blocks, native TRIM flags and partial final blocks from both formatters with 512 reserved bytes at the end. FreeBSD checks the provider-created device entry, linked FIFO and immutable flag and repeats fsck after writing to each volume. The big-endian tests use independent UFS1 file reads with The Sleuth Kit. Native big-endian OS interoperability is unverified. See the workflow result for the exact revision. These tests do not qualify writes to arbitrary newfs layouts. The hosted ELF test uses Boot's Common V2 loader. Physical firmware boot, kernel root mounting, full native repair, physical power interruption and the full range of variants remain unverified.
+
+
+### Growth past indirect allocations
+
+For clean FreeBSD volumes without soft updates, an expanding cylinder-group summary can relocate data and indirect pages. The driver builds replacement paths from the leaves towards the inode and retains the previous tree until the pointer switch. The [growth test](tests/summary-growth.hpp) expands to 1,025 groups in both byte orders, checking all three indirection levels, sparse reads and eight interrupted barriers per case. A journal, quota file, snapshot or other unresolved claim at the boundary still blocks this relocation.

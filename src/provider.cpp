@@ -132,12 +132,12 @@ static int resize_volume(void*handle,u64 bytes,u32 flags){
     TRY(edit.open());TRY(edit.available());
     TRY(edit.resize_volume(v,bytes));
     if(!v.failed)return ok;
-    const Host host=v.h;const auto identity=v.identity;const bool replace=v.replace_allowed;
+    const Host host=v.h;const auto identity=v.identity;const bool replace=v.replace_allowed,draft=v.draft_acl;
     const u32 policy=(v.quotas[0].ino?1u:0u)|(v.quotas[1].ino?2u:0u);
     v.~Volume();auto*next=new(&v)Volume(host);
     int rc=next->open();
     if(!rc&&policy)rc=next->bind_quotas(policy);
-    next->identity=identity;next->replace_allowed=replace;
+    next->identity=identity;next->replace_allowed=replace;next->draft_acl=draft;
     if(!rc)rc=next->available();
     if(rc)next->failed=true;
     return rc;

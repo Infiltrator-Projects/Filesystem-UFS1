@@ -70,9 +70,9 @@
         for(u32 k=0;k<n;k++){mark(observed,from+k,false);mark(observed,to+k,true);}
         matched=true;return ok;
     }
-    // Move whole direct extents in a separate, verifiable relocation
+    // Move complete extents in a separate, verifiable relocation
     // before increasing fs_cssize. No data from a retired extent may fund
-    // its own replacement. Reject an unresolved indirect or special claim.
+    // its own replacement. Reject unresolved special or soft-update claims.
     int clear_summary_tail(u32 stop){
         const auto start=first_data();
         const bool synchronous=field(1312)&softdep;
@@ -99,6 +99,31 @@
                 TRY(write(u64(dst)*F,block.p,count*F));TRY(verify(u64(dst)*F,block.p,count*F));
                 w32(ptr,dst);retire(move,f,count);
             }
+            if(synchronous||i==journal||quota_inode(i)||(r32(p+100)&snapshot_flag))continue;
+            // A descendant can occupy the new summary even if every
+            // ancestor is elsewhere. Copy changed pointer paths bottom
+            // up, retaining the entire old tree until the inode switch.
+            auto relocate=[&](auto&self,u8*ptr,u32 level)->int{
+                const u32 old=r32(ptr);if(!old)return ok;
+                if(cancelled(h))return busy;
+                bool changed=old<stop&&u64(old)+R>start;
+                if(!level&&!changed)return ok;
+                if(changed&&old<start)return unsupported;
+                TRY(valid(old,R));
+                Buffer page;TRY(page.alloc(h,B,false));TRY(read(u64(old)*F,page.p,B));
+                if(level)for(u32 k=0;k<B;k+=4){
+                    const auto child=r32(page.p+k);
+                    if(!child)continue;
+                    TRY(self(self,page.p+k,level-1));
+                    if(r32(page.p+k)!=child)changed=true;
+                }
+                if(!changed)return ok;
+                const u32 replacement=take(move.map.p,R);if(!replacement)return full;
+                TRY(write(u64(replacement)*F,page.p,B));TRY(verify(u64(replacement)*F,page.p,B));
+                w32(ptr,replacement);retire(move,old,R);
+                return ok;
+            };
+            for(u32 depth=1;depth<=3;depth++)TRY(relocate(relocate,p+84+depth*4,depth));
         }
         for(u32 f=start;f<stop;f++){
             if(isfree(f))mark(move.map.p,f,true);

@@ -9,7 +9,7 @@
         return equal(key,"system.ufs1.metaspace")||equal(key,"system.ufs1.metaspace_all");
     }
     static bool tuning_key(const char*key){
-        return features_key(key)||metaspace_key(key)||equal(key,"system.ufs1.tunefs")||equal(key,"system.ufs1.tunefs_all");
+        return equal(key,journal_key)||features_key(key)||metaspace_key(key)||equal(key,"system.ufs1.tunefs")||equal(key,"system.ufs1.tunefs_all");
     }
     static constexpr u32 tune_offsets[5]={60,64,88,92,128};
     static bool tunable(u32 off){
@@ -65,6 +65,12 @@
     u32 tuning_size()const{return classic&&identity.release!=43?16:20;}
     int read_tuning(const Node&n,const char*key,void*out,u32 capacity,u32*size)const{
         if(!tuning_supported(n))return unsupported;
+        if(equal(key,journal_key)){
+            if(classic||vendor)return unsupported;
+            u32 bytes=0;TRY(journal_size(bytes));
+            *size=4;if(capacity<4)return full;
+            fs::w32((u8*)out,bytes);return ok;
+        }
         if(features_key(key)||metaspace_key(key)){
             if(classic||vendor)return unsupported;
             if(metaspace_key(key)&&!valid_metaspace(sb.p))return corrupt;
@@ -126,6 +132,10 @@
     int write_tuning(const Node&n,const char*key,const void*data,u32 length){
         if(!tuning_supported(n))return unsupported;
         if(opened||held_unlinked)return busy;
+        if(equal(key,journal_key)){
+            if(!data||length!=4)return invalid;
+            return change_journal(fs::r32((const u8*)data));
+        }
         const bool single=features_key(key)||metaspace_key(key);
         if((classic||vendor)&&single)return unsupported;
         if(!data||length!=(single?4:tuning_size()))return invalid;

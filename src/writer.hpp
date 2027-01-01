@@ -932,6 +932,7 @@
         u32 limit_file=0,limit_owner=0;const u8*limits=nullptr;
     };
 #include "placement.hpp"
+#include "journal-tuning.hpp"
 #include "quotas.hpp"
 #include "salvage.hpp"
     int prepare(Stage&s){

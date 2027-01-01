@@ -4,23 +4,23 @@
 #include <sys/mman.h>
 // 257 groups need two summary fragments instead of one. Use an anonymous
 // sparse mapping, a root directory at the boundary and a sentinel past EOF.
-struct GrowingDisk: Disk {
-    static constexpr u64 start=16ull<<20,finish=257*start,capacity=finish+4096;
+template<u64 Groups>struct GrowthImage: Disk {
+    static constexpr u64 start=16ull<<20,finish=Groups*start,capacity=finish+4096;
     u8*base;
-    explicit GrowingDisk(u32 sector):Disk(sector,4096){
+    explicit GrowthImage(u32 sector):Disk(sector,4096){
         base=(u8*)mmap(nullptr,capacity,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE,-1,0);
         REQUIRE(base!=MAP_FAILED);base[finish]=0xa7;
     }
-    ~GrowingDisk(){REQUIRE(!munmap(base,capacity));}
+    ~GrowthImage(){REQUIRE(!munmap(base,capacity));}
     Host volume(){
         Host h=host();h.volume_bytes=capacity;
         h.read_at=[](void*ctx,u64 off,void*p,u32 n){
-            auto&d=*static_cast<GrowingDisk*>(static_cast<Disk*>(ctx));
+            auto&d=*static_cast<GrowthImage*>(static_cast<Disk*>(ctx));
             REQUIRE(n&&off%d.sector==0&&n%d.sector==0&&off<capacity&&n<=capacity-off);
             std::memcpy(p,d.base+off,n);return 0;
         };
         h.write_at=[](void*ctx,u64 off,const void*p,u32 n){
-            auto&d=*static_cast<GrowingDisk*>(static_cast<Disk*>(ctx));
+            auto&d=*static_cast<GrowthImage*>(static_cast<Disk*>(ctx));
             REQUIRE(n&&off%d.sector==0&&n%d.sector==0&&off<finish&&n<=finish-off);
             if(++d.io.writes==d.fail_write)return -1;
             std::memcpy(d.base+off,p,n);return 0;
@@ -28,6 +28,60 @@ struct GrowingDisk: Disk {
         return h;
     }
 };
+using GrowingDisk=GrowthImage<257>;
+static void indirect_growth(Driver&driver,u32 order,u32 depth){
+    // With 1025 groups the fifth summary fragment overlaps the first
+    // full block. A sparse write puts a data or index page there.
+    using Image=GrowthImage<1025>;
+    Image disk(order==1?512:4096);auto h=disk.volume(),small=h;
+    small.volume_bytes=Image::start;
+    void*v=nullptr;Info info{sizeof info};auto c=driver.c;
+    OK(driver.v->format(&small,order,"INDIRECT",0));OK(c->mount(&h,&v,&info));
+    OK(c->create(v,"/branch",IFS_FS_ENTRY_FILE));
+    const u64 block=info.block_bytes,fan=block/4;
+    const u64 offset=(12+(depth>1?fan:0)+(depth>2?fan*fan:0))*block;
+    OK(c->write(v,"/branch",offset,"indirect",8));
+    auto word=[&](u64 pos){
+        u32 n=0;for(u32 k=0;k<4;k++)n=n*256+disk.base[pos+(order==1?3-k:k)];
+        return n;
+    };
+    const u32 fragment=word(8192+52),start=word(8192+20);
+    auto pointers=[&](bool moved){
+        const u64 inode=u64(word(8192+16))*fragment+3*128;
+        auto at=word(inode+88+(depth-1)*4);bool conflict=false;
+        for(u32 k=0;k<=depth;k++){
+            REQUIRE(at&&at<4096);if(at<start+5)conflict=true;
+            if(k<depth)at=word(u64(at)*fragment);
+        }
+        REQUIRE(conflict!=moved);
+    };
+    pointers(false);
+    // Interrupt relocation from staged data up to the clean primary.
+    // Check the old geometry, the moved file and its allocation maps.
+    const std::vector<u8> old(disk.base,disk.base+Image::start);
+    OK(c->unmount(v));
+    for(u32 fault:{1u,2u,3u,4u,5u,6u,7u,8u}){
+        std::memcpy(disk.base,old.data(),old.size());
+        OK(c->mount(&h,&v,&info));disk.io={};disk.fail_flush=fault;
+        REQUIRE(driver.v->resize(v,Image::finish,0)==IFS_FS_IO_ERROR);
+        disk.fail_flush=0;c->unmount(v);REQUIRE(!disk.allocated);
+        OK(c->mount(&h,&v,&info));u64 fixed=0;OK(driver.v->repair(v,0,&fixed));
+        OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+        REQUIRE(info.total_bytes==Image::start);
+        char saved[8];OK(c->read(v,"/branch",offset,saved,8));REQUIRE(!std::memcmp(saved,"indirect",8));
+        OK(driver.v->check(v,0,&fixed));REQUIRE(!fixed);OK(c->unmount(v));
+    }
+    std::memcpy(disk.base,old.data(),old.size());
+    OK(c->mount(&h,&v,&info));OK(driver.v->resize(v,Image::finish,0));
+    REQUIRE(word(8192+156)==5*fragment&&word(8192+44)==1025);
+    REQUIRE(disk.base[Image::finish]==0xa7);pointers(true);
+    OK(c->unmount(v));OK(c->mount(&h,&v,&info));
+    u64 issues=1;OK(driver.v->check(v,0,&issues));REQUIRE(!issues);
+    char bytes[16]{};OK(c->read(v,"/branch",offset-8,bytes,16));
+    REQUIRE(!std::memcmp(bytes,"\0\0\0\0\0\0\0\0indirect",16));
+    OK(c->unmount(v));REQUIRE(!disk.allocated);
+    std::printf("UFS1 order %u 1025 groups, tier %u relocation and cold reopen PASS\n",order,depth);
+}
 static void summary_growth(Driver&driver,u32 order,u32 flags,u64 fault=0){
     GrowingDisk disk(order==1?512:4096);auto h=disk.volume(),small=h;
     small.volume_bytes=GrowingDisk::start;

@@ -103,6 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           gzip -d returned/*.img.gz
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/journal-tuning.cpp -ldl -o build/journal-tuning
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/journal.cpp -ldl -o build/journal
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-many.cpp -ldl -o build/many
           g++ -std=c++20 -O2 -Wall -Wextra -Werror -Iinclude -Imodule tests/snapshot-group.cpp -ldl -o build/group
@@ -135,6 +136,7 @@ jobs:
             build/snapshot-space "$so" "returned/tight-$profile.img"
             build/snapshot-transfer "$so" "returned/transfer-$profile.img"
             build/link-capacity "$so" "returned/links-$profile.img"
+            build/journal-tuning "$so" returned/native.img "returned/tunefs-j-$profile"
             build/acl-tuning "$so" returned/native.img "returned/acl-posix-$profile.img" "returned/acl-nfs4-$profile.img"
             build/journal "$so" returned/suj-active.img "returned/replayed-$profile.img" "returned/orphan-$profile.img" "returned/truncated-$profile.img" "returned/orphan-directory-$profile.img"
             build/freebsd-return "$so" returned/native.img /native/text
@@ -407,7 +409,7 @@ jobs:
             gh release create "$tag" dist/*.deb dist/*.run \
               --target "$GITHUB_SHA" \
               --title "UFS1 Common V2 filesystem $version" \
-              --notes "Add the optional FreeBSD draft NFSv4 inheritance and chmod policy. Compare both policies with native UFS. Keep aligned tail growth in place and seek contiguous runs across fragmented free space. Includes the Common V2 driver and offline installer."
+              --notes "Convert clean FreeBSD UFS1 volumes to and from soft updates journalling. Relocate indirect trees when the cylinder group summary grows. Test interrupted conversion and growth and retain the selected ACL policy after resize. Includes the Common V2 driver and offline installer."
           fi
           mkdir -p "$RUNNER_TEMP/immutable"
           gh release download "$tag" -p '*.deb' -p '*.run' --dir "$RUNNER_TEMP/immutable"
