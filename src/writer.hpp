@@ -1745,7 +1745,8 @@
     u32 count_moves=0;
     void clear_plan(){moves.reset();count_moves=0;}
     int plan(const Node&n,u32 policy){
-        if(readonly(h))return denied;
+        // A read-only preview cannot be executed on the reader mount.
+        if(shared_snapshot)return denied;
         if(n.type!=file&&n.id!=2)return unsupported;
         if(quota_inode(n.id)||n.id==journal||n.attrs&(immutable|append_only))return denied;
         TRY(audit(false));
