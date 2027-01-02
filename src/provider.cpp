@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "volume.hpp"
 #include "gpt.hpp"
+#include "filesystem_identity_v2.h"
 namespace fs {
 // Non-blocking gate prevents a recursive host callback from invalidating
 // an active lease. Never interpret a caller's opaque token as a pointer.
@@ -383,7 +384,25 @@ static int profile(Profile*p){
     *p=Volume::defaults;
     return ok;
 }
-constexpr IfsFsCoreOpsV2 core{{2,sizeof(core),7,0,IFS_FS_CORE_ALL},probe,mount,unmount,stat,list,read,write,make,remove,rename,truncate};
+static int identify_format_v2(const IfsFsHostRuntimeV2 *h)
+{
+    static const uint64_t offsets[] = { 66908u, 9564u, 1372u, 263516u };
+    uint8_t b[4];
+    for (unsigned i = 0; i < sizeof offsets / sizeof offsets[0]; ++i) {
+        int rc = ifs_id_read(h, offsets[i], b, sizeof b);
+        if (rc == IFS_FS_NOT_FOUND) continue;
+        if (rc) return rc;
+        if (ifs_id_le32(b) == 0x00011954u || ifs_id_be32(b) == 0x00011954u) return IFS_FS_OK;
+    }
+    return IFS_FS_NOT_FOUND;
+}
+
+constexpr IfsFsIdentityCoreV2 core{
+    {
+        {2,sizeof(core),7,0,IFS_FS_CORE_ALL},probe,mount,unmount,stat,list,read,write,make,remove,rename,truncate
+    },
+    IFS_FS_IDENTITY_TAG_V2, identify_format_v2
+};
 constexpr IfsFsVolumeOpsV2 volume{
     {2,sizeof(volume),3,0,IFS_FS_VOLUME_QUERY|IFS_FS_VOLUME_LABEL_GET|IFS_FS_VOLUME_LABEL_SET|IFS_FS_VOLUME_SYNC|IFS_FS_VOLUME_RESIZE|IFS_FS_VOLUME_CHECK|IFS_FS_VOLUME_FORMAT|
      IFS_FS_VOLUME_REPAIR|IFS_FS_VOLUME_SCRUB|IFS_FS_VOLUME_TRIM},
@@ -545,7 +564,7 @@ static int snapshot_revert(void*handle,u64 id,u32 flags){
 constexpr IfsFsSnapshotOpsV2 snapshots{{2,sizeof(snapshots),IFS_FS_GROUP_SNAPSHOTS,0,IFS_FS_SNAPSHOT_ALL},
     snapshot_list,snapshot_create,snapshot_remove,snapshot_revert};
 #include "handles.hpp"
-constexpr const Group*groups[]={&handles.header,&snapshots.header,&core.header,&volume.header,&defrag.header,&space.header,&geometry.header,
+constexpr const Group*groups[]={&handles.header,&snapshots.header,&core.base.header,&volume.header,&defrag.header,&space.header,&geometry.header,
 #ifdef NATIVE_MODE
  &metadata.header
 #endif
